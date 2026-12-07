@@ -36,5 +36,12 @@ bool fwupd_task_submit(uint32_t num, bool more, const uint8_t *data, size_t len,
 bool fwupd_task_result(enum fwupd_rc *rc, char *why, size_t cap);
 /* Net task: the session ended; the transfer is dropped (nothing written). */
 void fwupd_task_abort(void);
+/* Any task: restart the MCU by the update's own restart path (the radio
+ * task restarts at its next quiet moment, so no flash write is cut; this
+ * task itself if the radio task does not take it in 10 s). For the
+ * server's POST d/reboot (#59, src/session.c). Returns at once; the
+ * restart follows within a pass of this task's loop. A transfer in work is
+ * dropped with it, as at any restart. */
+void fwupd_task_restart(void);
 
 #endif

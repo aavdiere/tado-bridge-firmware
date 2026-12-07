@@ -33,8 +33,9 @@ test_relay_SRCS := relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
 test_link_SRCS := link.c pair.c pair_found.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
 # Pairing window, beacon and d/pair (#19).
 test_pair_SRCS := pair.c mac.c ccm.c
-# CoAP codec and the bridge's answer to PUT d/config (refs #19).
-test_coap_SRCS := coap.c
+# CoAP codec, the bridge's answer to PUT d/config (refs #19) and to the
+# control requests d/identify, d/info, d/reboot, d/rfkey (#59).
+test_coap_SRCS := coap.c bridge_cmd.c
 # The server's remote pairing trigger (#40): path, payload, outcomes,
 # duplicates and the hand-over to the radio task.
 test_pair_remote_SRCS := pair_remote.c coap.c

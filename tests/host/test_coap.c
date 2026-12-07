@@ -5,6 +5,8 @@
  * entries of lib/commands/device.js:801-822 and a VA serial). */
 #include "coap.h"
 
+#include "bridge_cmd.h"
+
 #include "test.h"
 
 /* coap.buildRequest({code: PUT, path: 'd/config', token: a1b2, mid: 0x7123,
@@ -85,6 +87,100 @@ static void test_stock_answer(void) {
     size_t  n = coap_reply(&m, COAP_CHANGED, out, sizeof out);
     CHECK_EQ(n, sizeof stock_identify_ack);
     CHECK_MEM(out, stock_identify_ack, sizeof stock_identify_ack);
+}
+
+/* The control requests (#59, src/bridge_cmd.h), as tanoclo sent them to
+ * the stock bridge in P8.2 capture A (#54 section 7, steps (b2), (b3), (c),
+ * (d); CoAP only, the frame header left out), and the stock bridge's
+ * answers byte for byte. (a), d/identify, is test_stock_answer() above. */
+static const uint8_t stock_info[] = {0x44, 0x01, 0x5d, 0xae, 0xa9, 0x3a, 0x31, 0x4f, 0xb1,
+                                     0x64, 0x04, 0x69, 0x6e, 0x66, 0x6f, 0x61, 0x2a};
+static const uint8_t stock_info_ack[] = {
+    0x64, 0x84, 0x5d, 0xae, 0xa9, 0x3a, 0x31, 0x4f, 0xc1, 0x2a};
+static const uint8_t stock_info7[] = {0x44, 0x01, 0x45, 0x7e, 0xac, 0x65, 0xa3, 0x38, 0x72, 0xff,
+                                      0xff, 0x41, 0x64, 0x04, 0x69, 0x6e, 0x66, 0x6f, 0x11, 0x2a};
+static const uint8_t stock_info7_ack[] = {
+    0x64, 0x84, 0x45, 0x7e, 0xac, 0x65, 0xa3, 0x38, 0xc1, 0x2a};
+static const uint8_t stock_reboot[] = {0x44, 0x02, 0x7b, 0xeb, 0xca, 0x98, 0x30, 0xa9,
+                                       0x72, 0xff, 0xff, 0x41, 0x64, 0x06, 0x72, 0x65,
+                                       0x62, 0x6f, 0x6f, 0x74, 0x11, 0x2a};
+static const uint8_t stock_reboot_ack[] = {
+    0x64, 0x44, 0x7b, 0xeb, 0xca, 0x98, 0x30, 0xa9, 0xc1, 0x2a};
+static const uint8_t stock_rfkey[] = {0x48, 0x01, 0x7b, 0xea, 0x0e, 0xb4, 0xf1, 0x4e, 0x48,
+                                      0x58, 0x4a, 0x2f, 0x72, 0xff, 0xff, 0x41, 0x64, 0x05,
+                                      0x72, 0x66, 0x6b, 0x65, 0x79, 0x11, 0x2a};
+
+static void check_cmd(const uint8_t *req, size_t n, enum bridge_cmd want, const uint8_t *ack,
+                      size_t ack_len) {
+    struct coap_msg m;
+    CHECK(coap_parse(req, n, &m));
+    CHECK_EQ(m.type, COAP_CON);
+    enum bridge_cmd c = bridge_cmd_of(&m);
+    CHECK_EQ(c, want);
+    if (ack == NULL) {
+        CHECK_EQ(bridge_cmd_code(c), 0); /* no answer */
+        return;
+    }
+    uint8_t out[COAP_REPLY_MAX];
+    size_t  l = coap_reply(&m, bridge_cmd_code(c), out, sizeof out);
+    CHECK_EQ(l, ack_len);
+    CHECK_MEM(out, ack, ack_len);
+}
+
+static void test_cmds(void) {
+    check_cmd(stock_identify,
+              sizeof stock_identify,
+              BRIDGE_CMD_IDENTIFY,
+              stock_identify_ack,
+              sizeof stock_identify_ack);
+    check_cmd(stock_info, sizeof stock_info, BRIDGE_CMD_INFO, stock_info_ack, sizeof stock_info_ack);
+    check_cmd(
+        stock_info7, sizeof stock_info7, BRIDGE_CMD_INFO, stock_info7_ack, sizeof stock_info7_ack);
+    check_cmd(stock_reboot,
+              sizeof stock_reboot,
+              BRIDGE_CMD_REBOOT,
+              stock_reboot_ack,
+              sizeof stock_reboot_ack);
+    /* d/rfkey: no answer (returning the key is an owner decision). */
+    check_cmd(stock_rfkey, sizeof stock_rfkey, BRIDGE_CMD_RFKEY, NULL, 0);
+
+    /* Other methods, other paths. */
+    static const struct {
+        uint8_t         code;
+        const char     *path;
+        enum bridge_cmd want;
+    } v[] = {
+        {COAP_GET, "d/identify", BRIDGE_CMD_METHOD},
+        {COAP_POST, "d/identify", BRIDGE_CMD_METHOD},
+        {COAP_GET, "d/reboot", BRIDGE_CMD_METHOD},
+        {COAP_PUT, "d/reboot", BRIDGE_CMD_METHOD},
+        {COAP_POST, "d/info", BRIDGE_CMD_INFO},
+        {COAP_PUT, "d/rfkey", BRIDGE_CMD_RFKEY},
+        {COAP_PUT, "d/config", BRIDGE_CMD_NONE},
+        {COAP_PUT, "identify", BRIDGE_CMD_NONE},
+        {COAP_PUT, "d/identify/x", BRIDGE_CMD_NONE},
+        {COAP_POST, "d/VA1234567890/reboot", BRIDGE_CMD_NONE},
+        {COAP_POST, "d/I/IB0000FT01001234567890/pair", BRIDGE_CMD_NONE},
+        {COAP_GET, "", BRIDGE_CMD_NONE},
+    };
+    static const uint8_t tok[2] = {0x12, 0x34};
+    for (unsigned i = 0; i < sizeof v / sizeof v[0]; i++) {
+        uint8_t            b[64];
+        struct coap_writer w;
+        struct coap_msg    m;
+        coap_begin(&w, b, sizeof b, COAP_CON, v[i].code, (uint16_t)i, tok, sizeof tok);
+        for (const char *s = v[i].path; *s;) {
+            const char *e = strchr(s, '/');
+            size_t      n = e ? (size_t)(e - s) : strlen(s);
+            coap_option(&w, COAP_OPT_URI_PATH, s, n);
+            s += n + (e ? 1u : 0u);
+        }
+        CHECK(!w.overflow && coap_parse(b, w.len, &m));
+        CHECK_EQ(bridge_cmd_of(&m), v[i].want);
+    }
+    CHECK_EQ(bridge_cmd_code(BRIDGE_CMD_METHOD), COAP_CODE(4, 5));
+    CHECK_EQ(bridge_cmd_code(BRIDGE_CMD_INFO), COAP_NOT_FOUND);
+    CHECK_EQ(bridge_cmd_code(BRIDGE_CMD_NONE), 0);
 }
 
 /* Paths the bridge must not take for d/config. */
@@ -216,6 +312,7 @@ static void test_block1(void) {
 int main(void) {
     test_push();
     test_stock_answer();
+    test_cmds();
     test_paths();
     test_block1();
     return TEST_REPORT("test_coap");

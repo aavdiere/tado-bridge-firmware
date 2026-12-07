@@ -11,12 +11,14 @@
  * - Replies are piggybacked ACKs with code 2.05 (handlers.js:154, 309).
  * - GET time: 2.05 with 0D + u32le Unix seconds (lib/coap.js:503-508).
  * The bridge answers the server's own requests for it: PUT d/config,
- * b/fw (#24) and POST d/I/<serial>/pair (#40, src/pair_remote.h). Once
+ * b/fw (#24), POST d/I/<serial>/pair (#40, src/pair_remote.h) and
+ * d/identify, d/info, d/reboot as stock (#59, src/bridge_cmd.h). Once
  * ready, it reports each device it paired with POST found (#41,
  * src/pair_found.h). */
 #include "session.h"
 
 #include "board.h"
+#include "bridge_cmd.h"
 #include "coap.h"
 #include "fault_led.h"
 #include "fwupd_task.h"
@@ -50,6 +52,14 @@
 #define STABLE_MS      60000u /* ready this long: the next failure starts at BACKOFF_MIN_MS again */
 #define REQUEST_TIMEOUT_MS 10000u
 #define LED_BLINK_MS       250u
+/* PUT d/identify: the cloud LED blinks (LED_BLINK_MS) this long. The stock
+ * bridge's pattern was not observed (P8.2 capture A, #54 section 7) [I]. */
+#define IDENTIFY_MS 5000u
+/* POST d/reboot: the restart is asked for this long after the 2.04, so the
+ * answer is out first. The stock bridge restarted 5-12 s after its 2.04
+ * (P8.2 capture A, #54 section 8) [V]. */
+#define REBOOT_DELAY_MS 5000u
+_Static_assert(IDENTIFY_MS == 5000u && REBOOT_DELAY_MS == 5000u, "on_cmd()'s log lines say 5 s");
 
 /* 28-byte frame (docs/server-api.md "Frame"). */
 #define FRAME_HDR     28u
@@ -77,6 +87,15 @@ static uint32_t   backoff_ms = BACKOFF_MIN_MS;
 static uint32_t   attempts, connects;
 static bool       led_blink;
 static TickType_t next_blink;
+static bool       identifying;
+static TickType_t identify_t0;
+
+/* POST d/reboot taken (#59): the restart is asked for REBOOT_DELAY_MS after
+ * the first copy's answer; a resent copy only gets the answer again. */
+static struct {
+    bool       due, asked;
+    TickType_t t0;
+} reboot;
 
 static uint16_t mid;
 static uint16_t pending_mid;
@@ -790,6 +809,80 @@ static bool found_poll(void) {
     return false;
 }
 
+/* --- Control requests, d/identify, d/info, d/reboot, d/rfkey (#59) ----------- */
+/* Answered as the stock bridge answers them (src/bridge_cmd.h): a
+ * piggybacked ACK, the token echoed, option 12 = 42 (coap_reply()). All
+ * stateless but the reboot, so a resent copy gets the same answer and
+ * nothing more (RFC 7252 4.5). */
+static void on_cmd(const struct coap_msg *m, enum bridge_cmd c) {
+    char path[24];
+    coap_path(m, path, sizeof path);
+    if (c == BRIDGE_CMD_RFKEY) {
+        LOG("session: %s /%s (mid %04x): not answered: handing out the network key is an owner "
+            "decision (#59); the server resends it",
+            m->code == COAP_GET ? "GET" : "request",
+            path,
+            (unsigned)m->mid);
+        return;
+    }
+    uint8_t     ack[COAP_REPLY_MAX];
+    uint8_t     code = bridge_cmd_code(c);
+    size_t      n    = coap_reply(m, code, ack, sizeof ack);
+    bool        sent = n != 0u && send_coap(ack, n);
+    const char *what = "";
+    switch (c) {
+        case BRIDGE_CMD_IDENTIFY:
+            identifying = true;
+            identify_t0 = xTaskGetTickCount();
+            what        = ": the cloud LED blinks for 5 s";
+            break;
+        case BRIDGE_CMD_INFO:
+            what = ": not a resource (as stock)";
+            break;
+        case BRIDGE_CMD_REBOOT:
+            /* Only once the 2.04 is on its way: without it the server
+             * resends, and a copy that came after the restart would
+             * restart the bridge again. */
+            if (!sent) {
+                what = ": not restarting before the answer is out";
+            } else if (!reboot.due) {
+                reboot.due = true;
+                reboot.t0  = xTaskGetTickCount();
+                what       = ": restarting in 5 s";
+            } else {
+                what = ": resent, the restart is already due";
+            }
+            break;
+        default:
+            what = ": method not allowed";
+            break;
+    }
+    LOG("session: /%s code %u.%02u (mid %04x)%s: %u.%02u %s",
+        path,
+        (unsigned)(m->code >> 5),
+        (unsigned)(m->code & 31u),
+        (unsigned)m->mid,
+        what,
+        (unsigned)(code >> 5),
+        (unsigned)(code & 31u),
+        sent ? "sent" : "not sent (send queue full; the server resends)");
+}
+
+/* The restart REBOOT_DELAY_MS after the answer to POST d/reboot, by the
+ * update's restart path (src/fwupd_task.h): at the radio task's next quiet
+ * moment, after 200 ms for the debugger to read the last RTT lines
+ * (src/radio_flash.c, update_op_run()). Nothing else is written: the
+ * network record, counter log and identity stay as at any restart. Asked
+ * for once; also if the session has ended meanwhile. */
+static void reboot_poll(void) {
+    if (!reboot.due || reboot.asked || !elapsed(reboot.t0, REBOOT_DELAY_MS)) {
+        return;
+    }
+    reboot.asked = true;
+    LOG("session: d/reboot: restarting now");
+    fwupd_task_restart();
+}
+
 /* Every binary message from the server (ws.c handler). field_a/b/c are not
  * read: tanoclo sends 4 / 2 / 5 (src/relay.h), and its send-raw tools send
  * zeros (tools/update/upload.py). The stock bridge drops a downlink with
@@ -852,10 +945,15 @@ static void on_message(const uint8_t *d, size_t n) {
         on_pair(&m);
         return;
     }
+    enum bridge_cmd c = to_us && m.type == COAP_CON ? bridge_cmd_of(&m) : BRIDGE_CMD_NONE;
+    if (c != BRIDGE_CMD_NONE) {
+        on_cmd(&m, c);
+        return;
+    }
     char path[40];
     coap_path(&m, path, sizeof path);
-    /* Other requests for the bridge itself (d/rfkey, d/reboot, ...) are not
-     * answered yet (docs/server-api.md "Bridge handles itself"). */
+    /* Other requests for the bridge itself are not answered
+     * (docs/server-api.md "Bridge handles itself"). */
     LOG("session: downlink %s type %u code %u.%02u mid %04x /%s (%u bytes payload) not handled yet",
         to_us ? "for the bridge" : "for no device address",
         (unsigned)m.type,
@@ -872,7 +970,10 @@ static void leds(void) {
         next_blink = now + pdMS_TO_TICKS(LED_BLINK_MS);
         led_blink  = !led_blink;
     }
-    bool on = phase == P_READY || (phase >= P_CONNECT && led_blink);
+    if (identifying && elapsed(identify_t0, IDENTIFY_MS)) {
+        identifying = false;
+    }
+    bool on = identifying ? led_blink : phase == P_READY || (phase >= P_CONNECT && led_blink);
     board_led(LED_CLOUD, on);
 }
 
@@ -932,6 +1033,7 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
     }
     fw_poll();
     pair_poll();
+    reboot_poll();
     if (!started) {
         /* The radio task reads the identity record at boot (it owns SPI1):
          * wait for its verdict, then decide once. */

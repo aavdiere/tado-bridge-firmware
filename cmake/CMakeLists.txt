@@ -317,6 +317,7 @@ add_executable(${BINARY}
     ../src/tls.c
     ../src/ws.c
     ../src/coap.c
+    ../src/bridge_cmd.c
     ../src/session.c
     ../src/ccm.c
     ../src/mac.c

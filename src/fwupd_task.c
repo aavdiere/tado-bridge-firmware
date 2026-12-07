@@ -51,7 +51,7 @@ static struct {
 } req;
 static enum fwupd_rc res;
 static char          res_why[96];
-static volatile bool abort_req;
+static volatile bool abort_req, restart_req;
 
 #define BARRIER() __asm__ volatile("dmb" ::: "memory")
 
@@ -116,6 +116,13 @@ bool fwupd_task_result(enum fwupd_rc *rc, char *why, size_t cap) {
 
 void fwupd_task_abort(void) {
     abort_req = true;
+    if (self) {
+        xTaskNotifyGive(self);
+    }
+}
+
+void fwupd_task_restart(void) {
+    restart_req = true;
     if (self) {
         xTaskNotifyGive(self);
     }
@@ -205,6 +212,10 @@ static void task(void *arg) {
         fwupd_why());
     uint32_t last_tick = t;
     for (;;) {
+        if (restart_req) {
+            LOG("update: restart asked for (server's d/reboot)");
+            restart(); /* does not return */
+        }
         if (abort_req) {
             abort_req = false;
             fwupd_info(&in);
