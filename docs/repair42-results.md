@@ -34,7 +34,7 @@ The fix works as designed [V]: the first `d/pair` attempt of a re-pair now goes 
 On the spare's side, not caused by the fix.
 
 - Comparison: #41 run 2 attempt 2 was a mid-train miss (sample 338 ms in, 7.01 s after the request end). Delivered samples came at 7.01, 7.01, 7.01, 10.01 and 8.01 s after the last request end; misses at 7.01 s and here at 5.01 s (and 4.01 s at the train edge). No clean readiness threshold.
-- Edge geometry: across 335 ACKed downlinks in the captures the caught wake-up always had rendezvous >= 102; attempt 1 offered only edge cases (idle channel 3.0 ms before the train start, rendezvous 1 at the end). About 4 % of grid phases fall in that edge zone with a 1 s + 7 ms train. A full train about 40 ms longer would always give a sample with rendezvous >= 100, for about +4 % airtime.
+- Edge geometry: across 335 ACKed downlinks in the captures the caught wake-up always had rendezvous >= 102; attempt 1 offered only edge cases (idle channel 3.0 ms before the train start, rendezvous 1 at the end). About 4 % of grid phases fall in that edge zone with a 1 s + 7 ms train. A full train about 40 ms longer would always give a sample with rendezvous >= 100, for about +4 % airtime. **Not built (owner decision, 2026-12-07):** the retries already cover a miss (3 attempts per `d/pair`, all on full trains, costing about 1 s per extra train and only during a re-pair); the edge explanation rests on one miss; #41 run 2 missed mid-train, which a longer train would not change; and the extra 4 % would apply to every full train, broadcast Router Advertisements included. Revisit only if `d/pair` starts needing all 3 attempts or a re-pair fails.
 - Not proven, not built; an open idea for the owner.
 
 ## Airtime [I]
