@@ -4,7 +4,7 @@ The contract the new firmware must speak so that tanoclo works as the server unc
 
 Status tags: **[V]** seen on real hardware by a repo author, **[D]** stated in a repo or its code, **[I]** our own inference.
 
-**Evidence limit:** this comes from server code and docs. Nobody here has observed a stock bridge's own uplinks. Treat uplink details as provisional until the capture in `open-questions.md` section C.
+**Evidence limit:** most of this comes from server code and docs. Since 2026-12-07 a stock bridge's own traffic has been captured (P8.2); where it differs from the entries below, see "Stock bridge behaviour (P8.2 capture, [V])", which supersedes them.
 
 ## Transport [D]
 
@@ -23,10 +23,10 @@ Big-endian, 28-byte header, then raw RFC 7252 CoAP (`docs/websocket.md:13-25`, `
 | 0 | 2 | direction | `0x0001` uplink, `0x0002` downlink |
 | 2 | 1 | ipv6_len | `0x10` |
 | 3 | 16 | ipv6 | End device or bridge address |
-| 19 | 2 | field_a | Downlink `4`; uplink unknown |
-| 21 | 1 | field_b | Downlink `2`; uplink unknown |
+| 19 | 2 | field_a | Downlink `4`; uplink `3` on stock (P8.2 [V]) |
+| 21 | 1 | field_b | `2` both ways on stock (P8.2 [V]) |
 | 22 | 2 | udp_port | Usually 5683 |
-| 24 | 2 | field_c | Downlink `5`; uplink unknown |
+| 24 | 2 | field_c | `5` both ways on stock (P8.2 [V]) |
 | 26 | 2 | coap_len | CoAP length |
 | 28 | n | CoAP | Message |
 
@@ -42,7 +42,7 @@ TLV payloads: FID u16be, length u8, value (`docs/coap_tlv.md:183-197`). FID dict
 | `POST auth/token` | Serial, optional nonce `0x0007`; reply token `0x025E`, lifetime `0x025F` minutes | `ws-server/lib/handlers.js:214-257` |
 | `GET time` | Reply `0D` + u32le Unix seconds | `ws-server/lib/coap.js:503-508` |
 | `PUT d/{id}/neighbors` | Block1 at 64 bytes | `docs/coap_tlv.md:600-618` |
-| `POST found` | Joiner report after a pairing (#41): the new device's IPv6 address (`05 10` + 16 bytes); reply 2.05 with `06 10` + factory key, or 2.03. Stock URI unknown; tanoclo routes any path with a segment `found`. **Sent since #41** (below, "Joiner report") | `ws-server/lib/handlers/path-classifier.js:59`, `ws-server/lib/handlers.js:158-212` |
+| `POST found` | Joiner report after a pairing (#41): the new device's IPv6 address (`05 10` + 16 bytes); reply 2.05 with `06 10` + factory key, or 2.03. Stock URI: `d/I/IB0000FT0100<digits>/pair/found`, and stock adds `06 10` + the network key (P8.2 [V], below; supersedes "unknown"); tanoclo routes any path with a segment `found`. **Sent since #41** (below, "Joiner report") | `ws-server/lib/handlers/path-classifier.js:59`, `ws-server/lib/handlers.js:158-212` |
 
 **Observed with our firmware against tanoclo (2026-11-14) [V]** (`build.md`, P4 TLS):
 - All three replies are piggybacked ACKs with 2.05: `auth/key` with `0x0260` (the serial echoed) and a 16-byte `0x0261`; `auth/token` with an 8-byte `0x025E` and `0x025F` = 1440; `GET time` with `0D` plus u32le.
@@ -57,7 +57,7 @@ TLV payloads: FID u16be, length u8, value (`docs/coap_tlv.md:183-197`). FID dict
 | `POST d/I/IB0000FT0100<digits>/pair` | Open or close pairing; `dur` 0 closes. **Handled since #40** (below) | `ws-server/lib/commands/device.js:341-388` |
 | `GET d/rfkey` | Network key | `ws-server/lib/commands/device.js:475-488` |
 | `PUT d/config` | Device registration push after a device paired (CON; TLV `0x0001` serial, `0x0036` type, `0x003a` firmware, `0x4000` zone, `0x4020` role) | `ws-server/lib/commands/device.js:773-827`, `ws-server/lib/handlers/device-handlers.js:151` |
-| `POST d/reboot`, `PUT d/identify`, `GET d/info` | Control; responses unspecified | `ws-server/lib/commands/device.js:269,287` |
+| `POST d/reboot`, `PUT d/identify`, `GET d/info` | Control; stock answers 2.04, 2.04, 4.04 (P8.2 [V], below) | `ws-server/lib/commands/device.js:269,287` |
 | Time broadcast | NON 2.05 every 4 h, same 5 bytes as `GET time` | `ws-server/server.js:220-246` |
 | `POST b/fw`, `GET b/fw` | **Ours, not tanoclo's (#24):** the bridge's own firmware update, CoAP Block1 of 1024 bytes, and its status line. tanoclo has no handler; `tools/update/upload.py` sends it through `POST /api/send-raw` | `src/session.c`, `src/fwupd.h`; `design.md`, "Implementation: self-update, application side (#24)" |
 
@@ -143,6 +143,39 @@ Omit `d/dbg/m`, `d/dbg/st` and `d/dbg2/tlvs` (`docs/coap_debug_endpoints.md`): n
 
 Because compatibility with tanoclo is the goal, **code wins** over its docs for these.
 
+## Stock bridge behaviour (P8.2 capture, [V])
+
+Source: `~/ib01-captures/p82/captureA-findings.md` (outside git), sections 1-12 and B1-B3; summary in `stock-capture-results.md`. Stock firmware on the bench bridge against local tanoclo, 2026-12-07, and a short proxy run to the cloud. Values (serial, tokens, TLV 0x0007, network key) are not recorded here.
+
+**Login.** After a boot the stock bridge sends only `POST auth/token`: options 11 `auth`, 11 `token`, 12 = 42, no option 2048, TKL 0; payload TLV 0x0260 (12 B, serial) + TLV 0x0007 (16 B). Answer 2.05 with 0x025E (8 B) + 0x025F = 1440. **No `auth/key`, no `GET time`** (three boots, one at `debug`) [V] (findings, sections 2, 8). 0x0007 is the same 16 bytes on every boot and differs per device; tanoclo calls it a nonce (`ws-server/lib/handlers.js:393-395`) but it is a per-device constant, probably a credential [I]. **The cloud accepts this login** (2.05 in 224 ms) [V] (findings, section 9).
+- **Supersedes** the "Bridge sends" table above, which lists `auth/key` and `GET time` as bridge requests: that is tanoclo's server side and what our firmware does (`src/session.c:333-382`), not stock. Devices (the spare) do send `GET time` [V] (findings, section 11).
+
+**Option 2048.** The session token on every request after `auth/token`, not on `auth/token` or on answers. Reused over a reconnect without reboot: no login, the first message is a `PUT err` with the old token [V] (findings, section 3). The cloud answers a token it did not issue with 4.01, and the stock bridge does not log in again after that (8 min watched) [V] (findings, section 9).
+
+**Option 12 = 42** on every request and every answer of the stock bridge, also on empty answers and on 4.04 [V] (findings, section 7). Option 7 is never sent by the bridge; tanoclo and the cloud send 7 = ffff on commands; it made no visible difference [V].
+
+**Frame header.** field_a/b/port/c = **3/2/5683/5 uplink** (own and relayed frames), **4/2/5683/5 downlink** (tanoclo and the cloud). A downlink with 0/0/5683/0 is dropped silently [V] (findings, sections 6, 7). Supersedes the note above that tanoclo accepts 0 on uplink only for what stock does; tanoclo still accepts it.
+
+**TLS and WebSocket** [V] (findings, sections 4, 5, 8): TLS 1.2, one suite 0xC02B, secp256r1, signature 0x0403, no SNI, no max_fragment_length, no session ticket or EMS. Request line `GET /hw/v2 HTTP/1.0` (confirms the [I] in "Transport"), `host:` lower case with port, `User-Agent: thsq.io 0.1`, `Sec-WebSocket-Protocol: binary`, a fixed `Sec-WebSocket-Key` (the RFC 6455 example). Every frame masked with key 00000000. WebSocket PING every 30.0 s regardless of traffic; no CoAP keepalive. Reconnect SYN about 3 s after the server went away.
+
+**The bridge's own uplinks** (CON, TKL 0, 2048) [V] (findings, sections 2, 10): `PUT d/<IB>/neighbors` (Block1 0x02; 0x01d0 own address, 0x01d1/0x01d2 per neighbour; every 10 s for ~80 s after a start or change), `PUT d/<IB>/fw/state` (0x01a0, 0x003a, 0x003b, 0x0035, 0x0039, 0x0036, 0x003c, 0x0210, 0x0180, 0x014c), `GET d/<IB>/config` (ETag of the last config received, kept over reboots; Block2 0x03), `PUT d/<IB>/sen` (0x0160), `PUT d/<IB>/err` (0x01a3; bit 1 with no device in the network, bit 21 in the first report after a reconnect), `PUT d/<IB>/act` (0x01fc pairing on/off).
+
+**Command answers** (piggybacked ACK, token echoed, option 12 = 42, 6-12 ms) [V] (findings, sections 7, 8, B1):
+
+| Request | Stock answer | Ours |
+| :--- | :--- | :--- |
+| `PUT d/identify` | 2.04, no payload | no answer (`src/session.c:860-869`); tanoclo resends |
+| `GET d/info` | 4.04 | no answer |
+| `GET d/rfkey` | 2.05, one TLV 0x0003 of 16 B (the network key) | no answer |
+| `POST d/reboot` | 2.04, reboot 5-12 s later | no answer |
+| `POST d/I/IB0000FT0100<digits>/pair` | **2.05**, no payload | 2.04, no options (above) |
+
+**Found report.** `POST d/I/IB0000FT0100<digits>/pair/found`, TKL 0, options 12 = 42 and 2048; payload `05 10` + the joiner's fe80 address + `06 10` + **the network key in plaintext** (36 B). Sent twice, 10 s apart, new MID each; tanoclo answers 2.03 [V] (findings, B1). **Supersedes** "Stock URI unknown" (`POST found` row above and "Joiner report"): ours sends Uri-Path `found` with `05 10` only.
+
+**Proxy limit.** tanoclo's proxy forwards only the bridge's requests to the cloud, never its responses (`ws-server/lib/message-router/index.js:236`) [D]; the cloud resent its `GET d/rfkey` with the same MID for that reason [V] (findings, section 9).
+
+**Where our firmware differs** (full table: findings, section 12): MFL extension (`src/tls.c:217`); HTTP/1.1, random key, no User-Agent (`src/ws.c:154-164`); random WS mask (`src/ws.c:101-105`); idle-based ping (`src/ws.c:20-24,495-502`); `auth/key` + `auth/token` (0x0260 only) + `GET time` (`src/session.c:333-382`); 8-byte token on own requests; no option 12; uplink header 0/0/5683/0 (`src/session.c:194-200`); no own uplinks; downlink header not checked [I]; no answer to identify, reboot, rfkey, info (`src/session.c:860-869`); pair answered 2.04; `found` without the key.
+
 ## Tado cloud, serial-only login (#44)
 
 Stage 0 of `direct-cloud-plan.md` (2026-11-23, owner go-ahead; test channel 16 only, stock network untouched). The bench bridge, running our image, was put behind tanoclo's proxy mode (`tanoclo/ws-server/lib/proxy-manager.js:197-202`); raw logs stay in `~/ib01-captures/cloud0/`, outside git.
@@ -170,7 +203,7 @@ So our fixed mbedTLS suite, curve and SHA-256 signature match the cloud **[I]**;
 - Run 1, no keepalive: connection held 190 s, **zero frames received**, no close from the cloud; we closed with 1000 cleanly **[V]**.
 - Run 2, WebSocket ping every 20 s for 150 s: the cloud answered every ping with a pong within about 40 ms, still **zero data frames**, no close **[V]**.
 - So the cloud accepts the connection and keeps it open but never answers a serial-only `auth/key`, within at least 190 s. It does not close an unknown or unauthenticated serial either; the connection just idles **[V]**. Why (serial unknown to the cloud, a credential missing in the frame, or the answer being sent elsewhere) is unknown **[I]**. The 10 s give-up of our bridge was therefore not the cause.
-- **Gate result: STOP.** No `auth/token`, `GET time`, `d/fw`, `fw/rq`, keepalive timing or `field_a/b/c` could be observed. No other serial or credential was tried. The firmware's own WebSocket ping (30 s idle) would be answered by the cloud's server layer, so a direct-mode session would stay up, but with no CoAP answers it cannot reach `ready`.
+- **Gate result: STOP.** (Explained by P8.2, 2026-12-07: stock logs in with `auth/token` + TLV 0x0007 and never sends `auth/key`; see "Stock bridge behaviour" above.) No `auth/token`, `GET time`, `d/fw`, `fw/rq`, keepalive timing or `field_a/b/c` could be observed. No other serial or credential was tried. The firmware's own WebSocket ping (30 s idle) would be answered by the cloud's server layer, so a direct-mode session would stay up, but with no CoAP answers it cannot reach `ready`.
 
 **Three changed probes [V] (2026-11-23, owner-approved, host-side, bench unit's own serial, one fresh connection each, 120 s, WebSocket ping every 20 s).** Same 28-byte bridge header and TLV payload as above; only the CoAP options changed. Raw logs in `~/ib01-captures/cloud0/probe2-*.log`, outside git. Path shape from `tanoclo/ws-server/lib/handlers/path-classifier.js:72-84` (`auth` plus `key`, device id taken from the path).
 

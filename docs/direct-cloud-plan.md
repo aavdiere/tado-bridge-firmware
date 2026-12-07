@@ -23,6 +23,7 @@ Decisions (owner, this session): selection is a **build option**, no storage for
 - Record: what the cloud answers to `auth/key`, `auth/token`, `GET time`; what it pushes down (`d/fw`, `fw/rq`, ETags); the uplink `field_a/b/c`; keepalive timing; whether our `b/fw` and `found` cause trouble; the TLS facts (cipher suite, curve, signature algorithm, whether SNI is required, chain length).
 - This sends the bench bridge's serial to tado's cloud. Needs the owner's explicit go-ahead before running. Delegate log reading to `log-reader`; results go in `docs/open-questions.md` (rows 10-14) and `docs/server-api.md`.
 - **Gate**: if the cloud rejects a serial-only login, the remaining stages stop and the owner decides.
+- **Note (2026-12-07, P8.2):** a stock bridge logs in with `POST auth/token` carrying TLV 0x0260 + TLV 0x0007 (16 B, per device) and no `auth/key`, and the cloud accepts that at once [V] (`server-api.md`, "Stock bridge behaviour (P8.2 capture, [V])"; `stock-capture-results.md`, "Proxy test").
 
 ### Stage 1: TLS and WebSocket changes (`fw-driver`)
 - New cmake option `SERVER_MODE` (`tanoclo` default, `tado`) in `cmake/CMakeLists.txt` next to `NET_SERVER_HOST` (line 21). `tado` sets host `ingress.tado.com`, port 443 (values confirmed by Stage 0) and requires `SERVER_CA_PEM` to be the tado root (fail the configure otherwise).

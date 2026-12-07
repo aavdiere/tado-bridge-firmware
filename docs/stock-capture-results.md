@@ -52,3 +52,49 @@ Notes for tanoclo (#38): the descriptor CRC bug and the slot A address.
 - **Internal flash:** `write_image` failed twice mid-way in the flash algorithm ("corrupted fifo read pointer", "communication failure"), at 480 and 1800 kHz, with no other user [V]. The owner replugged the ST-Link and power-cycled the bridge; the stock bootloader then ran and rewrote sectors 2, 5 and 6 [V]. A sector-by-sector write with `verify_image` per sector and up to 3 tries then succeeded; the whole-image `verify_image` passed [V].
 - **Lesson:** the bench SWD link drops data at times; flash per sector with CRC verify (`hardware.md`, Handling) [I].
 - `reset run` at 18:56:58 UTC. The stock bridge got `10.42.0.162` by DHCP and connected to tanoclo (`DEV_NEIGHBORS` every 10 s, 0 neighbours) [V]. Its session dropped at 18:59 and came back at 20:50 by itself; the cause is under study in capture A (#54).
+
+## Capture A (#54)
+
+Source for this section and the next two: `~/ib01-captures/p82/captureA-findings.md` (outside git; raw values masked there, not repeated here). Section names below refer to that file. tanoclo ran at `debug` from 21:15:22 UTC; a tcpdump sidecar covered the TLS port and the plaintext WebSocket behind tanoclo's TLS front (findings, "Sources").
+
+- **The 18:59-20:50 drop was the bench, not the firmware [V]:** the laptop lost its bench Ethernet, both USB devices and mains for 98 min; the bridge rebooted in that time (Message IDs jump, new `auth/token`) (findings, section 1).
+- **Session start after a boot is `POST auth/token` alone [V]:** TLV 0x0260 (12 B, serial) + TLV 0x0007 (16 B), options 11 `auth`, 11 `token`, 12 = 42, no option 2048, TKL 0. Answer 2.05 with 0x025E (8 B) + 0x025F = 1440. No `auth/key` and no `GET time`, at three boots, one of them a commanded reboot seen at `debug` (findings, sections 2 and 8).
+- **TLV 0x0007 is a per-device constant [V]**, the same 16 bytes over every boot; the spare's differs. It is likely a device credential [I] (findings, sections 2 and 11).
+- After `auth/token`, within ~0.1 s: `PUT d/<IB>/neighbors` (Block1 0x02), `PUT fw/state` (10 TLVs), `GET config` with ETag and Block2 0x03, `PUT sen` (0x0160), `PUT err` (0x01a3), and `PUT act` (0x01fc) when pairing is on. Option 2048 (session token) on every request after `auth/token`; the bridge never sends option 7; its own requests have no CoAP token (TKL 0) [V] (findings, section 2).
+- **The config ETag survives reboots [V]:** the bridge sends the ETag of the last config it received; 2.03 then (findings, sections 2 and 8).
+- **Idle traffic [V]:** `neighbors` every 10 s for ~80 s after a start or network change, `err` when flags change (bit 1 set ~3 min after boot with no devices, cleared when the spare paired), `sen` now and then; otherwise only WebSocket pings. Quiet periods are idle, not stalls (findings, sections 2 and 10).
+- **Reconnect without reboot [V]:** SYN ~3 s after the server went away; first CoAP message 8.9 s after SYN is a `PUT err` with the old token in 2048 (no login); bit 21 of 0x01a3 set only in that first report [V], meaning probably "connection lost" [I] (findings, section 3).
+- **TLS [V]:** TLS 1.2, one suite 0xC02B, secp256r1 only, signature 0x0403 only, ec_point_formats; no SNI, MFL, ticket, EMS, renegotiation_info or ALPN; empty session ID. Client key exchange 3.9-4.9 s after the server flight (findings, sections 4 and 8).
+- **HTTP upgrade [V]:** `GET /hw/v2 HTTP/1.0`, lower-case `host:` with port, `User-Agent: thsq.io 0.1`, `Sec-WebSocket-Protocol: binary`, and a fixed `Sec-WebSocket-Key` (the RFC 6455 example value, the same after a reboot) (findings, sections 4 and 8).
+- **WebSocket [V]:** a PING every 30.0 s regardless of traffic; every bridge frame masked with key 00000000; no CoAP keepalive (findings, section 5).
+- **Frame header [V]:** every bridge-to-server frame, own or relayed, has field_a/b/port/c = 3/2/5683/5; tanoclo and the cloud send 4/2/5683/5. A downlink with 0/0/5683/0 was dropped silently; the same request with 4/2/5683/5 was answered (findings, sections 6 and 7).
+- **Commands [V]** (all to the bridge's own address; every answer a piggybacked ACK, token echoed, option 12 = 42, 6-10 ms): `PUT d/identify` 2.04; `GET d/info` 4.04 (with or without option 7); `GET d/rfkey` 2.05 with one TLV 0x0003 of 16 B (the network key); `POST d/reboot` 2.04, reboot 5-12 s later (findings, sections 7 and 8).
+- Like ours before #16, the stock bridge delays its TCP ACKs past tanoclo's 200 ms RTO [V] (findings, section 3).
+- Differences from our firmware: findings, section 12, summarised in `server-api.md`, "Stock bridge behaviour (P8.2 capture, [V])".
+
+## Proxy test, 2026-12-07 21:26-21:35 UTC (part of #56)
+
+Run by the main session: `is_proxied=1`, `proxy_logging=1` for home 1, tanoclo-ws restarted at 21:26:00, reverted at 21:35:05 (findings, section 9).
+
+- The bridge resumed with tanoclo's token in option 2048; **the cloud answered both `PUT err` with 4.01** (no options, header 4/2/5683/5). The bridge did not log in again for 8 min; only pings [V].
+- After an SWD reset (21:34:23), **the cloud accepted the stock login at once (224 ms): `POST auth/token` with 0x0260 + 0x0007, no `auth/key` before it; 2.05 with 0x025E (8 B) + 0x025F = 1440** [V].
+- The cloud then answered the start-up burst (2.04s; `GET config` 2.05 with a new ETag, Block2 0x03 and TLVs 0x0143, 0x015c, 0x016a, 0x0158) and sent `GET d/rfkey` (option 7 = ffff, 12 = 42, as tanoclo's form). The bridge answered in 4-10 ms, but the cloud resent the GET twice with the same MID [V].
+- **Why:** tanoclo's proxy forwards only the bridge's requests, never its responses (`tanoclo/ws-server/lib/message-router/index.js:236`, `if (proxyWs && !isDownlink && isReq)`) [D]; so the network key did not leave the bench through tanoclo [V from code and the resends]. In capture C, every cloud request to the bridge will look unanswered from the cloud's side [I].
+- For P8.1 (#44): our firmware's serial-only `auth/key` was never answered because the cloud expects `auth/token` with TLV 0x0007 [I]; 0x0007 cannot be produced for a unit without reading it from that unit's stock image or flash [I].
+
+## Capture B (#55)
+
+The spare paired to the stock bridge (pairing run by the main session; analysis of the same pcaps and log) (findings, "Capture B", B1-B3).
+
+- **Pair request:** tanoclo's `POST d/I/IB0000FT0100<digits>/pair` (dur 300) → **ACK 2.05**, token echoed, option 12 = 42, no payload, 12 ms; `PUT act` 0x01fc = 1 followed 3.1 s later. The close (dur 0) → 2.05, then `act` 0x01fc = 0 [V].
+- **Found report [V]:** `POST d/I/IB0000FT0100<digits>/pair/found` (Uri-Path `d`, `I`, `IB0000FT0100` + the bridge serial's digits, `pair`, `found`), TKL 0, options 12 = 42 and 2048; payload 36 B: tag `05` len 16 (the joiner's fe80 address) + tag `06` len 16 (**the network key, in plaintext**, the same 16 bytes as the `d/rfkey` answer). Sent 28 s after the window opened and again 10 s later with a new MID; tanoclo answered 2.03 both times.
+- The window stays open for its full duration after a join [V]. The bridge's `neighbors` lists the joiner from 10 s after `found` (0x01d1 with nested 0x01d2) [V].
+- **The spare's login [V]:** relayed `POST auth/token` with 0x0260 + its own 0x0007; first refused 4.01 (whitelist), accepted 15 min later; then one request per ~1 s: `fw/state`, **`GET time`**, `GET config`, `GET lock`, `PUT sen`, `act`, `mnt`, `err`, `fallback`. So devices do `GET time`; the bridge does not. Idle baseline afterwards: one `sen` about every 12 min.
+- **Relaying [V]:** device uplinks reach the server with the device's fe80 address and header 3/2/5683/5, CoAP unchanged. No server-originated request to the spare was sent, so downlink relaying (wake-up, timing) was not observed.
+
+## Capture C (#56)
+
+**Not run yet.** The start (proxy flag for home 1, tanoclo-ws restart, SWD `reset run`) was refused by the session's permission system on 2026-12-07 at 22:08 UTC and waits for the owner. Nothing of it ran: home 1 is still not proxied, tanoclo-ws was not restarted, OpenOCD was not run (findings, "Capture C (#56): not started").
+
+- Prepared outside git: `~/ib01-captures/p82/capA-tools/capC-watch.py`, which logs every frame masked and turns the proxy off and restarts tanoclo-ws on any guard (PROXY BLOCK, fw path, Block1, payloads over 256 B, cloud requests of 64 B or more to the spare, reconnect storms, no cloud login in 7 min, bridge silent 10 min, 30 min after the cloud login), or on a stop file. Dry-run on the 21:26-21:35 log [V].
+- **Deviation from the step 2 guards, waiting for owner approval:** no stop on 10 min of spare silence, because the spare's idle baseline is one `sen` about every 12 min (Capture B above).
