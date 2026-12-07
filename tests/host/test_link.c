@@ -625,6 +625,10 @@ int main(void) {
     CHECK_EQ(rf.direction, RELAY_DIR_UP);
     CHECK_EQ(rf.port, 40001);
     CHECK_MEM(rf.coap, coap, sizeof coap);
+    /* field_a/b/c 3 / 2 / 5, as the stock bridge relays (P8.2 capture B, #55). */
+    CHECK_EQ(out[19] << 8 | out[20], 3);
+    CHECK_EQ(out[21], 2);
+    CHECK_EQ(out[24] << 8 | out[25], 5);
     uint8_t ip[16];
     relay_ipv6_from_wire(dev, ip);
     CHECK_MEM(rf.ipv6, ip, 16);

@@ -121,6 +121,10 @@ static void test_frame(void) {
     CHECK_MEM(msg + 3, ip, 16);
     CHECK_EQ(msg[22] << 8 | msg[23], 5683);
     CHECK_EQ(msg[26] << 8 | msg[27], 5);
+    /* field_a/b/c 3 / 2 / 5, as every frame the stock bridge sends (P8.2
+     * capture A, #54, section 6): bytes 19-25 00 03 02 16 33 00 05. */
+    static const uint8_t stock_fields[7] = {0x00, 0x03, 0x02, 0x16, 0x33, 0x00, 0x05};
+    CHECK_MEM(msg + 19, stock_fields, 7);
     struct relay_frame f;
     CHECK(relay_frame_parse(msg, sizeof msg, &f));
     CHECK_EQ(f.direction, RELAY_DIR_UP);
@@ -324,6 +328,18 @@ static void test_downlink(void) {
     size_t n = make_downlink(msg, dev, 5683, coap, 40);
     CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUED);
     CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 1);
+    drain();
+    CHECK_EQ(n_data, 1);
+    check_received(coap, 40, RELAY_PORT_BRIDGE, 5683);
+
+    /* field_a/b/c are not read: tanoclo's 4 / 2 / 5 (above) and the zeros
+     * of its send-raw tools (tools/update/upload.py) are taken alike. */
+    reset(own);
+    n       = make_downlink(msg, dev, 5683, coap, 40);
+    msg[20] = 0;
+    msg[21] = 0;
+    msg[25] = 0;
+    CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUED);
     drain();
     CHECK_EQ(n_data, 1);
     check_received(coap, 40, RELAY_PORT_BRIDGE, 5683);

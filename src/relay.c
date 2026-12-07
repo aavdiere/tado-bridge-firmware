@@ -40,8 +40,13 @@ void relay_frame_header(uint8_t       h[RELAY_HDR_LEN],
     h[1] = (uint8_t)RELAY_DIR_UP;
     h[2] = 0x10;
     memcpy(h + 3, ipv6, 16);
+    h[19] = (uint8_t)(RELAY_FIELD_A_UP >> 8);
+    h[20] = (uint8_t)RELAY_FIELD_A_UP;
+    h[21] = RELAY_FIELD_B;
     h[22] = (uint8_t)(port >> 8);
     h[23] = (uint8_t)port;
+    h[24] = (uint8_t)(RELAY_FIELD_C >> 8);
+    h[25] = (uint8_t)RELAY_FIELD_C;
     h[26] = (uint8_t)(coap_len >> 8);
     h[27] = (uint8_t)coap_len;
 }

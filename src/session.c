@@ -53,10 +53,10 @@
 
 /* 28-byte frame (docs/server-api.md "Frame"). */
 #define FRAME_HDR     28u
-#define DIR_UPLINK    0x0001u
 #define DIR_DOWNLINK  0x0002u
 #define COAP_UDP_PORT 5683u
 #define COAP_MAX      256u /* the bridge's own requests are small */
+_Static_assert(FRAME_HDR == RELAY_HDR_LEN, "one frame header for own and relayed messages");
 
 /* TLV field IDs (docs/server-api.md "Bridge sends"). */
 #define FID_SERIAL   0x0260u
@@ -187,20 +187,9 @@ static bool send_coap(const uint8_t *coap, size_t n) {
     if (n > COAP_MAX) {
         return false;
     }
-    f[0] = (uint8_t)(DIR_UPLINK >> 8);
-    f[1] = (uint8_t)DIR_UPLINK;
-    f[2] = 16u;
-    memcpy(f + 3, bridge_ipv6, 16);
-    /* field_a (u16), field_b (u8), field_c (u16): 0. tanoclo accepts zeros
-     * on uplink (tanoclo/ws-server/test/test_ws_comprehensive.js:144-149);
-     * their stock meaning is open (docs/open-questions.md row 10). */
-    memset(f + 19, 0, 3);
-    f[22] = (uint8_t)(COAP_UDP_PORT >> 8);
-    f[23] = (uint8_t)COAP_UDP_PORT;
-    f[24] = 0;
-    f[25] = 0;
-    f[26] = (uint8_t)(n >> 8);
-    f[27] = (uint8_t)n;
+    /* The same header as the devices' relayed messages: field_a/b/c
+     * 3 / 2 / 5 as stock (src/relay.h). */
+    relay_frame_header(f, bridge_ipv6, COAP_UDP_PORT, n);
     memcpy(f + FRAME_HDR, coap, n);
     return ws_send(f, FRAME_HDR + n);
 }
@@ -797,7 +786,11 @@ static bool found_poll(void) {
     return false;
 }
 
-/* Every binary message from the server (ws.c handler). */
+/* Every binary message from the server (ws.c handler). field_a/b/c are not
+ * read: tanoclo sends 4 / 2 / 5 (src/relay.h), and its send-raw tools send
+ * zeros (tools/update/upload.py). The stock bridge drops a downlink with
+ * zeros (P8.2 capture A, #54, section 7) [V]; we take both, so that those
+ * tools keep working. */
 static void on_message(const uint8_t *d, size_t n) {
     if (n < FRAME_HDR || d[2] != 16u) {
         LOG("session: %u-byte message is not a bridge frame", (unsigned)n);

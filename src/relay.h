@@ -28,6 +28,16 @@
 #define RELAY_MSG_MAX  (RELAY_HDR_LEN + RELAY_COAP_MAX)
 
 #define RELAY_PORT_COAP 5683u
+/* field_a (u16 at 19), field_b (u8 at 21), field_c (u16 at 24). Every frame
+ * the stock bridge sends, its own requests and answers and the devices'
+ * relayed requests alike, carries 3 / 2 / 5; tanoclo and the tado cloud send
+ * 4 / 2 / 5 to the bridge (P8.2 capture A, #54 and #55, section 6;
+ * tanoclo/ws-server/lib/coap-transport.js:159-167) [V]. Their meaning is not
+ * known; field_a looks like a direction code [I]. tanoclo reads none of them
+ * (it also takes zeros, ws-server/test/test_ws_comprehensive.js:144-149). */
+#define RELAY_FIELD_A_UP 3u
+#define RELAY_FIELD_B    2u
+#define RELAY_FIELD_C    5u
 #define RELAY_PORT_BRIDGE \
     4005u /* source port of the bridge's requests (freedo build_coap.go:38-40) */
 
@@ -43,8 +53,9 @@ struct relay_frame {
 bool relay_frame_parse(const uint8_t *msg, size_t len, struct relay_frame *f);
 
 /* Writes the uplink header for a CoAP message of coap_len bytes: direction
- * 1, the address, field_a/b/c 0 (tanoclo accepts zeros; their stock meaning
- * is open, docs/open-questions.md row 10), the port and the length. */
+ * 1, the address, field_a/b/c 3 / 2 / 5 as stock sends them (above), the
+ * port and the length. For the devices' relayed messages (src/link.c) and
+ * the bridge's own (src/session.c) alike. */
 void relay_frame_header(uint8_t       hdr[RELAY_HDR_LEN],
                         const uint8_t ipv6[16],
                         uint16_t      port,
