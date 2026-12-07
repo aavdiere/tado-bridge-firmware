@@ -1,11 +1,16 @@
-/* Host tests for src/pair_found.c: the joiner report (#41). The answer
- * bytes come from tanoclo's own codec (ws-server/lib/coap.js buildAck and
- * buildAckWithPayload on coap.parse(req_session) below, as handlePairFound()
- * calls them, lib/handlers.js:197-211), for MID 0x1234, token a1 b2 c3 d4
- * and a made-up device address fe80::21b:c500:102:304. tanoclo's
- * coap.parse() reads req_session as CON POST, options 11 "found" and 2048,
- * payload 05 10 <address>, and its path classifier routes "found" to
- * pair_found (lib/handlers/path-classifier.js:59). */
+/* Host tests for src/pair_found.c: the joiner report (#41) on the stock
+ * bridge's URI d/I/IB0000FT0100<digits>/pair/found (P8.2 capture B, #55;
+ * #59). The request bytes come from tanoclo's own codec (ws-server/lib/
+ * coap.js buildRequest with that path, the payload, and option 2048 for
+ * req_session) for a made-up bridge serial IB1234567890, and so do the
+ * answer bytes (buildAck and buildAckWithPayload on coap.parse(req_session),
+ * as handlePairFound() calls them, lib/handlers.js:197-211), for MID 0x1234,
+ * token a1 b2 c3 d4 and a made-up device address fe80::21b:c500:102:304.
+ * tanoclo's coap.parse() reads req_session back as path
+ * d/I/IB0000FT01001234567890/pair/found, payload 05 10 <address>, and its
+ * path classifier routes that path to pair_found
+ * (lib/handlers/path-classifier.js:59; run against it with a stub
+ * database). */
 #include "pair_found.h"
 
 #include "test.h"
@@ -18,15 +23,20 @@ static const uint8_t ipv6_b[16] = {
     0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0x1b, 0xc5, 0x00, 0x09, 0x09, 0x09, 0x09};
 static const uint8_t tok[4]     = {0xa1, 0xb2, 0xc3, 0xd4};
 static const uint8_t session[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+#define SERIAL "IB1234567890"
 
 #define PAYLOAD                                                                               \
     0xff, 0x05, 0x10, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x1b, 0xc5, 0x00, \
         0x01, 0x02, 0x03, 0x04
-static const uint8_t req_plain[] = {
-    0x44, 0x02, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4, 0xb5, 'f', 'o', 'u', 'n', 'd', PAYLOAD};
-static const uint8_t req_session[] = {0x44, 0x02, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4,   0xb5,
-                                      'f',  'o',  'u',  'n',  'd',  0xe8, 0x06, 0xe8,   1,
-                                      2,    3,    4,    5,    6,    7,    8,    PAYLOAD};
+/* Header, token, Uri-Path d / I / IB0000FT01001234567890 / pair / found. */
+#define REQ_HEAD                                                                                  \
+    0x44, 0x02, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4, 0xb1, 0x64, 0x01, 0x49, 0x0d, 0x09, 0x49,     \
+        0x42, 0x30, 0x30, 0x30, 0x30, 0x46, 0x54, 0x30, 0x31, 0x30, 0x30, 0x31, 0x32, 0x33, 0x34, \
+        0x35, 0x36, 0x37, 0x38, 0x39, 0x30, 0x04, 0x70, 0x61, 0x69, 0x72, 0x05, 0x66, 0x6f, 0x75, \
+        0x6e, 0x64
+static const uint8_t req_plain[]   = {REQ_HEAD, PAYLOAD};
+static const uint8_t req_session[] = {
+    REQ_HEAD, 0xe8, 0x06, 0xe8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, PAYLOAD};
 /* buildAck(m, CODE_VALID): no device row with a factory key. */
 static const uint8_t ack_203[] = {0x64, 0x43, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4};
 /* buildAck(m): the router's answer to a resent copy (coap-helpers.js sendCoAPAck). */
@@ -38,21 +48,34 @@ static const uint8_t ack_205[] = {0x64, 0x45, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4
 
 static void test_build(void) {
     uint8_t b[PAIR_FOUND_COAP_MAX + 8];
-    size_t  n = pair_found_build(b, sizeof b, 0x1234, tok, NULL, ipv6);
+    size_t  n = pair_found_build(b, sizeof b, 0x1234, tok, NULL, SERIAL, ipv6);
     CHECK_EQ(n, sizeof req_plain);
     CHECK_MEM(b, req_plain, sizeof req_plain);
-    n = pair_found_build(b, sizeof b, 0x1234, tok, session, ipv6);
+    n = pair_found_build(b, sizeof b, 0x1234, tok, session, SERIAL, ipv6);
     CHECK_EQ(n, sizeof req_session);
+    CHECK_EQ(n, 77);
     CHECK_MEM(b, req_session, sizeof req_session);
-    CHECK_EQ(n, PAIR_FOUND_COAP_MAX); /* the largest it gets */
-    CHECK_EQ(pair_found_build(b, PAIR_FOUND_COAP_MAX - 1u, 0x1234, tok, session, ipv6), 0);
+    CHECK_EQ(pair_found_build(b, sizeof req_session - 1u, 0x1234, tok, session, SERIAL, ipv6), 0);
+    /* The largest it gets: a serial of 16 without "IB", a segment of 28. */
+    n = pair_found_build(b, sizeof b, 0x1234, tok, session, "XX12345678901234", ipv6);
+    CHECK_EQ(n, PAIR_FOUND_COAP_MAX);
+    CHECK_EQ(
+        pair_found_build(b, PAIR_FOUND_COAP_MAX - 1u, 0x1234, tok, session, "XX12345678901234", ipv6),
+        0);
+    /* No serial, or one too long: no segment, no request. */
+    CHECK_EQ(pair_found_build(b, sizeof b, 0x1234, tok, session, "", ipv6), 0);
+    CHECK_EQ(pair_found_build(b, sizeof b, 0x1234, tok, session, "XX123456789012345", ipv6), 0);
 
     /* Our own parser reads it back as tanoclo does. */
     struct coap_msg m;
     CHECK(coap_parse(req_session, sizeof req_session, &m));
     CHECK_EQ(m.type, COAP_CON);
     CHECK_EQ(m.code, COAP_POST);
-    CHECK(coap_path_is(&m, "found"));
+    CHECK(coap_path_is(&m, "d/I/IB0000FT01001234567890/pair/found"));
+    /* The same segment as the pair request's path (src/pair_remote.h). */
+    char seg[PAIR_REMOTE_SEGMENT_MAX];
+    CHECK_EQ(pair_remote_segment(SERIAL, seg), 22);
+    CHECK_MEM(seg, "IB0000FT01001234567890", 22);
     CHECK_EQ(m.payload_len, PAIR_FOUND_PAYLOAD_LEN);
     CHECK_EQ(m.payload[0], PAIR_FOUND_TAG_IPV6);
     CHECK_EQ(m.payload[1], 16);

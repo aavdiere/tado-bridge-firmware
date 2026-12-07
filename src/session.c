@@ -67,6 +67,8 @@ _Static_assert(IDENTIFY_MS == 5000u && REBOOT_DELAY_MS == 5000u, "on_cmd()'s log
 #define COAP_UDP_PORT 5683u
 #define COAP_MAX      256u /* the bridge's own requests are small */
 _Static_assert(FRAME_HDR == RELAY_HDR_LEN, "one frame header for own and relayed messages");
+_Static_assert(PAIR_REMOTE_SERIAL_MAX == STORE_ID_SERIAL_MAX,
+               "every serial of an identity record gives a path segment");
 
 /* TLV field IDs (docs/server-api.md "Bridge sends"). */
 #define FID_SERIAL   0x0260u
@@ -763,9 +765,12 @@ static bool found_poll(void) {
                                          found_mid,
                                          found_tok,
                                          have_token ? session_token : NULL,
+                                         serial(),
                                          ipv6);
             if (found_len == 0u) {
-                pair_found_pop(); /* never: PAIR_FOUND_COAP_MAX holds it */
+                /* Never: PAIR_FOUND_COAP_MAX holds it, and the identity
+                 * record's serial always gives a path segment. */
+                pair_found_pop();
                 return false;
             }
         }

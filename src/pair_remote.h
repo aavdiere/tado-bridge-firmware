@@ -31,11 +31,24 @@
 #include "coap.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* The path segment before the serial digits (device.js:383). */
 #define PAIR_REMOTE_PREFIX  "IB0000FT0100"
 #define PAIR_REMOTE_TAG_DUR 0x01u
+/* The longest serial: the identity record's (STORE_ID_SERIAL_MAX, src/store.h;
+ * src/session.c checks that they agree). */
+#define PAIR_REMOTE_SERIAL_MAX  16u
+#define PAIR_REMOTE_SEGMENT_MAX (sizeof PAIR_REMOTE_PREFIX - 1u + PAIR_REMOTE_SERIAL_MAX)
+
+/* The bridge's own path segment: PAIR_REMOTE_PREFIX followed by serial
+ * without a leading "IB", as tanoclo builds it for the pair request
+ * (device.js:383) and the stock bridge for its joiner report,
+ * d/I/<segment>/pair/found (P8.2 capture B, #55; src/pair_found.h). Writes
+ * it to out (no NUL) and returns its length; 0 for an empty serial or one
+ * longer than PAIR_REMOTE_SERIAL_MAX. */
+size_t pair_remote_segment(const char *serial, char out[PAIR_REMOTE_SEGMENT_MAX]);
 
 /* Outcomes of one request, each with its CoAP code (pair_remote_code()).
  * Success is 2.05, as the stock bridge answers tanoclo's request, opening

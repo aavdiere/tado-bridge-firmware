@@ -38,16 +38,27 @@ static bool serial_segment(const struct coap_msg *m, const uint8_t **val, size_t
 }
 
 /* tanoclo: `IB0000FT0100${deviceId.replace(/^IB/, '')}` (device.js:383). */
+size_t pair_remote_segment(const char *serial, char out[PAIR_REMOTE_SEGMENT_MAX]) {
+    size_t n = serial ? strlen(serial) : 0u;
+    if (n == 0u || n > PAIR_REMOTE_SERIAL_MAX) {
+        return 0u;
+    }
+    const char *digits = strncmp(serial, "IB", 2) == 0 ? serial + 2 : serial;
+    size_t      pl = sizeof PAIR_REMOTE_PREFIX - 1u, dl = strlen(digits);
+    memcpy(out, PAIR_REMOTE_PREFIX, pl);
+    memcpy(out + pl, digits, dl);
+    return pl + dl;
+}
+
 static bool ours(const struct coap_msg *m, const char *serial) {
     const uint8_t *v;
     size_t         vl;
-    if (!serial || !*serial || !serial_segment(m, &v, &vl)) {
+    char           seg[PAIR_REMOTE_SEGMENT_MAX];
+    size_t         sl = pair_remote_segment(serial, seg);
+    if (sl == 0u || !serial_segment(m, &v, &vl)) {
         return false;
     }
-    const char *digits = strncmp(serial, "IB", 2) == 0 ? serial + 2 : serial;
-    size_t      pl = strlen(PAIR_REMOTE_PREFIX), dl = strlen(digits);
-    return vl == pl + dl && memcmp(v, PAIR_REMOTE_PREFIX, pl) == 0
-           && memcmp(v + pl, digits, dl) == 0;
+    return vl == sl && memcmp(v, seg, sl) == 0;
 }
 
 /* One-byte tag, one-byte length, value; exactly one duration of 4 bytes. */

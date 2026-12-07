@@ -4,15 +4,20 @@
 /* The joiner report (#41; owner decision 2026-11-20, docs/open-questions.md
  * row 28a): after a device has taken the network key (the target's 2.04
  * to d/pair, LINK_RX_PAIRED, src/pair.h), the bridge tells the server with
- * CON POST found, payload 05 10 <the device's IPv6 address>, so that the
- * device gets its `devices` row without manual work. Hardware independent:
+ * CON POST d/I/IB0000FT0100<digits>/pair/found, the stock bridge's URI
+ * (P8.2 capture B, #55; #59), payload 05 10 <the device's IPv6 address>
+ * (the stock bridge adds 06 10 <the network key>: an owner decision, #59,
+ * not sent here), so that the device gets its `devices` row without
+ * manual work. Hardware independent:
  * the queue from the radio task to the net task, the request's bytes, the
  * reading of the answer and the retransmission schedule
  * (tests/host/test_pair_found.c). src/link.c posts, src/session.c sends.
  *
  * What tanoclo does with it (docs/server-api.md "Joiner report"):
  * tanoclo/ws-server/lib/handlers/path-classifier.js:59 routes any path with
- * a segment "found" (and none of the keywords tested before it) to
+ * a segment "found" (and none of the keywords tested before it; the stock
+ * URI above classifies as pair_found, run against the classifier, and
+ * tanoclo answered the stock bridge's report 2.03, capture B) to
  * handlePairFound() (lib/handlers.js:158-212), which takes the 16 bytes
  * after the first 05 10 in the payload as the joiner's address and answers
  * with a piggybacked ACK: 2.05 with 06 10 <16-byte factory key> if a
@@ -35,20 +40,23 @@
  * answered means the device is registered by hand, as before #41. */
 
 #include "coap.h"
+#include "pair_remote.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define PAIR_FOUND_URI         "found"
 #define PAIR_FOUND_TAG_IPV6    0x05u /* tanoclo lib/handlers.js:177-185 */
 #define PAIR_FOUND_TAG_KEY     0x06u /* tanoclo lib/handlers.js:197-203 */
 #define PAIR_FOUND_PAYLOAD_LEN 18u
 #define PAIR_FOUND_TOKEN_LEN   4u
 #define PAIR_FOUND_SESSION_LEN 8u
-/* Header 4, token 4, Uri-Path "found" 6, option 2048 of 8 bytes 11,
- * marker 1, payload 18. */
-#define PAIR_FOUND_COAP_MAX 44u
+/* Header 4, token 4, Uri-Path "d" 2, "I" 2, the segment 2 + up to
+ * PAIR_REMOTE_SEGMENT_MAX (28), "pair" 5, "found" 6, option 2048 of 8
+ * bytes 11, marker 1, payload 18: 83 (77 for an IB serial of 12). */
+#define PAIR_FOUND_COAP_MAX                                                                  \
+    (4u + PAIR_FOUND_TOKEN_LEN + 2u + 2u + 2u + PAIR_REMOTE_SEGMENT_MAX + 5u + 6u + 11u + 1u \
+     + PAIR_FOUND_PAYLOAD_LEN)
 
 /* --- Queue, radio task (poster) to net task (sender) ------------------------ */
 /* Single producer, single consumer, no lock and no critical section: the
@@ -72,15 +80,17 @@ void pair_found_pop(void);
 uint32_t pair_found_full_count(void);
 
 /* --- The request and its answer --------------------------------------------- */
-/* CON POST found, token (PAIR_FOUND_TOKEN_LEN bytes), the session token as
- * option 2048 if session is not NULL (as the bridge's other requests,
- * src/session.c request()), payload 05 10 ipv6. Returns its length, or 0
- * if cap is too small. */
+/* CON POST d/I/<the bridge's segment>/pair/found (pair_remote_segment()
+ * of serial, the bridge's own), token (PAIR_FOUND_TOKEN_LEN bytes), the
+ * session token as option 2048 if session is not NULL (as the bridge's
+ * other requests, src/session.c request()), payload 05 10 ipv6. Returns
+ * its length, or 0 if cap is too small or serial gives no segment. */
 size_t pair_found_build(uint8_t       *out,
                         size_t         cap,
                         uint16_t       mid,
                         const uint8_t  token[PAIR_FOUND_TOKEN_LEN],
                         const uint8_t *session,
+                        const char    *serial,
                         const uint8_t  ipv6[16]);
 
 enum pair_found_answer {

@@ -56,14 +56,24 @@ size_t pair_found_build(uint8_t       *out,
                         uint16_t       mid,
                         const uint8_t  token[PAIR_FOUND_TOKEN_LEN],
                         const uint8_t *session,
+                        const char    *serial,
                         const uint8_t  ipv6[16]) {
+    char   seg[PAIR_REMOTE_SEGMENT_MAX];
+    size_t sl = pair_remote_segment(serial, seg);
+    if (sl == 0u) {
+        return 0u;
+    }
     uint8_t p[PAIR_FOUND_PAYLOAD_LEN];
     p[0] = PAIR_FOUND_TAG_IPV6;
     p[1] = 16u;
     memcpy(p + 2, ipv6, 16);
     struct coap_writer w;
     coap_begin(&w, out, cap, COAP_CON, COAP_POST, mid, token, PAIR_FOUND_TOKEN_LEN);
-    coap_option(&w, COAP_OPT_URI_PATH, PAIR_FOUND_URI, strlen(PAIR_FOUND_URI));
+    coap_option(&w, COAP_OPT_URI_PATH, "d", 1);
+    coap_option(&w, COAP_OPT_URI_PATH, "I", 1);
+    coap_option(&w, COAP_OPT_URI_PATH, seg, sl);
+    coap_option(&w, COAP_OPT_URI_PATH, "pair", 4);
+    coap_option(&w, COAP_OPT_URI_PATH, "found", 5);
     if (session) {
         coap_option(&w, COAP_OPT_SESSION, session, PAIR_FOUND_SESSION_LEN);
     }

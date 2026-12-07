@@ -30,7 +30,7 @@ test_lowpan_SRCS := lowpan.c mac.c ccm.c
 test_txgate_SRCS := txgate.c mac.c ccm.c
 test_csl_SRCS := csl.c txgate.c mac.c ccm.c
 test_relay_SRCS := relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
-test_link_SRCS := link.c pair.c pair_found.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
+test_link_SRCS := link.c pair.c pair_found.c pair_remote.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
 # Pairing window, beacon and d/pair (#19).
 test_pair_SRCS := pair.c mac.c ccm.c
 # CoAP codec, the bridge's answer to PUT d/config (refs #19) and to the
@@ -41,7 +41,7 @@ test_coap_SRCS := coap.c bridge_cmd.c
 test_pair_remote_SRCS := pair_remote.c coap.c
 # The joiner report (#41): queue, request and answer bytes against
 # tanoclo's codec, retransmission schedule.
-test_pair_found_SRCS := pair_found.c coap.c
+test_pair_found_SRCS := pair_found.c pair_remote.c coap.c
 # Network record and counter log against a flash model with power cuts (#37).
 test_store_SRCS := store.c
 # Identity record (#21), as the provisioning tool writes it and the boot loads it.

@@ -261,6 +261,21 @@ static void test_build_guards(void) {
     CHECK(!open);
 }
 
+/* The bridge's own path segment (also the joiner report's, src/pair_found.h). */
+static void test_segment(void) {
+    char seg[PAIR_REMOTE_SEGMENT_MAX];
+    CHECK_EQ(PAIR_REMOTE_SEGMENT_MAX, 28);
+    CHECK_EQ(pair_remote_segment(SERIAL, seg), 22);
+    CHECK_MEM(seg, "IB0000FT01001234567890", 22);
+    CHECK_EQ(pair_remote_segment("1234567890", seg), 22); /* no "IB": kept whole */
+    CHECK_MEM(seg, "IB0000FT01001234567890", 22);
+    CHECK_EQ(pair_remote_segment("XX12345678901234", seg), 28);
+    CHECK_MEM(seg, "IB0000FT0100XX12345678901234", 28);
+    CHECK_EQ(pair_remote_segment("XX123456789012345", seg), 0); /* over 16 */
+    CHECK_EQ(pair_remote_segment("", seg), 0);
+    CHECK_EQ(pair_remote_segment(NULL, seg), 0);
+}
+
 static void test_codes(void) {
     static const enum pair_remote_rc ok[] = {
         PAIR_REMOTE_OPENED, PAIR_REMOTE_WAS_OPEN, PAIR_REMOTE_CLOSED, PAIR_REMOTE_WAS_CLOSED};
@@ -514,6 +529,7 @@ int main(void) {
     test_paths();
     test_payloads();
     test_build_guards();
+    test_segment();
     test_codes();
     test_key();
     test_seen();
