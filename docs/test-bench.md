@@ -54,6 +54,7 @@ The backup shows the bench IB01 is configured for **channel 26**, the same chann
 
 - **The bench unit no longer runs the stock firmware [V]:** the P1 image replaced it on 2026-11-11 (`make flash`, OpenOCD verify OK). The stock firmware only returns if the backup is restored.
 - Re-plugging the ST-Link or a reset now starts our firmware, not the stock one. The CC110L keeps its register state across an MCU reset, so after a test that touched the radio, power-cycle the board so it returns to power-on defaults instead of the stock channel-26 configuration (reviewer request, done after P1).
+- Stage P8.2 will run the stock firmware again on purpose (owner, 2026-12-07), with Ethernet behind a firewall: see `stock-capture-plan.md`.
 - The backup and the proven restore bring the stock firmware back if needed; never restore it while Ethernet is plugged in, since it would reach the tado cloud through the laptop's NAT (see Ethernet section) **[I]**.
 
 ## Bench tools

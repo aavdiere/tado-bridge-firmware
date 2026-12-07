@@ -9,7 +9,7 @@ Builds the IB01 firmware in stages. Each stage ends in something testable and se
 Requirement (user, 2026-11-11): progress is tracked in a GitHub repo on the user's account (`aavdiere`, logged in through `gh`).
 
 - **One public repo**, `tado-bridge-firmware`, holding the firmware and the design docs.
-- **Milestones** = the stages below, P0 to P9, including P7.1 (between P7 and P8) and P8.1 (between P8 and P9).
+- **Milestones** = the stages below, P0 to P9, including P7.1 (between P7 and P8), P8.1 and P8.2 (between P8 and P9).
 - **Issues** = the tasks in each stage.
 - **README** shows a status table per stage. Each finished task is a commit that closes its issue.
 - **Two number series.** Open questions in `open-questions.md` and GitHub issues both run from 1, and they do not match: open question 16 (ACK turnaround) is issue #18, and issue #16 was the RAM measurement (open question 17). In this file, "#N" always means GitHub issue N, and an open question is written "open question N". Older docs still write "#N" for open questions; read the number against the topic.
@@ -276,6 +276,10 @@ Owner decision 2026-11-23 (`docs/README.md`, "Project decisions"). Milestone "P8
 - #47 Stage 3: tests and review (`fw-reviewer` "safe to flash" before flashing).
 - #48 Stage 4: bench verification (owner go-ahead, owner does cabling).
 - #49 Stage 5: docs.
+
+### P8.2: Stock firmware capture through tanoclo
+
+Owner decision 2026-12-07 (`docs/README.md`, "Project decisions"). Milestone "P8.2 Stock firmware capture through tanoclo", issues #50-#59, one per step of `docs/stock-capture-plan.md`, which holds the scope. Runs before P8.1 stages 1-5; capture C (#56) supplies the evidence for the P8.1 gate (#44). **Status: planned, not started.**
 
 ### P9: Pull request to tanoclo
 

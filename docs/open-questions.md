@@ -14,7 +14,7 @@ Enough is known to start building. What remains is gathered during the build:
 3e. **Own PAN ID (#43, 2026-11-23):** answered, closed [V]: the spare accepts only PAN `0xABCD`; fixed PAN kept, gate rule 7 and the record-sourced PAN stay; stock devices cannot be spared from our broadcast wake trains this way (row 33, `pan43-results.md`).
 3d. **Crystal offset (#11, row 7):** decided by the owner 2026-11-20: no per-unit trim; a run-time drift warning at 15 kHz instead, built and host-tested; closed 2026-11-21. The 60 s report line "our network N frames, mean +H Hz" is verified on the bench [V] (mean about +4.8 kHz, far below 15 kHz); triggering the warning would need test-only code, which the no-test-code rule forbids (`docs/README.md`, 2026-11-11), so it stays host-tested only [D] (`radio-runtime.md`, "Frequency offset warning (#11)").
 3f. **P8 (2026-11-24):** done, #32, #33, #34 closed, milestones P8 and P5 closed.
-3g. **P8.1 (#44, 2026-11-24):** stage 0 stopped at the gate: the tado cloud stayed silent to a serial-only auth/key (four probe variants, 190 s waits; `docs/direct-cloud-plan.md`). Owner decision pending: capture a stock bridge's uplink through the proxy (needs the owner's approval) or drop P8.1. #45-#49 wait.
+3g. **P8.1 (#44, 2026-11-24):** stage 0 stopped at the gate: the tado cloud stayed silent to a serial-only auth/key (four probe variants, 190 s waits; `docs/direct-cloud-plan.md`). Owner decision 2026-12-07: capture a stock bridge's uplink through the proxy by running the stock firmware (stage P8.2, `docs/stock-capture-plan.md`, #50-#59; capture C is #56). #45-#49 wait.
 3h. **Re-pair of a known device (#42, 2026-12-07):** fixed and checked on the bench [V]: the bridge drops the target's CSL anchor when a re-pair exchange starts, so the first `d/pair` goes on a full train; the one attempt-1 miss was on the spare's side. A full train about 40 ms longer was considered and not built (owner, 2026-12-07; `repair42-results.md`).
 4. **Optional:** stock capture (section C); pair button pin at firmware stage.
 
@@ -41,7 +41,7 @@ Enough is known to start building. What remains is gathered during the build:
 
 ## C. Needs a stock bridge observed on the wire
 
-Single method: run a stock bridge through tanoclo proxy mode with logging (`tanoclo/ws-server/lib/proxy-manager.js:204,214-215`). Needs a working bridge and a Tado account connection.
+Single method: run a stock bridge through tanoclo proxy mode with logging (`tanoclo/ws-server/lib/proxy-manager.js:204,214-215`). Needs a working bridge and a Tado account connection. Planned as P8.2 (`stock-capture-plan.md`, decided 2026-12-07).
 
 | # | Missing |
 | :-- | :-- |
@@ -83,7 +83,7 @@ Because tanoclo is the compatibility target and accepts zeros for #10, the firmw
 
 | # | Missing | Pointer |
 | :-- | :-- | :-- |
-| 23 | Device firmware serving over `d/fw/rq` | FID tables are placeholders (`tanoclo/docs/coap_tlv.md:283-319`), no tanoclo handler. Can be deferred |
+| 23 | Device firmware serving over `d/fw/rq` | FID tables are placeholders (`tanoclo/docs/coap_tlv.md:283-319`), no tanoclo handler. Can be deferred. P8.2 capture C observes it (`stock-capture-plan.md`) |
 
 ## Closed
 
