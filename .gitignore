@@ -64,3 +64,4 @@ build-*/
 # config/local.cmake.example
 config/local.cmake
 .claude/worktrees/
+__pycache__/
