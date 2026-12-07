@@ -408,13 +408,14 @@ static void on_reply(const struct coap_msg *m) {
  * bridge's address; it matches on the Message ID alone and reads neither
  * code nor token (lib/coap-transport.js:34, 195-235, 237-265;
  * lib/message-router/index.js:197, 542-549). The answer is what tanoclo
- * itself gives a PUT: a piggybacked 2.04 with the request's token, no
- * options (lib/handlers/coap-helpers.js:24-49, lib/coap.js:341-351). What
+ * itself gives a PUT, a piggybacked 2.04 with the request's token
+ * (lib/handlers/coap-helpers.js:24-49, lib/coap.js:341-351), with option
+ * 12 = 42 as the stock bridge puts on every answer (coap_reply()). What
  * stock does with the push, and what it answers, is not known [I]; nothing
  * is stored, the bridge keeps no device table of its own. Stateless, so a
  * resent copy (same Message ID) gets the same answer (RFC 7252 4.5). */
 static void on_config(const struct coap_msg *m) {
-    uint8_t        ack[4 + 8];
+    uint8_t        ack[COAP_REPLY_MAX];
     size_t         n    = coap_reply(m, COAP_CHANGED, ack, sizeof ack);
     bool           sent = n != 0u && send_coap(ack, n);
     const uint8_t *v;
@@ -437,7 +438,10 @@ static void on_config(const struct coap_msg *m) {
 /* --- Firmware update, b/fw (#24, docs/design.md "Delivery") ------------------ */
 /* A piggybacked answer (RFC 7252 5.2.1) to a b/fw request: code, the
  * request's Block1 echoed on 2.31 and 2.04 (RFC 7959 2.3), and text as a
- * diagnostic payload except on 2.31, which carries none (RFC 7959 2.9.1). */
+ * diagnostic payload except on 2.31, which carries none (RFC 7959 2.9.1).
+ * No Content-Format, unlike coap_reply(): b/fw is ours, not stock's, and
+ * its payload is text, which option 12 = 42 (octet-stream) would mislabel;
+ * a diagnostic payload carries none (RFC 7252 5.5.2). */
 static bool fw_answer(
     uint16_t mid, const uint8_t *token, size_t tkl, uint8_t code, bool block1, const char *text) {
     uint8_t            buf[COAP_MAX];

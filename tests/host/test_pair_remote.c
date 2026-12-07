@@ -22,8 +22,10 @@
 static const uint8_t req_300[]   = {REQ_HEAD, 0x01, 0x04, 0x00, 0x00, 0x01, 0x2c, 0x02, 0x01, 0x00};
 static const uint8_t req_0[]     = {REQ_HEAD, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x00};
 static const uint8_t req_65535[] = {REQ_HEAD, 0x01, 0x04, 0x00, 0x00, 0xff, 0xff, 0x02, 0x01, 0x00};
-/* coap.buildAck(coap.parse(req_300)): tanoclo's own answer to a request. */
-static const uint8_t ack_204[] = {0x63, 0x44, 0x7a, 0xbc, 0xa1, 0xb2, 0xc3};
+/* coap.buildAckWithOptions(coap.parse(req_300), CODE_CHANGED, [{12, 2a}]):
+ * tanoclo's own answer to a request (buildAck()) with option 12 = 42, as
+ * the stock bridge answers (coap_reply()). */
+static const uint8_t ack_204[] = {0x63, 0x44, 0x7a, 0xbc, 0xa1, 0xb2, 0xc3, 0xc1, 0x2a};
 
 static enum pair_remote_rc check_bytes(const uint8_t *b,
                                        size_t         n,

@@ -30,11 +30,17 @@
 #define COAP_INTERNAL    COAP_CODE(5, 0)
 #define COAP_UNAVAILABLE COAP_CODE(5, 3)
 
-#define COAP_OPT_URI_PATH 11u
-#define COAP_OPT_BLOCK1   27u /* RFC 7959 2.1 */
+#define COAP_OPT_URI_PATH       11u
+#define COAP_OPT_CONTENT_FORMAT 12u
+#define COAP_OPT_BLOCK1         27u /* RFC 7959 2.1 */
 /* tanoclo's OPT_VENDOR_2048: the session token from auth/token
  * (tanoclo/ws-server/lib/coap.js:52, docs/server-api.md "Frame"). */
 #define COAP_OPT_SESSION 2048u
+
+/* Content-Format application/octet-stream (RFC 7252 12.3). The stock bridge
+ * puts option 12 = 42 on every answer it gives, with or without a payload,
+ * 2.xx and 4.xx alike (P8.2 capture A, #54 section 7) [V]. */
+#define COAP_CF_OCTET_STREAM 42u
 
 struct coap_writer {
     uint8_t *buf;
@@ -79,9 +85,14 @@ void coap_path(const struct coap_msg *m, char *out, size_t cap);
  * two options, "d" and "config"), compared byte for byte. */
 bool coap_path_is(const struct coap_msg *m, const char *uri);
 
-/* Piggybacked response to a confirmable request (RFC 7252 5.2.1): an ACK
- * with the request's Message ID and token, the given code, no options and
- * no payload. Returns its length, or 0 if it does not fit in cap. */
+/* Piggybacked response to a confirmable request (RFC 7252 5.2.1), as the
+ * stock bridge answers: an ACK with the request's Message ID and token, the
+ * given code, option 12 (Content-Format) = 42 and no payload; 4 + TKL + 2
+ * bytes (COAP_REPLY_MAX at most). Returns its length, or 0 if it does not
+ * fit in cap. tanoclo reads only the Message ID of an answer to its
+ * requests, neither code, token nor options
+ * (tanoclo/ws-server/lib/coap-transport.js:237-265). */
+#define COAP_REPLY_MAX (4u + 8u + 2u)
 size_t coap_reply(const struct coap_msg *req, uint8_t code, uint8_t *buf, size_t cap);
 
 /* Block1 option (RFC 7959 2.2): NUM (up to 20 bits), M, SZX (block size
