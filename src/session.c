@@ -555,20 +555,21 @@ static void on_fw(const struct coap_msg *m) {
 }
 
 /* --- Remote pairing trigger, POST d/I/<serial>/pair (#40) -------------------- */
-/* Answered as tanoclo answers its own requests: a piggybacked ACK with the
- * request's Message ID and token, no options, no payload; 2.04 when the
- * window is open or closed as asked, 4.xx or 5.xx otherwise
- * (src/pair_remote.h). tanoclo stops resending on any ACK with its Message
- * ID and reads neither code nor payload (lib/coap-transport.js:237-265). */
+/* Answered as the stock bridge answers it (P8.2 capture B, #55): a
+ * piggybacked ACK with the request's Message ID and token, option 12 = 42
+ * (coap_reply()), no payload; 2.05 when the window is open or closed as
+ * asked, 4.xx or 5.xx otherwise (src/pair_remote.h). tanoclo stops
+ * resending on any ACK with its Message ID and reads neither code nor
+ * payload (lib/coap-transport.js:237-265). */
 static uint32_t now_ms(void) {
     return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
 }
 
 static bool pair_answer(uint16_t mid, const uint8_t *token, size_t tkl, enum pair_remote_rc rc) {
-    uint8_t            buf[4 + 8];
-    struct coap_writer w;
-    coap_begin(&w, buf, sizeof buf, COAP_ACK, pair_remote_code(rc), mid, token, tkl);
-    return !w.overflow && send_coap(buf, w.len);
+    uint8_t         buf[COAP_REPLY_MAX];
+    struct coap_msg req = {.mid = mid, .token = token, .tkl = (uint8_t)tkl};
+    size_t          n   = coap_reply(&req, pair_remote_code(rc), buf, sizeof buf);
+    return n != 0u && send_coap(buf, n);
 }
 
 /* The one log line of a request. dur: the duration it asked for, or

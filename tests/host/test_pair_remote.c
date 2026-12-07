@@ -22,10 +22,10 @@
 static const uint8_t req_300[]   = {REQ_HEAD, 0x01, 0x04, 0x00, 0x00, 0x01, 0x2c, 0x02, 0x01, 0x00};
 static const uint8_t req_0[]     = {REQ_HEAD, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x00};
 static const uint8_t req_65535[] = {REQ_HEAD, 0x01, 0x04, 0x00, 0x00, 0xff, 0xff, 0x02, 0x01, 0x00};
-/* coap.buildAckWithOptions(coap.parse(req_300), CODE_CHANGED, [{12, 2a}]):
- * tanoclo's own answer to a request (buildAck()) with option 12 = 42, as
- * the stock bridge answers (coap_reply()). */
-static const uint8_t ack_204[] = {0x63, 0x44, 0x7a, 0xbc, 0xa1, 0xb2, 0xc3, 0xc1, 0x2a};
+/* coap.buildAckWithOptions(coap.parse(req_300), CODE_CONTENT, [{12, 2a}]):
+ * the stock bridge's answer to tanoclo's pair request, 2.05 with option
+ * 12 = 42 and no payload (P8.2 capture B, #55). */
+static const uint8_t ack_205[] = {0x63, 0x45, 0x7a, 0xbc, 0xa1, 0xb2, 0xc3, 0xc1, 0x2a};
 
 static enum pair_remote_rc check_bytes(const uint8_t *b,
                                        size_t         n,
@@ -84,14 +84,14 @@ static void test_tanoclo_bytes(void) {
     CHECK_EQ(pair_remote_window_ms(600), PAIR_WINDOW_MS);
     CHECK_EQ(pair_remote_window_ms(UINT32_MAX), PAIR_WINDOW_MS);
 
-    /* The answer: piggybacked 2.04, as tanoclo answers its own requests. */
+    /* The answer: piggybacked 2.05 with option 12 = 42, as stock. */
     struct coap_msg m;
     uint8_t         out[16];
     CHECK(coap_parse(req_300, sizeof req_300, &m));
-    CHECK_EQ(pair_remote_code(PAIR_REMOTE_OPENED), COAP_CHANGED);
+    CHECK_EQ(pair_remote_code(PAIR_REMOTE_OPENED), COAP_CONTENT);
     size_t n = coap_reply(&m, pair_remote_code(PAIR_REMOTE_OPENED), out, sizeof out);
-    CHECK_EQ(n, sizeof ack_204);
-    CHECK_MEM(out, ack_204, sizeof ack_204);
+    CHECK_EQ(n, sizeof ack_205);
+    CHECK_MEM(out, ack_205, sizeof ack_205);
 }
 
 static void test_paths(void) {
@@ -265,7 +265,7 @@ static void test_codes(void) {
     static const enum pair_remote_rc ok[] = {
         PAIR_REMOTE_OPENED, PAIR_REMOTE_WAS_OPEN, PAIR_REMOTE_CLOSED, PAIR_REMOTE_WAS_CLOSED};
     for (unsigned i = 0; i < sizeof ok / sizeof ok[0]; i++) {
-        CHECK_EQ(pair_remote_code(ok[i]), COAP_CHANGED);
+        CHECK_EQ(pair_remote_code(ok[i]), COAP_CONTENT);
     }
     for (unsigned rc = PAIR_REMOTE_SELF_TARGET; rc < PAIR_REMOTE_RC_COUNT; rc++) {
         uint8_t c = pair_remote_code((enum pair_remote_rc)rc);

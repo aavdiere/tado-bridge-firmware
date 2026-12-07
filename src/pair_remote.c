@@ -110,10 +110,10 @@ static const struct {
     const char *text;
 } rcs[PAIR_REMOTE_RC_COUNT] = {
     [PAIR_REMOTE_FORWARD]    = {COAP_INTERNAL, "for the radio task"},
-    [PAIR_REMOTE_OPENED]     = {COAP_CHANGED, "window opened"},
-    [PAIR_REMOTE_WAS_OPEN]   = {COAP_CHANGED, "window already open, left as it is"},
-    [PAIR_REMOTE_CLOSED]     = {COAP_CHANGED, "window closed"},
-    [PAIR_REMOTE_WAS_CLOSED] = {COAP_CHANGED, "no window was open"},
+    [PAIR_REMOTE_OPENED]     = {COAP_CONTENT, "window opened"},
+    [PAIR_REMOTE_WAS_OPEN]   = {COAP_CONTENT, "window already open, left as it is"},
+    [PAIR_REMOTE_CLOSED]     = {COAP_CONTENT, "window closed"},
+    [PAIR_REMOTE_WAS_CLOSED] = {COAP_CONTENT, "no window was open"},
     [PAIR_REMOTE_NOT_OURS]   = {COAP_NOT_FOUND, "the path names another bridge's serial"},
     [PAIR_REMOTE_METHOD]     = {COAP_CODE(4, 5), "not a POST"},
     [PAIR_REMOTE_MALFORMED] = {COAP_BAD_REQUEST,

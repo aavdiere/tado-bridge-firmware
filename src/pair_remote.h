@@ -37,13 +37,16 @@
 #define PAIR_REMOTE_PREFIX  "IB0000FT0100"
 #define PAIR_REMOTE_TAG_DUR 0x01u
 
-/* Outcomes of one request, each with its CoAP code (pair_remote_code()). */
+/* Outcomes of one request, each with its CoAP code (pair_remote_code()).
+ * Success is 2.05, as the stock bridge answers tanoclo's request, opening
+ * and closing alike (P8.2 capture B, #55: ACK 2.05, option 12 = 2a, no
+ * payload) [V]; what stock answers when it refuses is not known [I]. */
 enum pair_remote_rc {
     PAIR_REMOTE_FORWARD,     /* checks passed: for the radio task (never answered as such) */
-    PAIR_REMOTE_OPENED,      /* 2.04: a window opened */
-    PAIR_REMOTE_WAS_OPEN,    /* 2.04: a window was open already; left as it is */
-    PAIR_REMOTE_CLOSED,      /* 2.04: the open window closed */
-    PAIR_REMOTE_WAS_CLOSED,  /* 2.04: no window was open */
+    PAIR_REMOTE_OPENED,      /* 2.05: a window opened */
+    PAIR_REMOTE_WAS_OPEN,    /* 2.05: a window was open already; left as it is */
+    PAIR_REMOTE_CLOSED,      /* 2.05: the open window closed */
+    PAIR_REMOTE_WAS_CLOSED,  /* 2.05: no window was open */
     PAIR_REMOTE_NOT_OURS,    /* 4.04: the path names another serial */
     PAIR_REMOTE_METHOD,      /* 4.05: not a POST */
     PAIR_REMOTE_MALFORMED,   /* 4.00: no well-formed duration */
