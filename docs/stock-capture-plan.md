@@ -1,5 +1,7 @@
 # Stock firmware capture through tanoclo (P8.2), plan
 
+Results so far: [`stock-capture-results.md`](stock-capture-results.md).
+
 Owner request, 2026-12-07: put the bench bridge back on its original stock firmware, run it through tanoclo, and use what it does to close the remaining protocol gaps of our firmware. Status: planned, not started.
 
 ## Why

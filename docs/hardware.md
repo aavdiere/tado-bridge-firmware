@@ -219,6 +219,8 @@ Differential CC110L output, balun, insert-to-break test connector, three-element
 
 - Never power the bridge from USB or Ethernet with the programmer attached; the double supply can brick it (`tanoclo/patch_ib_firmware/README.md:211`).
 - The case is clips only, no screws (`tanoclo/patch_ib_firmware/README.md:113`).
+- The bench SWD link drops data at times: bulk reads lost words and `write_image` of the internal flash failed mid-way (P8.2, 2026-12-07) [V]. Write the internal flash sector by sector with `verify_image` (CRC) after each, and check that no other OpenOCD uses the ST-Link (`stock-capture-results.md`, steps 1 and 3).
+- tanoclo's SPI-flash scripts (`dump_external_flash.tcl`, `program_external_flash.tcl`) need the radio CSn (PA4) driven high after `reset halt`, as in `tools/identity/identity.tcl:113-125` [V] (`stock-capture-results.md`, step 1).
 
 ## Tooling
 

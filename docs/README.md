@@ -38,6 +38,7 @@ Citations such as `freedo/docs/PROTOCOL.md:1305` are relative to a working folde
 | [`repair42-results.md`](repair42-results.md) | Re-pair of a known device (#42): anchor drop on re-pair, bench run r4, the remaining attempt-1 miss. |
 | [`direct-cloud-plan.md`](direct-cloud-plan.md) | Plan (owner): build option to connect directly to the tado cloud instead of tanoclo; capture first, staged, not started. |
 | [`stock-capture-plan.md`](stock-capture-plan.md) | Stage P8.2: run the bench bridge's stock firmware through tanoclo (local and proxy captures) to close the protocol gaps; owner decisions 2026-12-07. |
+| [`stock-capture-results.md`](stock-capture-results.md) | Stage P8.2 results: desk work, saved state, review (stock bootloader descriptor format, tanoclo CRC bug), flashing the stock image. |
 | [`prototype-plan.md`](prototype-plan.md) | Staged prototype plan P0-P9 (with P7.1 and P8.1) based on `stm-template`, with GitHub progress tracking. |
 | [`build.md`](build.md) | Build, flash (OpenOCD) and RTT log commands. |
 | [`design.md`](design.md) | Firmware design proposals. Persistent storage, entropy, software stack, self-update and first flash. |
