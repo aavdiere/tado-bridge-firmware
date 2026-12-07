@@ -98,3 +98,23 @@ The spare paired to the stock bridge (pairing run by the main session; analysis 
 
 - Prepared outside git: `~/ib01-captures/p82/capA-tools/capC-watch.py`, which logs every frame masked and turns the proxy off and restarts tanoclo-ws on any guard (PROXY BLOCK, fw path, Block1, payloads over 256 B, cloud requests of 64 B or more to the spare, reconnect storms, no cloud login in 7 min, bridge silent 10 min, 30 min after the cloud login), or on a stop file. Dry-run on the 21:26-21:35 log [V].
 - **Deviation from the step 2 guards, waiting for owner approval:** no stop on 10 min of spare silence, because the spare's idle baseline is one `sen` about every 12 min (Capture B above).
+
+## Step 7 (#59), first batch
+
+Commits 2a8b359, cd1c89c, e75a3de, 3cee8ac, dba21c2 bring the firmware closer to the stock bridge's observed behaviour (`server-api.md`, "Stock bridge behaviour", "Aligned by #59") **[I]**:
+- uplink frame header field_a/b/c 3/2/5, own and relayed frames (`src/relay.h`, `relay_frame_header()`); downlinks still taken with any values;
+- answers built by `coap_reply()` carry option 12 = 42 (not `b/fw`);
+- `d/identify` 2.04 (LED blinks 5 s), `d/info` 4.04, `d/reboot` 2.04 and a restart 5 s later (`src/bridge_cmd.c`); `d/rfkey` deliberately unanswered;
+- remote pair request answered 2.05 + option 12;
+- joiner report on `d/I/IB0000FT0100<digits>/pair/found` (`pair_remote_segment()`), 77 bytes, address only.
+
+**Review:** fw-reviewer verdict **"safe to flash"** (2026-12-07): 0 critical, 0 high, 0 medium, 3 low (two of them in `design.md`, "Server reboots during the test window"). Rebuild identical. Application sha256 `71c9d0ccc441f4a0c90901edeb067c1fa398b4f9dc29a512c61e9e7f9b6201f8`, 179332 B; bootloader `ed7fce09...` unchanged. **Not flashed yet:** that is step 6, with the owner.
+
+**Owner decisions pending** (author's recommendation in each):
+1. Stock login: `auth/token` with TLV 0x0007, no `auth/key`. Changes the identity format. Recommend: only for a direct-cloud mode.
+2. Answer `d/rfkey` with the network key. Recommend: no.
+3. Network key (`06 10`) in the found report. Recommend: no.
+4. Stock's own uplinks (`neighbors`, `fw/state`, `config`, `sen`, `err`, `act`). Recommend: `act` 0x01fc and `neighbors` first.
+5. WebSocket details (MFL, headers, mask, ping). Recommend: keep ours; maybe a fixed 30 s ping.
+6. Keep `GET time` after login. Recommend: keep.
+7. Option 12 and TKL 0 on our own requests. Recommend: leave as is.

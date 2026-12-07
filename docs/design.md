@@ -648,6 +648,8 @@ The IWDG is reloaded before every sector erase and every 4 KB. During an erase o
 2. **During an internal sector erase:** sector 4 goes first, so the commit mark is gone or the sector is noise. Internal flash then holds no valid application. The state is still `PENDING` or `ROLLBACK`, so the next boot installs again (counted).
 3. **During the copy or the SHA-256 check:** the commit mark is still erased, so the next boot installs again.
 4. **While the magic is programmed:** the word either is not the magic (no valid application) or reads as the magic but is not fully programmed (`rm0383.txt:2240-2242`: flash contents are not guaranteed after a reset during an operation). In both cases the state is still `PENDING` or `ROLLBACK`, so the next boot erases and installs again. A weak magic would matter only at a boot that cannot read the boot state. Not modelled in the test.
+
+**Server reboots during the test window (#59) [I].** A server `POST d/reboot` (`src/bridge_cmd.c`, restart through `fwupd_task_restart()`) while a candidate is in `TESTING` counts as a start, like a power cut: three of them within the window roll back a good image (fw-reviewer #59, low finding 1). A 2.04 to `d/reboot` lost on the way can make tanoclo resend the request after the reconnect, and each copy reboots again, up to its 5 resends (fw-reviewer #59, low finding 2; resends: `server-api.md`, "Answers to the server's confirmable requests").
 5. **After the magic, before `TESTING` is written:** still `PENDING`, so the same image is installed once more.
 6. **After `TESTING` is written, during the candidate's start or run:** the start was counted; after 3 starts without `CONFIRMED`, the previous image is put back.
 7. **During a rollback:** as points 2-5, with `ROLLBACK`.
