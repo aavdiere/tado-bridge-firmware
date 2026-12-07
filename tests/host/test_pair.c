@@ -205,12 +205,15 @@ static void test_dpair(void) {
     CHECK_EQ(pair_check_request(request, 27, 1000), PAIR_REQ_OK);
     CHECK(!pair_engaged(1000));
     CHECK_EQ(pair_dpair_due(c, sizeof c, 1000 + PAIR_DPAIR_FALLBACK_MS), 0);
-    /* After the beacon only: the fallback delay. */
-    pair_beacon_sent(1000);
+    /* After the beacon only: the fallback delay. The beacon starts the
+     * exchange (true: the link layer drops the target's anchor, #42). */
+    CHECK(pair_beacon_sent(1000));
     CHECK(pair_engaged(1000));
     CHECK_EQ(pair_dpair_due(c, sizeof c, 1000 + PAIR_DPAIR_FALLBACK_MS - 1u), 0);
-    /* Its Router Solicitation brings it forward. */
-    pair_note_joiner(3000);
+    /* Its Router Solicitation brings it forward; the exchange goes on, it
+     * does not start again. */
+    CHECK(!pair_note_joiner(3000));
+    CHECK(!pair_beacon_sent(3000));
     CHECK_EQ(pair_dpair_due(c, sizeof c, 3000 + PAIR_DPAIR_DELAY_MS - 1u), 0);
     CHECK_EQ(pair_dpair_due(c, sizeof c, 3000 + PAIR_DPAIR_DELAY_MS), PAIR_COAP_LEN);
     uint16_t mid0 = (uint16_t)(c[2] << 8 | c[3]);
@@ -218,7 +221,7 @@ static void test_dpair(void) {
     CHECK_MEM(c + 16, rnd + 2, 8);
     CHECK_MEM(c + 27, net_key, 16);
     /* One in flight at a time. */
-    pair_note_joiner(7000);
+    CHECK(!pair_note_joiner(7000));
     CHECK_EQ(pair_dpair_due(c, sizeof c, 20000), 0);
 
     /* Every attempt failed: the next one waits for the target's next frame. */
@@ -236,7 +239,7 @@ static void test_dpair(void) {
     /* The last d/pair of the window failed: the exchange has failed. */
     CHECK(!pair_engaged(43000));
     CHECK_EQ(pair_stats()->ex_failed, failed + 1u);
-    pair_note_joiner(50000); /* a new exchange, with nothing left to send */
+    CHECK(pair_note_joiner(50000)); /* a new exchange, with nothing left to send */
     CHECK(pair_engaged(50000));
     CHECK_EQ(pair_dpair_due(c, sizeof c, 60000), 0); /* PAIR_DPAIR_MAX sent */
     CHECK_EQ(pair_stats()->dpair_delivered, 1);
@@ -296,15 +299,15 @@ static void test_exchange(void) {
     uint32_t t  = t0 + 100000u;
     uint32_t ex = pair_stats()->exchanges, idle = pair_stats()->ex_idle;
     CHECK_EQ(pair_check_request(request, 27, t), PAIR_REQ_OK);
-    pair_beacon_sent(t);
+    CHECK(pair_beacon_sent(t));
     CHECK(pair_engaged(t));
     CHECK_EQ(pair_stats()->exchanges, ex + 1u);
     CHECK(pair_ra_pair_wanted(t));
-    pair_beacon_sent(t + 8000u); /* another beacon: the same exchange */
+    CHECK(!pair_beacon_sent(t + 8000u)); /* another beacon: the same exchange */
     CHECK_EQ(pair_stats()->exchanges, ex + 1u);
     t += 8000u;
     CHECK(pair_engaged(t - 5u)); /* a clock read a little earlier: not idle */
-    pair_note_joiner(t - 5u);    /* nor does it move the progress back */
+    CHECK(!pair_note_joiner(t - 5u)); /* nor does it move the progress back */
     CHECK(pair_engaged(t + PAIR_EXCHANGE_IDLE_MS - 1u));
     CHECK(!pair_engaged(t + PAIR_EXCHANGE_IDLE_MS));
     CHECK_EQ(pair_stats()->ex_idle, idle + 1u);
@@ -315,7 +318,7 @@ static void test_exchange(void) {
     /* Exchange 2: the target's frame; its d/pair in flight holds the
      * exchange however long it takes; delivered, then the 2.04. */
     t = t0 + 140000u;
-    pair_note_joiner(t);
+    CHECK(pair_note_joiner(t)); /* after an idle end: a new exchange */
     CHECK(pair_engaged(t));
     CHECK_EQ(pair_stats()->exchanges, ex + 2u);
     t += PAIR_DPAIR_DELAY_MS;
@@ -380,7 +383,8 @@ static void test_exchange(void) {
     CHECK(!pair_active(t0 + PAIR_WINDOW_MS));
     CHECK(!pair_key()->set);
     CHECK_EQ(pair_check_request(request, 27, t0 + PAIR_WINDOW_MS), PAIR_REQ_CLOSED);
-    pair_note_joiner(t0 + PAIR_WINDOW_MS);
+    CHECK(!pair_note_joiner(t0 + PAIR_WINDOW_MS)); /* no window: no exchange, no anchor dropped */
+    CHECK(!pair_beacon_sent(t0 + PAIR_WINDOW_MS));
     CHECK(!pair_engaged(t0 + PAIR_WINDOW_MS));
 
     /* Closed during an exchange: the exchange ends with it. */

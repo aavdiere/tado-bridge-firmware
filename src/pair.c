@@ -141,16 +141,19 @@ static void end_exchange(void) {
     w.armed   = false;
 }
 
-/* An exchange starts, or the one going on made progress. */
-static void progress(uint32_t now_ms) {
+/* An exchange starts (true), or the one going on made progress. */
+static bool progress(uint32_t now_ms) {
     if (!w.engaged) {
         w.engaged = true;
         w.exchange++;
         stats.exchanges++;
         w.progress_ms = now_ms;
-    } else if ((int32_t)(now_ms - w.progress_ms) > 0) {
+        return true;
+    }
+    if ((int32_t)(now_ms - w.progress_ms) > 0) {
         w.progress_ms = now_ms;
     }
+    return false;
 }
 
 bool pair_active(uint32_t now_ms) {
@@ -266,22 +269,24 @@ size_t pair_build_beacon(uint8_t       out[PAIR_BEACON_LEN],
     return n == PAIR_BEACON_LEN ? n : 0;
 }
 
-void pair_beacon_sent(uint32_t now_ms) {
+bool pair_beacon_sent(uint32_t now_ms) {
     if (!pair_active(now_ms)) {
-        return;
+        return false;
     }
-    progress(now_ms);
+    bool started = progress(now_ms);
     arm(now_ms + PAIR_DPAIR_FALLBACK_MS);
+    return started;
 }
 
 /* --- The target's other frames ---------------------------------------------- */
-void pair_note_joiner(uint32_t now_ms) {
+bool pair_note_joiner(uint32_t now_ms) {
     if (!pair_active(now_ms)) {
-        return;
+        return false;
     }
     stats.joiner_frames++;
-    progress(now_ms);
+    bool started = progress(now_ms);
     arm(now_ms + PAIR_DPAIR_DELAY_MS);
+    return started;
 }
 
 bool pair_ra_pairs_left(uint32_t now_ms) {

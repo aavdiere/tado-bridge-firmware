@@ -420,6 +420,66 @@ static void test_anchor_miss_falls_back(void) {
     CHECK(!csl_anchor_known(d.eui));
 }
 
+/* A device that pairs again moves its sample grid (#42). With its anchor
+ * dropped, the next frame goes on the full train and is delivered at the
+ * first attempt, where the old anchor's short train missed
+ * (test_anchor_miss_falls_back above); the ACK places the new anchor, and
+ * the frame after it goes on a short train again. Another device's anchor
+ * stays; forgetting an unknown device, or during an anchored transaction,
+ * changes nothing else. */
+static void test_anchor_forget(void) {
+    reset();
+    struct device d, other;
+    add_device(&d, 0xA0, 250000, 0);
+    add_device(&other, 0xB0, 600000, 0);
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(other.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 4000000);
+    CHECK_EQ(n_reports, 2);
+    CHECK(csl_anchor_known(d.eui) && csl_anchor_known(other.eui));
+
+    static const uint8_t nobody[8] = {0xC0, 0xC1, 0x33, 0x44, 0x55, 0xC5, 0x1B, 0x00};
+    csl_anchor_forget(nobody);
+    CHECK(csl_anchor_known(d.eui) && csl_anchor_known(other.eui));
+
+    d.first_sample_us += 380000; /* its new grid, 380 ms off the old one */
+    csl_anchor_forget(d.eui);
+    CHECK(!csl_anchor_known(d.eui));
+    CHECK(csl_anchor_known(other.eui));
+    unsigned first = n_sent, r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0].attempt, 1);
+    CHECK(!reports[r0].anchored);
+    CHECK(count_class(MAC_WAKEUP, first) > 240);
+    CHECK(csl_anchor_known(d.eui));
+
+    /* The new anchor: a short train, on the new grid. */
+    first = n_sent;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0 + 1].attempt, 1);
+    CHECK(reports[r0 + 1].anchored);
+    CHECK(count_class(MAC_WAKEUP, first) < 30);
+
+    /* Dropped while an anchored transaction waits for its sample: that
+     * transaction keeps its timing and is delivered; its ACK places the
+     * anchor again. */
+    CHECK(csl_enqueue_data(other.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
+    (void)csl_step(); /* set up on the anchor: waits for the sample */
+    CHECK(!csl_idle());
+    csl_anchor_forget(other.eui);
+    CHECK(!csl_anchor_known(other.eui));
+    run_until(now_us + 3000000);
+    CHECK_EQ(reports[r0 + 2].id, 5);
+    CHECK_EQ(reports[r0 + 2].outcome, CSL_DELIVERED);
+    CHECK(reports[r0 + 2].anchored);
+    CHECK(csl_anchor_known(other.eui));
+}
+
 static void test_bad_ack(void) {
     reset();
     struct device d, other;
@@ -1212,6 +1272,7 @@ int main(void) {
     test_frame_pending();
     test_no_ack_retries();
     test_anchor_miss_falls_back();
+    test_anchor_forget();
     test_bad_ack();
     test_listen_busy();
     test_tx_failure_and_no_key();

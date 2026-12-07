@@ -191,8 +191,10 @@ enum pair_req pair_check_request(const uint8_t *req, size_t len, uint32_t now_ms
 /* The beacon that answers the target's request is on the air: an exchange
  * starts (or goes on), and d/pair becomes due PAIR_DPAIR_FALLBACK_MS later
  * if the target sends nothing else first. A beacon that was not sent
- * starts nothing. */
-void pair_beacon_sent(uint32_t now_ms);
+ * starts nothing. True if this call started an exchange: the window
+ * accepts the target (again), and the link layer drops its CSL anchor
+ * (#42, src/link.c). */
+bool pair_beacon_sent(uint32_t now_ms);
 
 /* The Enhanced Beacon that answers dst from own under the pairing key:
  * 18 ec seq | pan(2 LE) | dst(8) | own(8) | 04 | counter(4 LE) | FCS | MIC
@@ -210,8 +212,9 @@ size_t pair_build_beacon(uint8_t       out[PAIR_BEACON_LEN],
 /* The target sent a frame under the pairing key that is not a Beacon
  * Request (its Router Solicitation, or a Data frame): it has taken our
  * beacon. An exchange starts (or goes on); d/pair becomes due
- * PAIR_DPAIR_DELAY_MS later. */
-void pair_note_joiner(uint32_t now_ms);
+ * PAIR_DPAIR_DELAY_MS later. True if this call started an exchange, as
+ * pair_beacon_sent(). */
+bool pair_note_joiner(uint32_t now_ms);
 
 /* The window is open and has an advertisement pair left: false once
  * PAIR_RA_PAIRS_MAX went in this window. */

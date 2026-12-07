@@ -133,7 +133,9 @@ bool link_pair_frames_queued(void);
  * none is ready. The radio task sends it 2.4-7.4 ms after the request
  * ended (pair.h, PAIR_BEACON_TX_AT_US), or not at all, then calls
  * link_beacon_done(); a beacon sent starts or continues the exchange with
- * the target (pair_beacon_sent()). */
+ * the target (pair_beacon_sent()). An exchange that starts, on a beacon
+ * sent or on the target's first frame under the pairing key, drops the
+ * target's CSL anchor (#42, exchange_started() in src/link.c). */
 const uint8_t *link_beacon(size_t *len, const uint8_t **answered);
 void           link_beacon_done(bool sent, uint32_t now_ms);
 

@@ -177,6 +177,12 @@ void csl_hold(bool on);
 /* An Enhanced ACK from dev, with its CSL phase, ended at end_us. */
 void csl_anchor_store(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us);
 bool csl_anchor_known(const uint8_t dev[MAC_EUI_LEN]);
+/* Drop dev's anchor, if one is held: its next transaction goes on the full
+ * train, and its next Enhanced ACK places a new anchor. For a device that
+ * pairs again (#42): it moves its sample grid, and nothing it sends but an
+ * Enhanced ACK shows the new phase. A transaction in flight keeps the
+ * timing it was set up with. */
+void csl_anchor_forget(const uint8_t dev[MAC_EUI_LEN]);
 
 /* --- Port: implemented by src/radio_csl.c, and by tests/host --------------- */
 /* Monotonic microseconds; must not wrap. */

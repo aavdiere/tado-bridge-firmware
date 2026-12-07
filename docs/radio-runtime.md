@@ -72,6 +72,7 @@ The wiki says the wake seq increments per frame (`wiki/Tado-868-MHz-Link-Protoco
 - Guard starts at 40 ms each side of the sample and grows by 30 ppm of time since the last refresh, up to half a period.
 - Short train about 79 ms when the anchor is fresh; full 1 s train when it is not known.
 - 4 missed ACKs in a row drop the anchor.
+- **Re-pair (#42, built 2026-12-07, not yet on the bench) [I]:** a device that pairs again moves its sample grid, and its uplinks carry no CSL phase, so the anchor of its earlier membership is wrong (4 bench re-pairs: 186-490 ms off against a guard of about ±46 ms, `tools/sdr/repair42.py`, issue #42). When a pairing window's exchange with its target starts (the first beacon sent to it, or its first frame under the pairing key), the link layer drops the target's anchor (`exchange_started()`, `src/link.c:167`; `csl_anchor_forget()`, `src/csl.c:117`), so its first `d/pair` goes on the full 1 s train and its Enhanced ACK places the new anchor. Frames later in the same exchange do not drop it again; a device the window names but that does not pair keeps its anchor. The miss fallback (full train after one miss) and `CSL_ATTEMPTS` 3 stay. Host tests: `test_anchor_forget()` (`tests/host/test_csl.c:430`), `test_repair_anchor()` (`tests/host/test_link.c:451`).
 - Use the GDO0 stamp only if it is later than the Data frame.
 - No drift measurement is needed; device clocks measured -6 to +18 ppm.
 
@@ -320,6 +321,6 @@ That is half the 30 s per hour budget (`src/airtime.h`). The limits stay as revi
 
 **Open, for the review and the bench.**
 - **Not measured:** the beacon's timing on air and freedo's own "not validated on air" for the firmware responder (`freedo/docs/PROTOCOL.md:732`); whether the spare device takes the beacon, the advertisement pair and `d/pair` from this bridge.
-- **`d/pair` order [I]:** the delay after the target's Router Solicitation stands in for freedo's operator, who sends `d/pair` by hand after seeing the joiner. The commercial bridge sent its `d/pair` on a 21-frame train on the joiner's anchor (`freedo/docs/PROTOCOL.md:688-690`); ours uses the 1 s train unless the joiner's Enhanced ACK gave an anchor.
+- **`d/pair` order [I]:** the delay after the target's Router Solicitation stands in for freedo's operator, who sends `d/pair` by hand after seeing the joiner. The commercial bridge sent its `d/pair` on a 21-frame train on the joiner's anchor (`freedo/docs/PROTOCOL.md:688-690`); ours uses the 1 s train unless the joiner's Enhanced ACK gave an anchor during the exchange (an anchor from before the exchange is dropped when it starts, #42, "Anchors" above).
 - **No server trigger:** tanoclo opens pairing with `POST d/I/IB0000FT0100<digits>/pair` (`server-api.md`, "Bridge handles itself"); the bridge does not handle it, and does not report the joiner to the server (`...found`). Only the button opens a window. Whether the server may open one is an owner decision.
 - **tanoclo and the new device:** its `auth/token` and reports are relayed; whether tanoclo accepts a device it has no row for is untested.

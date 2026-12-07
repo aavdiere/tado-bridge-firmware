@@ -154,6 +154,23 @@ static void solicit(uint32_t now_ms) {
     }
 }
 
+/* An exchange with the pairing window's target has just started (#42): the
+ * window accepts it, maybe again. A device that pairs again moves its CSL
+ * sample grid (bench, 4 re-pairs: the anchor of its earlier membership was
+ * 186-490 ms off, against a guard of about 46 ms each side: 40 ms plus
+ * 30 ppm of the anchor's age, src/csl.h), and its
+ * uplinks carry no phase; only an Enhanced ACK places a new anchor. So its
+ * old anchor goes, and its first d/pair takes the full train, as for a new
+ * device; the d/pair's Enhanced ACK places the new anchor. A device the
+ * window names but that does not pair (no beacon sent to it, no frame of
+ * it under the pairing key) starts no exchange and keeps its anchor. */
+static void exchange_started(void) {
+    uint8_t target[MAC_EUI_LEN];
+    if (pair_target(target)) {
+        csl_anchor_forget(target);
+    }
+}
+
 /* A frame of the pairing window's target under the pairing key (#19): it
  * has taken our beacon. Its Router Solicitation asks for an advertisement
  * pair, while the window has one left; once they are used up it asks for
@@ -161,7 +178,9 @@ static void solicit(uint32_t now_ms) {
  * joiner and would only cost airtime. Nothing of it goes to the server.
  * Frames of any other device are not tried under the pairing key. */
 static enum link_rx on_pairing(bool rs, uint32_t now_ms) {
-    pair_note_joiner(now_ms);
+    if (pair_note_joiner(now_ms)) {
+        exchange_started();
+    }
     if (rs && pair_ra_pairs_left(now_ms)) {
         solicit(now_ms);
     }
@@ -275,7 +294,9 @@ void link_beacon_done(bool sent, uint32_t now_ms) {
     if (beacon_len) {
         if (sent) {
             stats.beacons_sent++;
-            pair_beacon_sent(now_ms);
+            if (pair_beacon_sent(now_ms)) {
+                exchange_started();
+            }
         } else {
             stats.beacons_dropped++;
         }

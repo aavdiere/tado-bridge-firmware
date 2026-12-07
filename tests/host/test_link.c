@@ -44,7 +44,14 @@ void csl_port_listen_begin(void) {
 bool csl_port_listen_busy(void) {
     return false;
 }
+/* Every report, for the trains of d/pair (#42). */
+static struct csl_report rep_log[256];
+static unsigned          n_rep;
+
 void csl_port_report(const struct csl_report *r) {
+    if (n_rep < 256) {
+        rep_log[n_rep++] = *r;
+    }
     link_on_report(r);
 }
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
@@ -416,6 +423,134 @@ static void test_pairing(uint32_t *now_ms) {
     sim_pan = MAC_PAN_TADO;
 }
 
+/* d/pair's datagram id in src/link.c (ID_DPAIR). */
+#define TEST_ID_DPAIR 0xFFFEu
+
+/* The reports of datagram id from rep_log[from] on: how many, and copies
+ * of the first max of them in out. */
+static unsigned reports_of(uint16_t id, unsigned from, struct csl_report *out, unsigned max) {
+    unsigned k = 0;
+    for (unsigned i = from; i < n_rep; i++) {
+        if (rep_log[i].id == id) {
+            if (k < max) {
+                out[k] = rep_log[i];
+            }
+            k++;
+        }
+    }
+    return k;
+}
+
+/* Re-pair of a device the bridge knows (#42): it moves its CSL sample grid,
+ * so the anchor of its earlier membership is wrong. The window drops it
+ * when an exchange with the target starts (a beacon sent to it, or its
+ * first frame under the pairing key), and the first d/pair goes on the full
+ * train; a device the window names that does not pair keeps its anchor, as
+ * does every other device. Nothing in this port answers, so every train
+ * ends without an Enhanced ACK. */
+static void test_repair_anchor(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX];
+    static const uint8_t rs[]     = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t coap[]   = {0x40, 0x01, 0x22, 0x33, 0xB1, 's'};
+    uint8_t              rnd[PAIR_RAND_LEN];
+    for (unsigned i = 0; i < sizeof rnd; i++) {
+        rnd[i] = (uint8_t)(i * 11u);
+    }
+    _Static_assert(CSL_ATTEMPTS >= 3u && PAIR_DPAIR_MAX >= 3u, "at least 3 d/pair attempts");
+    ccm_set_key(&pk, pair_static_key);
+    link_init(own);
+    link_set_key(sim_pan, v_key.p, 3000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+
+    /* The target and another device are in the network: anchors from
+     * their last Enhanced ACKs. */
+    csl_anchor_store(joiner, 100, now_us);
+    csl_anchor_store(dev, 200, now_us);
+
+    /* A window names the target, but it does not pair: no exchange, and its
+     * anchor stays. A stranger's request, the target's request whose beacon
+     * was not sent, the target's uplink under the network key. */
+    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    run_ms(now_ms, 3000); /* the window's first advertisement pair */
+    size_t         n = beacon_request(f, stranger, 1), bl = 0;
+    const uint8_t *ans;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
+    n = beacon_request(f, joiner, 2);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
+    CHECK(link_beacon(&bl, &ans) != NULL);
+    link_beacon_done(false, *now_ms);
+    n = frame_from(f, joiner, &key, 0x21, coap, sizeof coap);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED);
+    link_uplink_pop();
+    CHECK(!link_pair_engaged(*now_ms));
+    CHECK(csl_anchor_known(joiner));
+    /* A downlink to it goes on a short train around its anchor. */
+    uint8_t  dg[LOWPAN_FRAME_MAX];
+    size_t   dl   = lowpan_build_udp_ll(dg, sizeof dg, own, joiner, 5683, 5683, coap, sizeof coap);
+    unsigned from = n_rep;
+    CHECK(csl_enqueue_data(joiner, dg, dl, 0x0100, 0, CSL_KEY_NETWORK));
+    run_ms(now_ms, 3000);
+    struct csl_report r[4];
+    CHECK(reports_of(0x0100, from, r, 4) >= 1);
+    CHECK(r[0].anchored && r[0].attempt == 1 && r[0].wake_frames < 40);
+    run_ms(now_ms, 10000); /* its retries end; nobody answers here */
+    csl_anchor_store(joiner, 100, now_us); /* as the next Enhanced ACK would */
+
+    /* It pairs again: the beacon sent to it starts an exchange and drops
+     * its anchor, not the other device's. */
+    n = beacon_request(f, joiner, 3);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
+    link_beacon_done(true, *now_ms);
+    CHECK(link_pair_engaged(*now_ms));
+    CHECK(!csl_anchor_known(joiner));
+    CHECK(csl_anchor_known(dev));
+    /* Its Router Solicitation; d/pair 3 s later, on the full train, and its
+     * retries on the full train too (all of CSL_ATTEMPTS). */
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 4, joiner, 40, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    from            = n_rep;
+    uint32_t queued = link_stats()->dpair_queued;
+    run_ms(now_ms, PAIR_DPAIR_DELAY_MS + 15000);
+    CHECK_EQ(link_stats()->dpair_queued, queued + 1u);
+    CHECK_EQ(reports_of(TEST_ID_DPAIR, from, r, 4), CSL_ATTEMPTS);
+    for (unsigned i = 0; i < CSL_ATTEMPTS && i < 4; i++) {
+        CHECK_EQ(r[i].attempt, i + 1u);
+        CHECK(!r[i].anchored);
+        CHECK(r[i].wake_frames > 200); /* 1 s of 4 ms frames in this port */
+    }
+    CHECK(r[CSL_ATTEMPTS - 1].final);
+    link_pair_close();
+    run_ms(now_ms, 3000);
+    CHECK(!link_pair_frames_queued());
+
+    /* The other way in: a new window, and the target's first frame under
+     * the pairing key starts the exchange and drops the anchor. An anchor
+     * placed during the exchange (the d/pair's Enhanced ACK would) stays
+     * when more of its pairing-key frames come: the exchange goes on, it
+     * does not start again. */
+    csl_anchor_store(joiner, 100, now_us);
+    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 5, joiner, 41, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    CHECK(link_pair_engaged(*now_ms));
+    CHECK(!csl_anchor_known(joiner));
+    CHECK(csl_anchor_known(dev));
+    csl_anchor_store(joiner, 150, now_us);
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 6, joiner, 42, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    n = beacon_request(f, joiner, 7);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
+    link_beacon_done(true, *now_ms);
+    CHECK(csl_anchor_known(joiner));
+    from = n_rep;
+    run_ms(now_ms, PAIR_DPAIR_DELAY_MS + 2000);
+    CHECK(reports_of(TEST_ID_DPAIR, from, r, 4) >= 1);
+    CHECK(r[0].anchored && r[0].attempt == 1);
+    link_pair_close();
+    run_ms(now_ms, 15000);
+    CHECK(!link_pair_frames_queued());
+}
+
 static void test_from_network(void) {
     static const bool want[LINK_RX_COUNT] = {
         [LINK_RX_BAD_CRC]       = false,
@@ -580,6 +715,7 @@ int main(void) {
     CHECK_EQ(n_bcast, before);
 
     test_pairing(&now_ms);
+    test_repair_anchor(&now_ms);
     test_from_network();
     return TEST_REPORT("test_link");
 }

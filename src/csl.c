@@ -29,7 +29,10 @@
  * - Pairing (#19): a broadcast may carry Frame Pending (CSL_JOB_PENDING),
  *   and the body of a pairing job (a d/pair carries the network key in the
  *   clear) and the frame sealed from it are wiped as soon as they are no
- *   longer needed. */
+ *   longer needed.
+ * - An anchor can be dropped from outside (csl_anchor_forget(), #42): the
+ *   link layer drops the anchor of a device that pairs again, which moves
+ *   its sample grid. */
 #include "csl.h"
 
 #include "txgate.h"
@@ -109,6 +112,13 @@ static struct anchor *anchor_find(const uint8_t dev[MAC_EUI_LEN]) {
 
 bool csl_anchor_known(const uint8_t dev[MAC_EUI_LEN]) {
     return anchor_find(dev) != NULL;
+}
+
+void csl_anchor_forget(const uint8_t dev[MAC_EUI_LEN]) {
+    struct anchor *a = anchor_find(dev);
+    if (a) {
+        a->valid = false;
+    }
 }
 
 void csl_anchor_store(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us) {
