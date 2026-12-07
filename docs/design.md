@@ -188,7 +188,7 @@ Not run from inside flash work: the coordinator (`csl_step()`, so no transaction
 
 #### Flash work and the coordinator (#22 bench finding)
 
-Built 2026-11-18 (`37b81c8`), host-tested, flashed on the bench (main `774ec94`), **verified on air 2026-11-18 [V]**: 71 forced erases, each on a downlink waiting in `ST_WAIT`, all 71 delivered at attempt 1 with 21-22 wake-up frames (`test-bench.md`, "Flash work during traffic (#22) rerun"). Code: `src/csl.c:530, 715-721` (`csl_idle()`, `csl_hold()`), `src/radio.c:302` (`flash_quiet()`) and `:460-481` (the loop; line numbers as of `6ab1941`, after the #34 split), `src/network.c:150` (`network_service_due()`), `src/store.c:420` (`store_counter_due()`).
+Built 2026-11-18 (`37b81c8`), host-tested, flashed on the bench (main `774ec94`), **verified on air 2026-11-18 [V]**: 71 forced erases, each on a downlink waiting in `ST_WAIT`, all 71 delivered at attempt 1 with 21-22 wake-up frames (`test-bench.md`, "Flash work during traffic (#22) rerun"). Code: `src/csl.c:540, 715-721` (`csl_idle()`, `csl_hold()`), `src/radio.c:302` (`flash_quiet()`) and `:460-481` (the loop; line numbers as of `6ab1941`, after the #34 split), `src/network.c:150` (`network_service_due()`), `src/store.c:420` (`store_counter_due()`).
 
 **Cause [V]/[I].** `quiet()` allowed flash work while `csl_busy()` was false, which includes a job waiting in `ST_WAIT` with its listen 10 ms or more away. `csl_step()` does not run during flash work, so a sector erase pushed the short train of such a job late: on the bench 72 ms, 4 wake-up frames instead of 21-23, no ACK, delivered by the retry 2 s later.
 
