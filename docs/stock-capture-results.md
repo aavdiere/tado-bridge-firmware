@@ -125,4 +125,6 @@ Commits 2a8b359, cd1c89c, e75a3de, 3cee8ac, dba21c2 bring the firmware closer to
 6. Keep `GET time` after login (used for certificate date checks and logs). With decision 1 the login becomes `auth/token` then `GET time`.
 7. Add option 12 = 42 on our own requests; keep our non-empty CoAP token (stock uses TKL 0).
 
+Status 2026-12-08: 1, 6 and 7 built and host-tested (identity record v3; login and option 12 in `src/session.c`, `src/session_req.c`), not yet reviewed or flashed; 0x0007 found at the stock configuration page + 0x5a in the internal flash [V] (`design.md`, "Implementation: identity record v3 and the stock login (#59)").
+
 Point for decision 2 (capture C, 2026-12-08): tanoclo's nightly "RF Key Broadcast" (03:15 UTC) sends `GET d/rfkey` to every connected bridge (`tanoclo/ws-server/lib/cron.js:449-481`; `tanoclo/docs/websocket.md:320`) [D]. Our firmware does not answer it, so that job fails against our bridge every night [I].
