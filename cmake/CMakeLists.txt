@@ -319,6 +319,7 @@ add_executable(${BINARY}
     ../src/coap.c
     ../src/bridge_cmd.c
     ../src/session.c
+    ../src/session_req.c
     ../src/ccm.c
     ../src/mac.c
     ../src/lowpan.c

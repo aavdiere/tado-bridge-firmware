@@ -7,7 +7,9 @@
 #include <stdint.h>
 
 /* Server session (#15): WebSocket to tanoclo on /hw/v2, then the bridge's
- * own requests, POST auth/key, POST auth/token and GET time
+ * own requests: the login, POST auth/token alone as the stock bridge with
+ * the identity record's credential, or POST auth/key and POST auth/token
+ * without one (#59, src/session_req.h), then GET time
  * (docs/server-api.md "Bridge sends"), with reconnect and backoff. Drives
  * the cloud LED: off without a connection, 2 Hz while connecting and
  * authenticating, on once authenticated with the time set. Once ready it also relays between

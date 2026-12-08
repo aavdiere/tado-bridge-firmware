@@ -22,7 +22,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_airtime test_cc110l test_cc110l_off test_store test_identity test_pair test_coap \
          test_mx25r test_button test_pair_led test_boot test_fwupd test_handoff test_pair_remote \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
-         test_relay_ch26
+         test_relay_ch26 test_session_req
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -42,6 +42,9 @@ test_pair_remote_SRCS := pair_remote.c coap.c
 # The joiner report (#41): queue, request and answer bytes against
 # tanoclo's codec, retransmission schedule.
 test_pair_found_SRCS := pair_found.c pair_remote.c coap.c
+# The bridge's own requests (#15, #59): the stock login's auth/token with
+# the credential, the login without one, GET time, byte for byte.
+test_session_req_SRCS := session_req.c coap.c store.c
 # Network record and counter log against a flash model with power cuts (#37).
 test_store_SRCS := store.c
 # Identity record (#21), as the provisioning tool writes it and the boot loads it.

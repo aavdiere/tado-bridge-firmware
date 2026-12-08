@@ -2,6 +2,14 @@
  * docs/design.md "TLS and WebSocket (#15)". What tanoclo expects, from its
  * code (tanoclo/ws-server/...):
  * - Every message is a 28-byte frame plus CoAP (lib/ws-bridge.js:11-15).
+ * - The login (#59, src/session_req.h): with a credential in the identity
+ *   record, as the stock bridge, POST auth/token alone with TLV 0x0260 (the
+ *   serial) and TLV 0x0007 (the credential); without one, POST auth/key and
+ *   then POST auth/token, each with TLV 0x0260 only. tanoclo's auth/token
+ *   does not depend on an auth/key before it (handlers.js:214-330), and it
+ *   stores 0x0007 (handlers.js:320-321); the stock bridge logs in to tanoclo
+ *   and to the cloud this way (docs/server-api.md "Stock bridge behaviour")
+ *   [V]. Then GET time (owner decision 6, 2026-12-08; stock does not).
  * - POST auth/key and POST auth/token carry the full serial as TLV 0x0260
  *   (lib/handlers.js:118-128, 214-226). The serial must be a row in the
  *   `devices` table (getDeviceByFullSerial, lib/db-devices.js:58-70), or the
@@ -30,11 +38,14 @@
 #include "radio.h"
 #include "relay.h"
 #include "rng.h"
+#include "session_req.h"
 #include "tls.h"
 #include "ws.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
+
+#include "mbedtls/platform_util.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -70,8 +81,9 @@ _Static_assert(FRAME_HDR == RELAY_HDR_LEN, "one frame header for own and relayed
 _Static_assert(PAIR_REMOTE_SERIAL_MAX == STORE_ID_SERIAL_MAX,
                "every serial of an identity record gives a path segment");
 
-/* TLV field IDs (docs/server-api.md "Bridge sends"). */
-#define FID_SERIAL   0x0260u
+/* TLV field IDs (docs/server-api.md "Bridge sends"; the request's own in
+ * src/session_req.h). */
+#define FID_SERIAL   SESSION_FID_SERIAL
 #define FID_KEY      0x0261u
 #define FID_TOKEN    0x025Eu
 #define FID_LIFETIME 0x025Fu
@@ -83,6 +95,9 @@ static const char *const phase_name[] = {
 
 static enum phase phase;
 static bool       have_identity;
+/* The identity record holds the auth/token credential (#59): the stock
+ * login. Set once, with have_identity. */
+static bool       stock_login;
 static uint8_t    bridge_ipv6[16];
 static TickType_t t_phase, t_attempt, retry_at;
 static uint32_t   backoff_ms = BACKOFF_MIN_MS;
@@ -101,10 +116,10 @@ static struct {
 
 static uint16_t mid;
 static uint16_t pending_mid;
-static uint8_t  pending_token[4];
+static uint8_t  pending_token[SESSION_REQ_TOKEN_LEN];
 static bool     pending;
 
-static uint8_t session_token[8];
+static uint8_t session_token[SESSION_REQ_SESSION_LEN];
 static bool    have_token;
 
 /* Relay counters, and the buffer for one uplink from the radio task
@@ -212,33 +227,31 @@ static bool send_coap(const uint8_t *coap, size_t n) {
      * 3 / 2 / 5 as stock (src/relay.h). */
     relay_frame_header(f, bridge_ipv6, COAP_UDP_PORT, n);
     memcpy(f + FRAME_HDR, coap, n);
-    return ws_send(f, FRAME_HDR + n);
+    bool ok = ws_send(f, FRAME_HDR + n);
+    mbedtls_platform_zeroize(f, sizeof f); /* an auth/token holds the credential (#59) */
+    return ok;
 }
 
 /* One confirmable request at a time; the reply is matched by message ID
- * and token. uri: Uri-Path segments separated by '/'. */
+ * and token. uri: Uri-Path segments separated by '/'. The bytes:
+ * session_req_build() (option 12 = 42; option 2048 once auth/token has
+ * given the session token). */
 static bool request(uint8_t code, const char *uri, const uint8_t *payload, size_t plen) {
-    uint8_t            buf[COAP_MAX];
-    struct coap_writer w;
+    uint8_t buf[COAP_MAX];
     pending_mid = mid++;
     rng_bytes(pending_token, sizeof pending_token);
-    coap_begin(
-        &w, buf, sizeof buf, COAP_CON, code, pending_mid, pending_token, sizeof pending_token);
-    for (const char *s = uri; *s;) {
-        const char *e = strchr(s, '/');
-        size_t      n = e ? (size_t)(e - s) : strlen(s);
-        coap_option(&w, COAP_OPT_URI_PATH, s, n);
-        s += n + (e ? 1u : 0u);
-    }
-    /* After auth/token, every request carries the session token as option
-     * 2048. tanoclo only compares it and logs a mismatch
-     * (tanoclo/ws-server/lib/message-router/index.js:461-467); its docs say
-     * it is checked on every payload (docs/server-api.md, conflict table) [I]. */
-    if (have_token) {
-        coap_option(&w, COAP_OPT_SESSION, session_token, sizeof session_token);
-    }
-    coap_payload(&w, payload, plen);
-    if (w.overflow || !send_coap(buf, w.len)) {
+    size_t n  = session_req_build(buf,
+                                  sizeof buf,
+                                  code,
+                                  uri,
+                                  pending_mid,
+                                  pending_token,
+                                  have_token ? session_token : NULL,
+                                  payload,
+                                  plen);
+    bool   ok = n != 0u && send_coap(buf, n);
+    mbedtls_platform_zeroize(buf, sizeof buf); /* an auth/token holds the credential */
+    if (!ok) {
         LOG("session: %s not sent (buffer full)", uri);
         return false;
     }
@@ -246,14 +259,16 @@ static bool request(uint8_t code, const char *uri, const uint8_t *payload, size_
     return true;
 }
 
+/* POST auth/token or auth/key: TLV 0x0260 and, for the stock login, TLV
+ * 0x0007 (session_auth_payload(); the identity record decides). auth/key
+ * is only sent without a credential, so it never carries one. */
 static bool request_auth(const char *uri) {
-    uint8_t     p[32];
-    size_t      n = 0;
-    const char *s = serial();
-    if (!tlv_put(p, sizeof p, &n, FID_SERIAL, s, strlen(s))) {
-        return false;
-    }
-    return request(COAP_POST, uri, p, n);
+    const struct store_id *id = identity();
+    uint8_t                p[SESSION_AUTH_PAYLOAD_MAX];
+    size_t                 n  = id ? session_auth_payload(id, p) : 0u;
+    bool                   ok = n != 0u && request(COAP_POST, uri, p, n);
+    mbedtls_platform_zeroize(p, sizeof p);
+    return ok;
 }
 
 /* --- Time ----------------------------------------------------------------------- */
@@ -363,9 +378,11 @@ static void on_reply(const struct coap_msg *m) {
 
         case P_AUTH_TOKEN: {
             if (m->code == COAP_UNAUTH) {
-                /* Not whitelisted: wait the longest backoff. */
+                /* Not whitelisted (tanoclo), or the login refused: wait the
+                 * longest backoff. */
                 backoff_ms = BACKOFF_MAX_MS;
-                give_up("auth/token refused with 4.01 (serial or home not in websocket_whitelist)");
+                give_up("auth/token refused with 4.01 (tanoclo: serial or home not in "
+                        "websocket_whitelist)");
                 return;
             }
             const uint8_t *lt;
@@ -385,8 +402,10 @@ static void on_reply(const struct coap_msg *m) {
             have_token = true;
             /* The lifetime (1440 min from tanoclo, handlers.js:235) is logged but
              * not acted on: tanoclo does not expire tokens [I]. */
-            LOG("session: auth/token accepted in %lu ms: 8-byte session token, lifetime %u min",
+            LOG("session: auth/token accepted in %lu ms (%s): 8-byte session token, lifetime %u "
+                "min",
                 (unsigned long)ms,
+                stock_login ? "stock login, credential sent" : "after auth/key",
                 (unsigned)(lt[0] << 8 | lt[1]));
             set_phase(P_TIME);
             if (!request(COAP_GET, "time", NULL, 0)) {
@@ -1048,6 +1067,7 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
         }
         started       = true;
         have_identity = identity_init();
+        stock_login   = have_identity && identity()->has_cred;
         bool tls      = have_identity && tls_setup();
         if (!have_identity) {
             LOG("session: no bridge identity (no valid identity record in flash, src/identity.h): "
@@ -1060,6 +1080,14 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
                 NET_SERVER_HOST,
                 (unsigned)NET_SERVER_PORT,
                 SERVER_PATH);
+            if (stock_login) {
+                LOG("session: login as the stock bridge: POST auth/token with the serial and "
+                    "the identity record's credential (TLV 0x0007), then GET time");
+            } else {
+                LOG("session: no auth/token credential in the identity record (version 1 or 2): "
+                    "login with POST auth/key, then auth/token with the serial only (as before "
+                    "#59; the tado cloud does not answer it), then GET time");
+            }
         }
         mid = (uint16_t)rng_u32(); /* random start (RFC 7252 4.4) */
     }
@@ -1116,18 +1144,24 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
         LOG("session: WebSocket open on %s after %lu ms",
             SERVER_PATH,
             (unsigned long)(xTaskGetTickCount() - t_attempt));
-        set_phase(P_AUTH_KEY);
-        if (!request_auth("auth/key")) {
-            give_up("auth/key not sent");
+        /* The first login request: auth/token for the stock login, else
+         * auth/key (#59). */
+        const char *uri = stock_login ? "auth/token" : "auth/key";
+        set_phase(stock_login ? P_AUTH_TOKEN : P_AUTH_KEY);
+        if (!request_auth(uri)) {
+            give_up(stock_login ? "auth/token not sent" : "auth/key not sent");
         }
     } else if (pending && elapsed(t_phase, REQUEST_TIMEOUT_MS)) {
         char b[96];
+        /* tanoclo does not answer a login from a serial it does not know
+         * (handlers.js:129-133, 228-232). */
+        bool first = phase == (stock_login ? P_AUTH_TOKEN : P_AUTH_KEY);
         snprintf(b,
                  sizeof b,
                  "no reply to %s in %u s%s",
                  phase_name[phase],
                  REQUEST_TIMEOUT_MS / 1000u,
-                 phase == P_AUTH_KEY ? "; is the serial a device in tanoclo's database?" : "");
+                 first ? "; is the serial a device in tanoclo's database?" : "");
         give_up(b);
     }
     leds();
