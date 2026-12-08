@@ -127,4 +127,6 @@ Commits 2a8b359, cd1c89c, e75a3de, 3cee8ac, dba21c2 bring the firmware closer to
 
 Status 2026-12-08: 1, 6 and 7 built and host-tested (identity record v3; login and option 12 in `src/session.c`, `src/session_req.c`), not yet reviewed or flashed; 0x0007 found at the stock configuration page + 0x5a in the internal flash [V] (`design.md`, "Implementation: identity record v3 and the stock login (#59)").
 
+Status 2026-12-09: 2, 3, 5 and the first stage of 4 (act, neighbors, err) built and host-tested, not yet reviewed or flashed: `d/rfkey` answered (`src/bridge_cmd.c`, key copy `link_net_key()`); found report with option 12 and the key, twice 10 s apart (`src/pair_found.c`); ping every 30 s on a fixed phase (`src/ws_ping.c`); own uplinks (`src/report.c`). `fw/state`, `GET config` and `sen` remain; what each needs: `server-api.md`, "Own uplinks (#59)".
+
 Point for decision 2 (capture C, 2026-12-08): tanoclo's nightly "RF Key Broadcast" (03:15 UTC) sends `GET d/rfkey` to every connected bridge (`tanoclo/ws-server/lib/cron.js:449-481`; `tanoclo/docs/websocket.md:320`) [D]. Our firmware does not answer it, so that job fails against our bridge every night [I].
