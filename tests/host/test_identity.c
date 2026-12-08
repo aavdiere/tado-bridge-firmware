@@ -5,7 +5,11 @@
  * the Ethernet MAC (#39): its layout and checks, version 1 and 2 records
  * side by side (slot choice and seq over both, what a firmware from before
  * #39 still finds), and the power cuts for every pair of old and new
- * version. The MACs here are made up (locally administered), not a real
+ * version. Version 3 with the auth/token credential (#59): its layout and
+ * checks (a blank credential refused), the upgrade from the bench unit's
+ * version 2 record with what a firmware from before #59 still finds, and
+ * the power cuts for every pair of old and new version 1, 2 or 3. The MACs
+ * and credentials here are made up (locally administered MACs), not a real
  * bridge's. The flash model
  * lets programs and erases reach the identity sectors only, the tool's
  * rule; the firmware's own driver refuses them altogether (src/mx25r.c:
@@ -39,8 +43,14 @@ static struct {
     uint64_t trace; /* FNV-1a of every flash operation, see trace_op() */
 } fm;
 
-/* test_trace(): taken from the code before #34 proposal 8. */
-#define TRACE_ID_DIGEST 0x78e40a6aacc1dd4eull
+/* test_trace(): taken from the code before #34 proposal 8 (0x78e40a6aacc1dd4e),
+ * changed by #59: id_slot() then tries version 3 as well, which adds one
+ * 4-byte magic read for each slot that holds no version 1 or 2 record. With
+ * that read taken out again, this test gives the old digest (checked
+ * 2026-12-08); the programs and erases are those from before. */
+#define TRACE_ID_DIGEST 0x42df4b7e2fd46c70ull
+/* test_trace_v3(): taken from the code of #59 (2026-12-08). */
+#define TRACE_ID_V3_DIGEST 0x2cb582a68d1d694full
 
 static uint32_t rnd(void) {
     uint32_t x = fm.rnd ? fm.rnd : 0x9E3779B9u;
@@ -194,9 +204,33 @@ static struct store_id make_id_mac(unsigned tag) {
     return id;
 }
 
+/* The same with a made-up credential (version 3, #59), with the MAC. */
+static struct store_id make_id_cred(unsigned tag) {
+    struct store_id id = make_id_mac(tag);
+    for (unsigned i = 0; i < STORE_ID_CRED_LEN; i++) {
+        id.cred[i] = (uint8_t)(0xC0u + i + tag);
+    }
+    id.has_cred = true;
+    return id;
+}
+
+/* Version 3 without a MAC: the MAC field all zero. */
+static struct store_id make_id_cred_nomac(unsigned tag) {
+    struct store_id id = make_id_cred(tag);
+    memset(id.mac, 0, sizeof id.mac);
+    id.has_mac = false;
+    return id;
+}
+
+/* kind 0, 1, 2: a version 1, 2 or 3 identity. */
+static struct store_id make_kind(unsigned kind, unsigned tag) {
+    return kind == 2u ? make_id_cred(tag) : kind == 1u ? make_id_mac(tag) : make_id(tag);
+}
+
 static bool same_id(const struct store_id *a, const struct store_id *b) {
     return strcmp(a->serial, b->serial) == 0 && memcmp(a->eui64, b->eui64, 8) == 0
-           && a->has_mac == b->has_mac && memcmp(a->mac, b->mac, 6) == 0;
+           && a->has_mac == b->has_mac && memcmp(a->mac, b->mac, 6) == 0
+           && a->has_cred == b->has_cred && memcmp(a->cred, b->cred, STORE_ID_CRED_LEN) == 0;
 }
 
 /* What a firmware from before #39 loads: version 1 only, by
@@ -205,6 +239,24 @@ static bool load_v1_only(struct store_id *out, uint32_t *seq) {
     uint8_t p[STORE_ID_LEN_V1];
     return store_slot_load(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V1, p, sizeof p, seq)
            && store_id_unpack(STORE_ID_V1, p, out);
+}
+
+/* What a firmware from before #59 loads: the newest record of version 1 or
+ * 2, as its store_id_load() did (a version 3 record does not exist for
+ * it). */
+static bool load_pre59(struct store_id *out, uint32_t *seq, uint16_t *version) {
+    uint8_t  p1[STORE_ID_LEN_V1], p2[STORE_ID_LEN_V2];
+    uint32_t s1 = 0, s2 = 0;
+    bool     v1 = store_slot_load(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V1, p1, sizeof p1, &s1);
+    bool     v2 = store_slot_load(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V2, p2, sizeof p2, &s2);
+    if (v2 && (!v1 || s2 > s1)) {
+        *seq     = s2;
+        *version = STORE_ID_V2;
+        return store_id_unpack(STORE_ID_V2, p2, out);
+    }
+    *seq     = s1;
+    *version = STORE_ID_V1;
+    return v1 && store_id_unpack(STORE_ID_V1, p1, out);
 }
 
 static uint16_t rec_version(uint32_t addr) {
@@ -310,9 +362,11 @@ static void test_valid(void) {
     CHECK(store_id_unpack(STORE_ID_V1, p, &back));
     CHECK(!back.has_mac);
     CHECK_EQ(back.mac[0], 0);
-    /* No other version. */
+    /* No other version; the same bytes as version 3 have a blank (all
+     * zero) credential. */
     CHECK(!store_id_unpack(0, p, &back));
-    CHECK(!store_id_unpack(3, p, &back));
+    CHECK(!store_id_unpack(4, p, &back));
+    CHECK(!store_id_unpack(STORE_ID_V3, p, &back));
     CHECK_EQ(back.serial[0], 0);
     /* The MAC: unicast, not all zero; a MAC without has_mac is refused. */
     struct store_id m = make_id_mac(3);
@@ -337,6 +391,74 @@ static void test_valid(void) {
     CHECK_EQ(back.serial[0], 0);
     memset(p + 24, 0, 6);
     CHECK(!store_id_unpack(STORE_ID_V2, p, &back));
+
+    /* Version 3 (#59): the version 2 payload, then the credential. */
+    id = make_id_cred(3);
+    CHECK(store_id_valid(&id));
+    CHECK(store_id_pack(&id, p, &ver, &len));
+    CHECK_EQ(ver, STORE_ID_V3);
+    CHECK_EQ(len, STORE_ID_LEN_V3);
+    CHECK_EQ(STORE_ID_LEN_V3, 46);
+    CHECK_MEM(p, "IB0000001003\0\0\0\0", 16);
+    CHECK_MEM(p + 16, id.eui64, 8);
+    CHECK_MEM(p + 24, id.mac, 6);
+    CHECK_MEM(p + 30, id.cred, 16);
+    CHECK(store_id_unpack(STORE_ID_V3, p, &back));
+    CHECK(same_id(&back, &id));
+    CHECK(back.has_mac && back.has_cred);
+    /* The same bytes read as version 2 or 1: the identity without the
+     * credential (and without the MAC). */
+    CHECK(store_id_unpack(STORE_ID_V2, p, &back));
+    CHECK(back.has_mac && !back.has_cred);
+    CHECK_EQ(back.cred[0], 0);
+    CHECK(store_id_unpack(STORE_ID_V1, p, &back));
+    CHECK(!back.has_mac && !back.has_cred);
+    /* Without a MAC: the MAC field all zero, has_mac false after unpack. */
+    id = make_id_cred_nomac(3);
+    CHECK(store_id_valid(&id));
+    CHECK(store_id_pack(&id, p, &ver, &len));
+    CHECK_EQ(ver, STORE_ID_V3);
+    CHECK_EQ(len, STORE_ID_LEN_V3);
+    static const uint8_t zero6[6] = {0};
+    CHECK_MEM(p + 24, zero6, 6);
+    CHECK_MEM(p + 30, id.cred, 16);
+    CHECK(store_id_unpack(STORE_ID_V3, p, &back));
+    CHECK(same_id(&back, &id));
+    CHECK(!back.has_mac && back.has_cred);
+    /* That payload is no version 2 record (zero MAC). */
+    CHECK(!store_id_unpack(STORE_ID_V2, p, &back));
+    /* The credential: blank (all 0x00, all 0xFF) refused; any other value,
+     * a single 0x00 or 0xFF byte among others included, taken; a credential
+     * without has_cred refused. */
+    struct store_id c = make_id_cred(3);
+    memset(c.cred, 0x00, sizeof c.cred);
+    CHECK(!store_id_valid(&c));
+    CHECK(!store_id_pack(&c, p, &ver, &len));
+    CHECK_EQ(ver, 0);
+    memset(c.cred, 0xFF, sizeof c.cred);
+    CHECK(!store_id_valid(&c));
+    c.cred[15] = 0xFE;
+    CHECK(store_id_valid(&c));
+    memset(c.cred, 0x00, sizeof c.cred);
+    c.cred[0] = 0x01;
+    CHECK(store_id_valid(&c));
+    c          = make_id_cred(3);
+    c.has_cred = false;
+    CHECK(!store_id_valid(&c));
+    /* A version 3 record's own checks: the MAC (group address refused) and
+     * the credential, when unpacked. */
+    c = make_id_cred(3);
+    CHECK(store_id_pack(&c, p, &ver, &len));
+    p[24] |= 0x01u;
+    CHECK(!store_id_unpack(STORE_ID_V3, p, &back));
+    CHECK_EQ(back.serial[0], 0);
+    CHECK(store_id_pack(&c, p, &ver, &len));
+    memset(p + 30, 0x00, 16);
+    CHECK(!store_id_unpack(STORE_ID_V3, p, &back));
+    memset(p + 30, 0xFF, 16);
+    CHECK(!store_id_unpack(STORE_ID_V3, p, &back));
+    CHECK_EQ(back.cred[0], 0);
+    CHECK(!back.has_cred);
 }
 
 static void test_basic(void) {
@@ -431,18 +553,32 @@ static void test_newest_refused(void) {
     CHECK(!store_id_load(&got, &seq, NULL));
     CHECK_EQ(got.serial[0], 0);
 
+    /* The same for a version 3 record with an erased (all 0xFF)
+     * credential and a good CRC above a valid version 2 record (#59). */
+    flash_stock();
+    CHECK(store_id_write(&am, NULL)); /* slot A, seq 1 */
+    struct store_id ac = make_id_cred(1);
+    CHECK(store_id_pack(&ac, p, &ver, &len));
+    memset(p + 30, 0xFF, STORE_ID_CRED_LEN);
+    plant(FLASH_ID_B, STORE_ID_MAGIC, STORE_ID_V3, STORE_ID_LEN_V3, p, 2u);
+    CHECK(!store_id_load(&got, &seq, NULL));
+    CHECK_EQ(got.serial[0], 0);
+
     /* A record of another version, or a length that does not match its
      * version, in the newer seq: not an identity record of ours at all, so
      * the valid v1 record in the other slot is used. */
     flash_stock();
     CHECK(store_id_write(&a, NULL)); /* slot A, seq 1 */
     CHECK(store_id_pack(&a, p, &ver, &len));
-    static const uint16_t other[][2] = {{3u, STORE_ID_LEN_V1},
-                                        {3u, STORE_ID_LEN_V2},
+    static const uint16_t other[][2] = {{STORE_ID_V3, STORE_ID_LEN_V1},
+                                        {STORE_ID_V3, STORE_ID_LEN_V2},
+                                        {4u, STORE_ID_LEN_V3},
                                         {0u, STORE_ID_LEN_V1},
                                         {STORE_ID_V1, 20u},
                                         {STORE_ID_V1, STORE_ID_LEN_V2},
-                                        {STORE_ID_V2, STORE_ID_LEN_V1}};
+                                        {STORE_ID_V1, STORE_ID_LEN_V3},
+                                        {STORE_ID_V2, STORE_ID_LEN_V1},
+                                        {STORE_ID_V2, STORE_ID_LEN_V3}};
     for (unsigned i = 0; i < sizeof other / sizeof other[0]; i++) {
         plant(FLASH_ID_B, STORE_ID_MAGIC, other[i][0], other[i][1], p, 5u);
         uint16_t v = 9;
@@ -462,12 +598,153 @@ static void test_newest_refused(void) {
     CHECK_EQ(seq, 6);
     CHECK_EQ(ver, STORE_ID_V2);
     CHECK(same_id(&got, &am));
+    CHECK(store_id_pack(&ac, p, &ver, &len));
+    plant(FLASH_ID_B, STORE_ID_MAGIC, STORE_ID_V3, STORE_ID_LEN_V3, p, 7u);
+    CHECK(store_id_load(&got, &seq, &ver));
+    CHECK_EQ(seq, 7);
+    CHECK_EQ(ver, STORE_ID_V3);
+    CHECK(same_id(&got, &ac));
     /* A network record's magic in the identity slots is not an identity. */
     flash_stock();
     plant(FLASH_ID_A, STORE_NET_MAGIC, STORE_ID_V1, STORE_ID_LEN_V1, p, 1u);
     CHECK(!store_id_load(&got, &seq, NULL));
     plant(FLASH_ID_A, STORE_NET_MAGIC, STORE_ID_V2, STORE_ID_LEN_V2, p, 1u);
     CHECK(!store_id_load(&got, &seq, NULL));
+    plant(FLASH_ID_A, STORE_NET_MAGIC, STORE_ID_V3, STORE_ID_LEN_V3, p, 1u);
+    CHECK(!store_id_load(&got, &seq, NULL));
+}
+
+/* Version 3 next to versions 1 and 2 (#59): the bench unit's upgrade
+ * (version 1 seq 1 in slot A, version 2 seq 2 in slot B) keeps the version
+ * 2 record for a rollback to a firmware from before #59; the slot choice
+ * and seq over all three versions; the way back to version 2. */
+static void test_v3(void) {
+    struct store_id a = make_id(1), am = make_id_mac(1), ac = make_id_cred(1), bc = make_id_cred(2),
+                    got;
+    uint32_t        seq = 0;
+    uint16_t        ver = 0;
+
+    /* The bench unit. */
+    flash_stock();
+    reboot();
+    uint32_t sum = outside_sum();
+    CHECK(store_id_write(&a, NULL));  /* A, seq 1 */
+    CHECK(store_id_write(&am, NULL)); /* B, seq 2 */
+    uint8_t slot_b[FLASH_SECTOR];
+    memcpy(slot_b, mem + FLASH_ID_B, FLASH_SECTOR);
+    /* The v3 record goes to slot A (the older one) with seq 3; slot B, the
+     * v2 record, stays byte for byte. */
+    CHECK(store_id_write(&ac, &seq));
+    CHECK_EQ(seq, 3);
+    CHECK_EQ(rec_version(FLASH_ID_A), STORE_ID_V3);
+    CHECK_MEM(mem + FLASH_ID_B, slot_b, FLASH_SECTOR);
+    CHECK(store_id_load(&got, &seq, &ver));
+    CHECK_EQ(seq, 3);
+    CHECK_EQ(ver, STORE_ID_V3);
+    CHECK(same_id(&got, &ac));
+    /* The rest of slot A after the 62-byte record is blank. */
+    for (uint32_t i = STORE_REC_HDR + STORE_ID_LEN_V3 + 4u; i < FLASH_SECTOR; i++) {
+        CHECK_EQ(mem[FLASH_ID_A + i], 0xFF);
+    }
+    /* A firmware from before #59 still finds the v2 record (with its MAC);
+     * one from before #39 finds none (as since the v2 write went to slot B,
+     * docs/design.md #39). */
+    CHECK(load_pre59(&got, &seq, &ver));
+    CHECK_EQ(seq, 2);
+    CHECK_EQ(ver, STORE_ID_V2);
+    CHECK(same_id(&got, &am));
+    CHECK(!load_v1_only(&got, &seq));
+    /* A second v3 (another credential, as with --replace): slot B, seq 4;
+     * now a firmware from before #59 finds no identity. */
+    uint8_t slot_a[FLASH_SECTOR];
+    memcpy(slot_a, mem + FLASH_ID_A, FLASH_SECTOR);
+    CHECK(store_id_write(&bc, &seq));
+    CHECK_EQ(seq, 4);
+    CHECK_EQ(rec_version(FLASH_ID_B), STORE_ID_V3);
+    CHECK_MEM(mem + FLASH_ID_A, slot_a, FLASH_SECTOR);
+    CHECK(store_id_load(&got, &seq, &ver));
+    CHECK(same_id(&got, &bc));
+    CHECK(!load_pre59(&got, &seq, &ver));
+    /* Back to v2 (credential removed): slot A, seq 5; the fallback login. */
+    CHECK(store_id_write(&am, &seq));
+    CHECK_EQ(seq, 5);
+    CHECK_EQ(rec_version(FLASH_ID_A), STORE_ID_V2);
+    CHECK(store_id_load(&got, &seq, &ver));
+    CHECK_EQ(ver, STORE_ID_V2);
+    CHECK(same_id(&got, &am));
+    CHECK(!got.has_cred);
+    CHECK_EQ(outside_sum(), sum);
+
+    /* Only a v2 record (slot A, seq 1): the v3 one goes to slot B. */
+    flash_stock();
+    CHECK(store_id_write(&am, NULL));
+    memcpy(slot_a, mem + FLASH_ID_A, FLASH_SECTOR);
+    CHECK(store_id_write(&ac, &seq));
+    CHECK_EQ(seq, 2);
+    CHECK_EQ(rec_version(FLASH_ID_B), STORE_ID_V3);
+    CHECK_MEM(mem + FLASH_ID_A, slot_a, FLASH_SECTOR);
+    CHECK(load_pre59(&got, &seq, &ver));
+    CHECK(same_id(&got, &am));
+    /* v3 without a MAC loads without one. */
+    struct store_id cn = make_id_cred_nomac(1);
+    CHECK(store_id_write(&cn, &seq));
+    CHECK_EQ(seq, 3);
+    CHECK(store_id_load(&got, &seq, &ver));
+    CHECK_EQ(ver, STORE_ID_V3);
+    CHECK(same_id(&got, &cn));
+    CHECK(!got.has_mac && got.has_cred);
+
+    /* The newest slot wins whatever the versions: a v2 record above a v3
+     * one is the identity, without a credential. */
+    flash_stock();
+    uint8_t  p[STORE_ID_LEN_MAX];
+    uint16_t len;
+    CHECK(store_id_pack(&ac, p, &ver, &len));
+    plant(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V3, STORE_ID_LEN_V3, p, 7u);
+    CHECK(store_id_pack(&am, p, &ver, &len));
+    plant(FLASH_ID_B, STORE_ID_MAGIC, STORE_ID_V2, STORE_ID_LEN_V2, p, 8u);
+    CHECK(store_id_load(&got, &seq, &ver));
+    CHECK_EQ(seq, 8);
+    CHECK_EQ(ver, STORE_ID_V2);
+    CHECK(same_id(&got, &am));
+    /* Equal seq: slot A; the next write goes to slot B with seq + 1. */
+    plant(FLASH_ID_B, STORE_ID_MAGIC, STORE_ID_V2, STORE_ID_LEN_V2, p, 7u);
+    CHECK(store_id_load(&got, &seq, &ver));
+    CHECK_EQ(seq, 7);
+    CHECK_EQ(ver, STORE_ID_V3);
+    CHECK(store_id_write(&bc, &seq));
+    CHECK_EQ(seq, 8);
+    CHECK_EQ(rec_version(FLASH_ID_B), STORE_ID_V3);
+
+    /* Bit flips in a newest v3 record: the older v2 one is taken. */
+    flash_stock();
+    CHECK(store_id_write(&am, NULL)); /* A, seq 1 */
+    CHECK(store_id_write(&ac, NULL)); /* B, seq 2 */
+    for (unsigned off = 0; off < STORE_REC_HDR + STORE_ID_LEN_V3 + 4u; off++) {
+        for (unsigned bit = 0; bit < 8; bit++) {
+            uint8_t keep = mem[FLASH_ID_B + off];
+            mem[FLASH_ID_B + off] ^= (uint8_t)(1u << bit);
+            /* The version field 3 -> 1, 2 or 7 makes no record (length 46);
+             * the seq may grow, the CRC then fails. */
+            CHECK(store_id_load(&got, &seq, &ver));
+            CHECK_EQ(seq, 1);
+            CHECK_EQ(ver, STORE_ID_V2);
+            CHECK(same_id(&got, &am));
+            mem[FLASH_ID_B + off] = keep;
+        }
+    }
+    CHECK(store_id_load(&got, &seq, NULL));
+    CHECK(same_id(&got, &ac));
+    /* With only one v3 record, a flip anywhere leaves no identity. */
+    flash_stock();
+    CHECK(store_id_write(&ac, NULL));
+    for (unsigned off = 0; off < STORE_REC_HDR + STORE_ID_LEN_V3 + 4u; off++) {
+        uint8_t keep = mem[FLASH_ID_A + off];
+        mem[FLASH_ID_A + off] ^= 0x10;
+        CHECK(!store_id_load(&got, &seq, NULL));
+        CHECK(!got.has_cred);
+        mem[FLASH_ID_A + off] = keep;
+    }
 }
 
 /* Version 1 and 2 side by side (#39): the upgrade of the bench unit's
@@ -592,11 +869,14 @@ static void test_versions(void) {
 }
 
 /* A cut at every step of a write, from no, one and two records, for each
- * pair of old and new record version (mode bit 0: old records v2, bit 1:
- * new record v2). */
+ * pair of old and new record version 1, 2 or 3 (make_kind()). Checked
+ * besides: what a firmware from before #39 (version 1 only) and one from
+ * before #59 (versions 1 and 2) find is never lost by a write of any
+ * version, cut or not. */
 static void test_cuts(void) {
     unsigned cases = 0;
-    for (unsigned mode = 0; mode < 4; mode++) {
+    for (unsigned mode = 0; mode < 9; mode++) {
+        unsigned old_kind = mode % 3u, new_kind = mode / 3u;
         for (unsigned history = 0; history < 3; history++) {
             for (unsigned k = 1;; k++) {
                 bool past_end = false;
@@ -605,19 +885,23 @@ static void test_cuts(void) {
                     reboot();
                     uint32_t        sum = outside_sum();
                     struct store_id old = make_id(10), got;
-                    struct store_id neu = (mode & 2u) ? make_id_mac(11) : make_id(11);
+                    struct store_id neu = make_kind(new_kind, 11);
                     uint32_t        seq = 0, old_seq = 0;
                     for (unsigned h = 0; h < history; h++) {
-                        old = (mode & 1u) ? make_id_mac(20u + h) : make_id(20u + h);
+                        old = make_kind(old_kind, 20u + h);
                         CHECK(store_id_write(&old, NULL));
                         old_seq = h + 1u;
                     }
-                    /* What a firmware from before #39 finds now: the newest v1
-                     * record, which a write of either version never erases. */
-                    struct store_id pre;
-                    uint32_t        pre_seq = 0;
-                    bool            pre_ok  = load_v1_only(&pre, &pre_seq);
-                    CHECK_EQ(pre_ok, history > 0 && !(mode & 1u));
+                    /* What older firmware finds now: the newest record of a
+                     * version it knows, which a write of any version never
+                     * erases. */
+                    struct store_id pre, pre59;
+                    uint32_t        pre_seq = 0, pre59_seq = 0;
+                    uint16_t        pre59_ver = 0;
+                    bool            pre_ok    = load_v1_only(&pre, &pre_seq);
+                    bool            pre59_ok  = load_pre59(&pre59, &pre59_seq, &pre59_ver);
+                    CHECK_EQ(pre_ok, history > 0 && old_kind == 0u);
+                    CHECK_EQ(pre59_ok, history > 0 && old_kind <= 1u);
                     fm.rnd    = seed * 7919u + k;
                     fm.cut_in = k;
                     bool ok   = store_id_write(&neu, NULL);
@@ -643,7 +927,17 @@ static void test_cuts(void) {
                         CHECK(load_v1_only(&still, &still_seq));
                         /* The same record, or the new v1 record above it. */
                         CHECK((still_seq == pre_seq && same_id(&still, &pre))
-                              || (!(mode & 2u) && still_seq == pre_seq + 1u
+                              || (new_kind == 0u && still_seq == pre_seq + 1u
+                                  && same_id(&still, &neu)));
+                    }
+                    if (pre59_ok) {
+                        struct store_id still;
+                        uint32_t        still_seq = 0;
+                        uint16_t        still_ver = 0;
+                        CHECK(load_pre59(&still, &still_seq, &still_ver));
+                        /* The same record, or a new v1 or v2 record above it. */
+                        CHECK((still_seq == pre59_seq && same_id(&still, &pre59))
+                              || (new_kind <= 1u && still_seq == pre59_seq + 1u
                                   && same_id(&still, &neu)));
                     }
                     /* Provisioning again after the cut works. */
@@ -660,9 +954,9 @@ static void test_cuts(void) {
             }
         }
     }
-    /* Erase, the record after its magic (one program), the magic: 3 steps;
-     * 3 histories, 8 seeds, 4 version pairs. */
-    CHECK_EQ(cases, 4u * 3u * 3u * 8u);
+    /* Erase, the record after its magic (one program, at most 58 bytes),
+     * the magic: 3 steps; 3 histories, 8 seeds, 9 version pairs. */
+    CHECK_EQ(cases, 9u * 3u * 3u * 8u);
     printf("test_identity: %u power cuts\n", cases);
 }
 
@@ -682,6 +976,19 @@ static void trace_id_write(const struct store_id *id) {
     trace_bytes(got.serial, sizeof got.serial);
     trace_bytes(got.eui64, sizeof got.eui64);
     trace_bytes(got.mac, sizeof got.mac);
+}
+
+/* trace_id_write(), and the credential loaded after it (test_trace_v3()). */
+static void trace_id_write_v3(const struct store_id *id) {
+    trace_id_write(id);
+    struct store_id got;
+    uint32_t        seq     = 0;
+    uint16_t        version = 0;
+    bool            ld      = store_id_load(&got, &seq, &version);
+    trace_bytes(&ld, sizeof ld);
+    trace_bytes(&got.has_mac, sizeof got.has_mac);
+    trace_bytes(&got.has_cred, sizeof got.has_cred);
+    trace_bytes(got.cred, sizeof got.cred);
 }
 
 /* The exact flash operations of store_id_write() and their results, as
@@ -747,12 +1054,64 @@ static void test_trace(void) {
     CHECK_EQ(fm.trace, TRACE_ID_DIGEST);
 }
 
+/* The same for version 3 (#59): writes of all three versions from stock
+ * data and over each other, a v3 record without a MAC, a refused blank
+ * credential, and a cut at every step from one and two records of any
+ * version into a v3 write and from v3 records into a write of any
+ * version. The digest was taken from the code of #59; a different one
+ * means the version 3 format, its slot choice or the order of the writes
+ * changed. */
+static void test_trace_v3(void) {
+    fm.rnd = 3;
+    flash_stock();
+    reboot();
+    fm.trace = 0xCBF29CE484222325u;
+    for (unsigned i = 0; i < 9; i++) {
+        struct store_id id = make_kind((i * 2u) % 3u, 70u + i);
+        trace_id_write_v3(&id);
+    }
+    struct store_id nm = make_id_cred_nomac(80);
+    trace_id_write_v3(&nm);
+    struct store_id blank = make_id_cred(81);
+    memset(blank.cred, 0xFF, sizeof blank.cred);
+    trace_id_write_v3(&blank);
+    for (unsigned mode = 0; mode < 5; mode++) {
+        /* old kind, new kind: v1, v2, v3 into v3; v3 into v1, v2. */
+        static const unsigned pairs[5][2] = {{0, 2}, {1, 2}, {2, 2}, {2, 0}, {2, 1}};
+        for (unsigned history = 1; history <= 2; history++) {
+            for (unsigned k = 1;; k++) {
+                fm.rnd = k;
+                flash_stock();
+                reboot();
+                for (unsigned h = 0; h < history; h++) {
+                    struct store_id old = make_kind(pairs[mode][0], 90u + h);
+                    trace_id_write_v3(&old);
+                }
+                struct store_id n = make_kind(pairs[mode][1], 95);
+                fm.rnd            = 31u * k + history;
+                fm.cut_in         = k;
+                trace_id_write_v3(&n);
+                bool done = fm.cut_in != 0;
+                reboot();
+                trace_id_write_v3(&n);
+                if (done) {
+                    break;
+                }
+            }
+        }
+    }
+    printf("test_identity: v3 write trace %016llx\n", (unsigned long long)fm.trace);
+    CHECK_EQ(fm.trace, TRACE_ID_V3_DIGEST);
+}
+
 int main(void) {
     test_valid();
     test_trace();
+    test_trace_v3();
     test_basic();
     test_newest_refused();
     test_versions();
+    test_v3();
     test_cuts();
     return TEST_REPORT("test_identity");
 }

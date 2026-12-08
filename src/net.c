@@ -155,12 +155,12 @@ static void mac_choose(void) {
     memcpy(mac_addr, mac_from_identity ? id->mac : mac_placeholder, sizeof mac_addr);
     if (mac_from_identity) {
         /* A device address: not logged, like the EUI-64 (src/identity.c). */
-        LOG("eth: MAC from the identity record (version 2)");
+        LOG("eth: MAC from the identity record (version 2 or 3)");
     } else {
         char m[18];
         LOG("eth: MAC %s, the placeholder: %s",
             mac_str(m, sizeof m, mac_addr),
-            id ? "the identity record (version 1) holds none" : "no identity");
+            id ? "the identity record (version 1, or 3 without one) holds none" : "no identity");
     }
 }
 

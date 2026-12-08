@@ -5,8 +5,9 @@
 
 #include <stdbool.h>
 
-/* The bridge's identity (#21): serial and EUI-64, and from a version 2
- * record also the Ethernet MAC (#39), from the identity record in external
+/* The bridge's identity (#21): serial and EUI-64, from a version 2 or 3
+ * record also the Ethernet MAC (#39), and from a version 3 record the
+ * auth/token credential (#59, src/session.c), from the identity record in external
  * flash (src/store.h, docs/design.md "Persistent storage"), read once at
  * boot by the radio task (it owns SPI1) and then fixed.
  *

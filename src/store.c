@@ -197,25 +197,35 @@ bool store_slot_write(uint32_t       slot_a,
            && slot_commit(target, magic, version, payload, len, newest, written);
 }
 
-/* --- Identity record (#21, #39) -------------------------------------------- */
-#define ID_MAC_OFF (STORE_ID_SERIAL_MAX + 8u)
+/* --- Identity record (#21, #39, #59) ---------------------------------------- */
+#define ID_MAC_OFF  (STORE_ID_SERIAL_MAX + 8u)
+#define ID_CRED_OFF (ID_MAC_OFF + 6u)
 _Static_assert(STORE_ID_LEN_V1 == STORE_ID_SERIAL_MAX + 8u, "identity payload layout, v1");
 _Static_assert(STORE_ID_LEN_V2 == STORE_ID_LEN_V1 + 6u && ID_MAC_OFF == STORE_ID_LEN_V1,
                "identity payload layout, v2: the v1 payload, then the MAC");
+_Static_assert(STORE_ID_LEN_V3 == STORE_ID_LEN_V2 + STORE_ID_CRED_LEN
+                   && ID_CRED_OFF == STORE_ID_LEN_V2,
+               "identity payload layout, v3: the v2 payload, then the credential");
 _Static_assert(STORE_ID_LEN_MAX <= STORE_REC_PAYLOAD, "identity payload fits");
 _Static_assert(sizeof(((struct store_id *)0)->eui64) == 8u, "EUI-64");
 _Static_assert(sizeof(((struct store_id *)0)->mac) == 6u, "Ethernet MAC");
+_Static_assert(sizeof(((struct store_id *)0)->cred) == STORE_ID_CRED_LEN, "credential");
 
 static bool upper(char c) {
     return c >= 'A' && c <= 'Z';
 }
 
-static bool mac_zero(const uint8_t m[6]) {
-    uint8_t any = 0;
-    for (unsigned i = 0; i < 6u; i++) {
-        any |= m[i];
+/* Are all n bytes equal to v? */
+static bool all_are(const uint8_t *p, size_t n, uint8_t v) {
+    uint8_t diff = 0;
+    for (size_t i = 0; i < n; i++) {
+        diff |= (uint8_t)(p[i] ^ v);
     }
-    return any == 0;
+    return diff == 0;
+}
+
+static bool mac_zero(const uint8_t m[6]) {
+    return all_are(m, 6u, 0x00);
 }
 
 bool store_id_valid(const struct store_id *id) {
@@ -231,9 +241,14 @@ bool store_id_valid(const struct store_id *id) {
      * I/G bit, bit 0 of the first octet, clear), never all zero. */
     bool mac_ok =
         id->has_mac ? !mac_zero(id->mac) && (id->mac[0] & 0x01u) == 0u : mac_zero(id->mac);
+    /* A credential only with has_cred, and then not blank: all 0x00 or all
+     * 0xFF is an empty or erased field, not a value (#59). */
+    bool cred_ok = id->has_cred ? !all_are(id->cred, STORE_ID_CRED_LEN, 0x00)
+                                      && !all_are(id->cred, STORE_ID_CRED_LEN, 0xFF)
+                                : all_are(id->cred, STORE_ID_CRED_LEN, 0x00);
     /* tado's OUI first, in stored order (docs/build.md P4). */
     return n >= 3u && n <= STORE_ID_SERIAL_MAX && id->eui64[0] == 0x00 && id->eui64[1] == 0x1B
-           && id->eui64[2] == 0xC5 && mac_ok;
+           && id->eui64[2] == 0xC5 && mac_ok && cred_ok;
 }
 
 bool store_id_pack(const struct store_id *id,
@@ -248,8 +263,12 @@ bool store_id_pack(const struct store_id *id,
     }
     memcpy(p, id->serial, strlen(id->serial));
     memcpy(p + STORE_ID_SERIAL_MAX, id->eui64, 8u);
-    if (id->has_mac) {
-        memcpy(p + ID_MAC_OFF, id->mac, 6u);
+    memcpy(p + ID_MAC_OFF, id->mac, 6u); /* all zero without has_mac */
+    if (id->has_cred) {
+        memcpy(p + ID_CRED_OFF, id->cred, STORE_ID_CRED_LEN);
+        *version = STORE_ID_V3;
+        *len     = STORE_ID_LEN_V3;
+    } else if (id->has_mac) {
         *version = STORE_ID_V2;
         *len     = STORE_ID_LEN_V2;
     } else {
@@ -261,7 +280,7 @@ bool store_id_pack(const struct store_id *id,
 
 bool store_id_unpack(uint16_t version, const uint8_t *p, struct store_id *out) {
     memset(out, 0, sizeof *out);
-    if (version != STORE_ID_V1 && version != STORE_ID_V2) {
+    if (version != STORE_ID_V1 && version != STORE_ID_V2 && version != STORE_ID_V3) {
         return false;
     }
     memcpy(out->serial, p, STORE_ID_SERIAL_MAX); /* serial[16] stays NUL */
@@ -276,19 +295,27 @@ bool store_id_unpack(uint16_t version, const uint8_t *p, struct store_id *out) {
     if (version == STORE_ID_V2) {
         out->has_mac = true;
         memcpy(out->mac, p + ID_MAC_OFF, 6u);
+    } else if (version == STORE_ID_V3) {
+        /* The MAC is optional here: all zero means none (placeholder MAC,
+         * src/net.c), as has_mac false packs it. */
+        memcpy(out->mac, p + ID_MAC_OFF, 6u);
+        out->has_mac  = !mac_zero(out->mac);
+        out->has_cred = true;
+        memcpy(out->cred, p + ID_CRED_OFF, STORE_ID_CRED_LEN);
     }
     if (!store_id_valid(out)) {
-        memset(out, 0, sizeof *out);
+        mbedtls_platform_zeroize(out, sizeof *out);
         return false;
     }
     return true;
 }
 
 /* One identity slot: true if it holds a valid record (magic, header, CRC)
- * of version 1 or 2; its payload, version and seq copied. A record's
- * version field holds one value, so at most one of the two reads finds it;
- * a slot with another magic is read for its first 4 bytes only, as by
- * store_slot_load(). */
+ * of version 1, 2 or 3; its payload, version and seq copied. A record's
+ * version field holds one value, so at most one of the reads finds it; a
+ * slot with another magic is read for its first 4 bytes only (once per
+ * version), as by store_slot_load(). Version 3 is tried last, so the reads
+ * of a slot holding a version 1 or 2 record are those from before #59. */
 static bool id_slot(uint32_t addr, uint8_t p[STORE_ID_LEN_MAX], uint16_t *version, uint32_t *seq) {
     if (slot_read(addr, STORE_ID_MAGIC, STORE_ID_V2, p, STORE_ID_LEN_V2, seq)) {
         *version = STORE_ID_V2;
@@ -296,6 +323,10 @@ static bool id_slot(uint32_t addr, uint8_t p[STORE_ID_LEN_MAX], uint16_t *versio
     }
     if (slot_read(addr, STORE_ID_MAGIC, STORE_ID_V1, p, STORE_ID_LEN_V1, seq)) {
         *version = STORE_ID_V1;
+        return true;
+    }
+    if (slot_read(addr, STORE_ID_MAGIC, STORE_ID_V3, p, STORE_ID_LEN_V3, seq)) {
+        *version = STORE_ID_V3;
         return true;
     }
     return false;
@@ -308,7 +339,7 @@ bool store_id_load(struct store_id *out, uint32_t *seq, uint16_t *version) {
     bool     va = id_slot(FLASH_ID_A, pa, &ra, &sa);
     bool     vb = id_slot(FLASH_ID_A + FLASH_SECTOR, pb, &rb, &sb);
     bool     ok = false;
-    /* The newest slot of either version, slot A on equal seq (as
+    /* The newest slot of any version, slot A on equal seq (as
      * store_slot_load()); only that one is unpacked. */
     if (vb && (!va || sb > sa)) {
         ok   = store_id_unpack(rb, pb, out);
@@ -318,6 +349,9 @@ bool store_id_load(struct store_id *out, uint32_t *seq, uint16_t *version) {
         ok   = store_id_unpack(ra, pa, out);
         *seq = sa;
     }
+    /* Both may hold a credential (#59). */
+    mbedtls_platform_zeroize(pa, sizeof pa);
+    mbedtls_platform_zeroize(pb, sizeof pb);
     if (!ok) {
         memset(out, 0, sizeof *out);
     }
@@ -327,8 +361,8 @@ bool store_id_load(struct store_id *out, uint32_t *seq, uint16_t *version) {
     return ok;
 }
 
-/* store_slot_write() with the slot choice over both versions: the newest
- * record of either version stays untouched, and the new seq is above both.
+/* store_slot_write() with the slot choice over all versions: the newest
+ * record of any version stays untouched, and the new seq is above both.
  * store_slot_write() itself sees only records of the version it writes, so
  * a version 2 write next to a single version 1 record would erase that one.
  * The slot rule and the commit steps are store_slot_write()'s
@@ -342,8 +376,11 @@ bool store_id_write(const struct store_id *id, uint32_t *seq) {
     }
     bool va = id_slot(FLASH_ID_A, scratch, &ra, &sa);
     bool vb = id_slot(FLASH_ID_A + FLASH_SECTOR, scratch, &rb, &sb);
-    return slot_pick(FLASH_ID_A, va, sa, vb, sb, &target, &newest)
-           && slot_commit(target, STORE_ID_MAGIC, version, p, len, newest, seq);
+    bool ok = slot_pick(FLASH_ID_A, va, sa, vb, sb, &target, &newest)
+              && slot_commit(target, STORE_ID_MAGIC, version, p, len, newest, seq);
+    mbedtls_platform_zeroize(p, sizeof p);
+    mbedtls_platform_zeroize(scratch, sizeof scratch);
+    return ok;
 }
 
 /* --- Network record -------------------------------------------------------- */

@@ -6,31 +6,37 @@
  *
  *   identity from-backup <internal.bin>
  *       Prints the serial and EUI-64 of the stock configuration in a backup
- *       of the internal flash (tanoclo/patch_ib_firmware/extract_rf_key.js).
+ *       of the internal flash (tanoclo/patch_ib_firmware/extract_rf_key.js),
+ *       and whether it holds the auth/token credential (#59).
  *   identity make <id> <slot_a.bin> <slot_b.bin> <out.bin>
  *       <slot_a.bin>, <slot_b.bin>: the sectors at 0x100000 and 0x101000 as
  *       read from the bridge (4096 bytes each). Prints "sector 0x100000" or
  *       "sector 0x101000" and writes that sector's new contents (4096 bytes)
  *       to <out.bin>; prints "sector none" if the newest record already
  *       holds this identity. Refuses to replace a different valid identity
- *       unless --replace comes first. Adding a MAC to a version 1 record of
- *       the same serial and EUI-64 is no replacement; changing or removing
- *       a MAC is.
+ *       unless --replace comes first. Adding a MAC or a credential to a
+ *       record of the same serial and EUI-64 is no replacement; changing or
+ *       removing either is.
  *   identity check <id> <slot_a.bin> <slot_b.bin>
  *       Loads the record as the firmware does (store_id_load()) and exits 0
- *       only if it is valid and holds <id> (the MAC included).
+ *       only if it is valid and holds <id> (MAC and credential included).
  *
- *   <id> is either --backup <internal.bin> or --serial <S> --eui64 <hex>
- *   (8 bytes, stored order, 00 1b c5 first; separators ' ', ':' or '-'),
- *   then optionally the Ethernet MAC (#39) as --mac-file <file> (one line,
- *   6 bytes in hex, as in ~/ib01-backups/, so the MAC stays off the command
- *   line) or --mac <hex>. With a MAC the record is version 2, without one
- *   version 1 (the firmware then uses its placeholder MAC).
+ *   <id> is either --backup <internal.bin> (serial, EUI-64 and, if the
+ *   backup holds one, the credential) or --serial <S> --eui64 <hex> (8
+ *   bytes, stored order, 00 1b c5 first; separators ' ', ':' or '-'),
+ *   optionally followed by --cred-file <file> (one line, the credential as
+ *   16 bytes in hex; there is no option for it on the command line); then
+ *   optionally the Ethernet MAC (#39) as --mac-file <file> (one line, 6
+ *   bytes in hex, as in ~/ib01-backups/, so the MAC stays off the command
+ *   line) or --mac <hex>. With a credential the record is version 3 (with
+ *   or without a MAC), else with a MAC version 2, else version 1 (the
+ *   firmware then uses its placeholder MAC and, without a credential, the
+ *   auth/key login, src/session.c).
  *
- * Device values (serial, EUI-64, MAC) only pass through files and the
- * terminal: keep every file outside git (CLAUDE.md). The MAC is printed
- * only with --show. The network key next to them in the backup is never
- * read. */
+ * Device values (serial, EUI-64, MAC, credential) only pass through files
+ * and the terminal: keep every file outside git (CLAUDE.md). The MAC and
+ * the credential are printed only with --show. The network key next to
+ * them in the backup is never read. */
 #include "store.h"
 
 #include "flash_layout.h"
@@ -157,12 +163,29 @@ static bool write_file(const char *path, const uint8_t *p, size_t n) {
  * (tanoclo/patch_ib_firmware/extract_rf_key.js:51-71). The serial string is
  * "IB" and the u32 in decimal, zero padded to 10 digits (docs/build.md P4,
  * [I]; tanoclo accepted it on the bench [V]). The key at marker + 12 is
- * skipped. */
+ * skipped. The auth/token credential (TLV 0x0007's value, #59): 16 raw
+ * bytes at page start + 0x5a (= EUI_OFF + 0x28, marker + 0x54), no TLV
+ * framing; found there verbatim in both of the bench unit's backups, the
+ * value the stock bridge sent (docs/design.md "Identity record v3 (#59)"
+ * [V]). All 0x00 or all 0xFF there is no credential. */
 static const uint8_t marker[6] = {0x42, 0x49, 0x00, 0x00, 0x54, 0x46};
 #define MARK_OFF   6u
 #define SERIAL_OFF (MARK_OFF + 8u)
 #define EUI_OFF    50u
-#define PAGE_NEED  (EUI_OFF + 8u)
+#define CRED_OFF   0x5au
+#define PAGE_NEED  (CRED_OFF + STORE_ID_CRED_LEN)
+_Static_assert(CRED_OFF == EUI_OFF + 0x28u && CRED_OFF == MARK_OFF + 0x54u,
+               "the credential's offset as found (docs/design.md #59)");
+_Static_assert(CRED_OFF >= EUI_OFF + 8u, "after the EUI-64");
+
+static bool blank_cred(const uint8_t c[STORE_ID_CRED_LEN]) {
+    uint8_t or_all = 0, and_all = 0xFF;
+    for (unsigned i = 0; i < STORE_ID_CRED_LEN; i++) {
+        or_all |= c[i];
+        and_all &= c[i];
+    }
+    return or_all == 0x00 || and_all == 0xFF;
+}
 
 static bool from_backup(const char *path, struct store_id *out) {
     size_t   n;
@@ -186,13 +209,21 @@ static bool from_backup(const char *path, struct store_id *out) {
         struct store_id id = {0};
         snprintf(id.serial, sizeof id.serial, "IB%010lu", v);
         memcpy(id.eui64, b + page + EUI_OFF, 8);
+        if (!blank_cred(b + page + CRED_OFF)) {
+            memcpy(id.cred, b + page + CRED_OFF, STORE_ID_CRED_LEN);
+            id.has_cred = true;
+        }
         if (found == 0) {
             *out = id;
-        } else if (strcmp(out->serial, id.serial) != 0 || memcmp(out->eui64, id.eui64, 8) != 0) {
+        } else if (strcmp(out->serial, id.serial) != 0 || memcmp(out->eui64, id.eui64, 8) != 0
+                   || out->has_cred != id.has_cred
+                   || memcmp(out->cred, id.cred, STORE_ID_CRED_LEN) != 0) {
             agree = false;
         }
+        memset(&id, 0, sizeof id);
         found++;
     }
+    memset(b, 0, n); /* the network key and the credential */
     free(b);
     if (found == 0) {
         fprintf(stderr, "identity: %s: no stock configuration marker (42 49 00 00 54 46)\n", path);
@@ -206,6 +237,7 @@ static bool from_backup(const char *path, struct store_id *out) {
         fprintf(stderr,
                 "identity: %s: configuration found, but the EUI-64 does not start 00 1b c5\n",
                 path);
+        memset(out, 0, sizeof *out);
         return false;
     }
     return true;
@@ -267,11 +299,49 @@ static bool mac_from_file(const char *path, uint8_t mac[6]) {
     return ok;
 }
 
-static bool show_secrets; /* --show: print serial, EUI-64 and MAC in full */
+/* The credential file: one line, 16 bytes in hex, as mac_from_file(); a
+ * blank value (all 0x00 or all 0xFF) is refused. The contents are never
+ * echoed. */
+static bool cred_from_file(const char *path, uint8_t cred[STORE_ID_CRED_LEN]) {
+    size_t   n;
+    uint8_t *b = read_file(path, &n);
+    if (!b) {
+        return false;
+    }
+    char   line[128];
+    size_t s = 0, e = n;
+    while (s < e && (b[s] == ' ' || b[s] == '\t' || b[s] == '\n' || b[s] == '\r')) {
+        s++;
+    }
+    while (e > s && (b[e - 1] == ' ' || b[e - 1] == '\t' || b[e - 1] == '\n' || b[e - 1] == '\r')) {
+        e--;
+    }
+    bool ok = e - s < sizeof line;
+    if (ok) {
+        memcpy(line, b + s, e - s);
+        line[e - s] = '\0';
+        ok          = parse_hex(line, cred, STORE_ID_CRED_LEN);
+    }
+    memset(line, 0, sizeof line);
+    memset(b, 0, n);
+    free(b);
+    if (!ok) {
+        fprintf(stderr, "identity: %s: want one line with the credential, 16 bytes in hex\n", path);
+    } else if (blank_cred(cred)) {
+        fprintf(stderr, "identity: %s: the credential is blank (all 00 or all ff)\n", path);
+        ok = false;
+    }
+    if (!ok) {
+        memset(cred, 0, STORE_ID_CRED_LEN);
+    }
+    return ok;
+}
+
+static bool show_secrets; /* --show: print serial, EUI-64, MAC and credential in full */
 
 /* By default only a masked form (serial prefix and length, last EUI-64 byte,
- * whether there is a MAC) reaches the terminal and logs; the full values
- * need --show. */
+ * whether there is a MAC and a credential) reaches the terminal and logs;
+ * the full values need --show. */
 static void print_id(const char *what, const struct store_id *id) {
     if (show_secrets) {
         printf("%s serial %s, EUI-64 %02x %02x %02x %02x %02x %02x %02x %02x",
@@ -286,7 +356,7 @@ static void print_id(const char *what, const struct store_id *id) {
                id->eui64[6],
                id->eui64[7]);
         if (id->has_mac) {
-            printf(", MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+            printf(", MAC %02x:%02x:%02x:%02x:%02x:%02x",
                    id->mac[0],
                    id->mac[1],
                    id->mac[2],
@@ -294,20 +364,30 @@ static void print_id(const char *what, const struct store_id *id) {
                    id->mac[4],
                    id->mac[5]);
         } else {
-            printf(", no MAC\n");
+            printf(", no MAC");
+        }
+        if (id->has_cred) {
+            printf(", credential");
+            for (unsigned i = 0; i < STORE_ID_CRED_LEN; i++) {
+                printf(" %02x", id->cred[i]);
+            }
+            printf("\n");
+        } else {
+            printf(", no credential\n");
         }
         return;
     }
-    printf("%s serial %.2s.. (%u characters), EUI-64 ..:..:..:..:..:..:..:%02x, %s\n",
+    printf("%s serial %.2s.. (%u characters), EUI-64 ..:..:..:..:..:..:..:%02x, %s, %s\n",
            what,
            id->serial,
            (unsigned)strlen(id->serial),
            id->eui64[7],
-           id->has_mac ? "MAC set" : "no MAC");
+           id->has_mac ? "MAC set" : "no MAC",
+           id->has_cred ? "credential set" : "no credential");
 }
 
-/* <id>: --backup FILE | --serial S --eui64 HEX, then optionally
- * --mac-file FILE | --mac HEX. Returns the next argv index. */
+/* <id>: --backup FILE | --serial S --eui64 HEX [--cred-file FILE], then
+ * optionally --mac-file FILE | --mac HEX. Returns the next argv index. */
 static int parse_id(int argc, char **argv, int i, struct store_id *id) {
     if (i + 1 < argc && strcmp(argv[i], "--backup") == 0) {
         if (!from_backup(argv[i + 1], id)) {
@@ -333,10 +413,17 @@ static int parse_id(int argc, char **argv, int i, struct store_id *id) {
             return -1;
         }
         i += 4;
+        if (i + 1 < argc && strcmp(argv[i], "--cred-file") == 0) {
+            if (!cred_from_file(argv[i + 1], id->cred)) {
+                return -1;
+            }
+            id->has_cred = true;
+            i += 2;
+        }
     } else {
         fprintf(stderr,
-                "identity: want --backup FILE or --serial S --eui64 HEX, then optionally "
-                "--mac-file FILE or --mac HEX\n");
+                "identity: want --backup FILE or --serial S --eui64 HEX [--cred-file FILE], "
+                "then optionally --mac-file FILE or --mac HEX\n");
         return -1;
     }
     if (i + 1 < argc && (strcmp(argv[i], "--mac-file") == 0 || strcmp(argv[i], "--mac") == 0)) {
@@ -362,14 +449,19 @@ static int parse_id(int argc, char **argv, int i, struct store_id *id) {
 
 static bool same_id(const struct store_id *a, const struct store_id *b) {
     return strcmp(a->serial, b->serial) == 0 && memcmp(a->eui64, b->eui64, 8) == 0
-           && a->has_mac == b->has_mac && memcmp(a->mac, b->mac, 6) == 0;
+           && a->has_mac == b->has_mac && memcmp(a->mac, b->mac, 6) == 0
+           && a->has_cred == b->has_cred && memcmp(a->cred, b->cred, STORE_ID_CRED_LEN) == 0;
 }
 
-/* Is want only have plus a MAC (a version 1 record upgraded to version 2,
- * #39)? That is no replacement. */
-static bool adds_mac(const struct store_id *have, const struct store_id *want) {
-    return !have->has_mac && want->has_mac && strcmp(have->serial, want->serial) == 0
-           && memcmp(have->eui64, want->eui64, 8) == 0;
+/* Is want have plus a MAC (#39) and/or a credential (#59), with what have
+ * already holds kept: version 1 to 2 or 3, version 2 to 3? That is no
+ * replacement. The caller has checked !same_id(). */
+static bool extends(const struct store_id *have, const struct store_id *want) {
+    bool mac_kept  = !have->has_mac || (want->has_mac && memcmp(have->mac, want->mac, 6) == 0);
+    bool cred_kept = !have->has_cred
+                     || (want->has_cred && memcmp(have->cred, want->cred, STORE_ID_CRED_LEN) == 0);
+    return strcmp(have->serial, want->serial) == 0 && memcmp(have->eui64, want->eui64, 8) == 0
+           && mac_kept && cred_kept;
 }
 
 static int usage(void) {
@@ -377,8 +469,8 @@ static int usage(void) {
             "usage: identity [--show] from-backup <internal.bin>\n"
             "       identity [--show] make [--replace] <id> <slot_a.bin> <slot_b.bin> <out.bin>\n"
             "       identity [--show] check <id> <slot_a.bin> <slot_b.bin>\n"
-            "  --show: print serial, EUI-64 and MAC in full (default: masked)\n"
-            "  <id>: (--backup <internal.bin> | --serial <S> --eui64 <hex>)\n"
+            "  --show: print serial, EUI-64, MAC and credential in full (default: masked)\n"
+            "  <id>: (--backup <internal.bin> | --serial <S> --eui64 <hex> [--cred-file <file>])\n"
             "        [--mac-file <file> | --mac <hex>]\n");
     return 2;
 }
@@ -405,6 +497,10 @@ int main(int argc, char **argv) {
             return 1;
         }
         print_id("backup:", &want);
+        if (!want.has_cred) {
+            printf("note: no credential at the configuration page + 0x5a (blank): a record "
+                   "without one, the auth/key login\n");
+        }
         return 0;
     }
 
@@ -430,8 +526,14 @@ int main(int argc, char **argv) {
                 printf("sector none\n");
                 return 0;
             }
-            if (adds_mac(&have, &want)) {
-                printf("adding the MAC to the same serial and EUI-64 (version 1 to 2)\n");
+            if (extends(&have, &want)) {
+                printf("adding %s to the same serial and EUI-64 (version %u to %u)\n",
+                       want.has_cred && !have.has_cred
+                           ? (want.has_mac && !have.has_mac ? "the MAC and the credential"
+                                                            : "the credential")
+                           : "the MAC",
+                       (unsigned)version,
+                       want.has_cred ? 3u : 2u);
             } else if (!replace) {
                 fprintf(stderr,
                         "identity: the bridge already holds a different valid identity; "
@@ -458,12 +560,28 @@ int main(int argc, char **argv) {
          * sectors. */
         uint8_t  p1[STORE_ID_LEN_V1];
         uint32_t s1 = 0;
-        if (!store_slot_load(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V1, p1, sizeof p1, &s1)) {
+        bool     v1 = store_slot_load(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V1, p1, sizeof p1, &s1);
+        if (!v1) {
             printf("note: no version 1 record left: a firmware from before #39 finds no "
                    "identity here\n");
         } else if (s1 != seq) {
             printf("note: a firmware from before #39 finds the version 1 record seq %lu\n",
                    (unsigned long)s1);
+        }
+        /* And one from before #59 (versions 1 and 2, without the
+         * credential's login). */
+        uint8_t  p2[STORE_ID_LEN_V2];
+        uint32_t s2 = 0;
+        bool     v2 = store_slot_load(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V2, p2, sizeof p2, &s2);
+        if (version == STORE_ID_V3) {
+            if (!v1 && !v2) {
+                printf("note: no version 1 or 2 record left: a firmware from before #59 finds "
+                       "no identity here\n");
+            } else {
+                printf("note: a firmware from before #59 finds the version %u record seq %lu\n",
+                       v2 && (!v1 || s2 > s1) ? 2u : 1u,
+                       (unsigned long)(v2 && (!v1 || s2 > s1) ? s2 : s1));
+            }
         }
         printf("sector 0x%06x\n", (unsigned)(WIN_BASE + (unsigned)erased * FLASH_SECTOR));
         return 0;

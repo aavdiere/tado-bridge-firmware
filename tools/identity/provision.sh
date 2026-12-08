@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Write the bridge's identity record (#21) over SWD: serial and EUI-64 from
-# the P0 backup of the internal flash, and the original bridge's Ethernet
-# MAC (#39) from a file, into the identity sectors of the external flash,
-# by the firmware's own record rules (src/store.c).
+# Write the bridge's identity record (#21) over SWD: serial, EUI-64 and the
+# auth/token credential (#59) from the P0 backup of the internal flash, and
+# the original bridge's Ethernet MAC (#39) from a file, into the identity
+# sectors of the external flash, by the firmware's own record rules
+# (src/store.c).
 #
 #   tools/identity/provision.sh <workdir> --backup <internal.bin> [--mac-file <file>]
-#   tools/identity/provision.sh <workdir> --serial IB0123456789 --eui64 "00 1b c5 .." [--mac-file <file>]
+#   tools/identity/provision.sh <workdir> --serial IB0123456789 --eui64 "00 1b c5 .." [--cred-file <file>] [--mac-file <file>]
 #   --replace right after <workdir>: replace a different valid identity
 #   (refused without it; the identity is meant never to change). Adding a
 #   MAC to a version 1 record of the same serial and EUI-64 needs no
@@ -14,6 +15,13 @@
 #   ~/ib01-backups/original-bridge-mac.txt, outside git); with it the record
 #   is version 2, without it version 1 (placeholder MAC in the firmware).
 #   --mac <hex> works too, but puts the MAC in the shell history.
+#   The credential (TLV 0x0007 of the stock login, #59) comes from the
+#   backup with --backup, or from --cred-file (one line, 16 bytes in hex)
+#   with --serial; with it the record is version 3, and the firmware logs in
+#   as the stock bridge does (auth/token only). Adding it to a record of the
+#   same serial and EUI-64 needs no --replace. Neither this script nor
+#   identity.tcl ever prints the credential (or the MAC): the tool's --show
+#   is refused here.
 #
 # <workdir> must lie outside any git repository (for example
 # ~/ib01-backups/identity-YYYY-MM-DD): it receives the sectors read from the
@@ -48,6 +56,9 @@ if [[ ${1:-} == --replace ]]; then
     shift
 fi
 ID=("$@")
+for a in "${ID[@]}"; do
+    [[ $a != --show ]] || die "--show is not passed on: the tool's full output would show the MAC and the credential"
+done
 
 mkdir -p "$WORK"
 WORK="$(cd "$WORK" && pwd)"
@@ -94,9 +105,10 @@ fi
 [[ $ADDR == 0x100000 ]] && echo "provision: note: slot A (0x100000) holds the stock data in a stock image; it is replaced (the backup keeps it)"
 
 echo "provision: $(grep '^new record:' "$LOG")"
-# Version 1 to 2 (#39), and what a firmware from before #39 still finds
-# (for example the previous image after a rollback, #24).
-grep '^adding the MAC\|^record seq\|^note:' "$LOG" | sed 's/^/provision: /' || true
+# Version 1 to 2 (#39) or to 3 (#59), and what a firmware from before #39
+# or #59 still finds (for example the previous image after a rollback, #24).
+grep '^adding \|^record seq\|^note:' "$LOG" | sed 's/^/provision: /' || true
+grep -q '^new record:.*credential set' "$LOG" || echo "provision: note: no credential in this record: the firmware logs in with auth/key + auth/token, not as stock"
 read -r -p "provision: write this identity to sector $ADDR now? [y/N] " yes
 [[ $yes == y || $yes == Y ]] || die "not written"
 

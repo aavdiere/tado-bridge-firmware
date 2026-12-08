@@ -3,6 +3,9 @@
 # with made-up values (not a real bridge): extraction from a fake backup,
 # slot choice on a stock image, read-back as the firmware loads it, refusal
 # to replace a different identity, and "nothing to write" when it is there.
+# Version 2 with the MAC (#39) and version 3 with the auth/token credential
+# (#59): upgrades without --replace, what older firmware still finds, and
+# refused or blank credentials. Made-up values only.
 # Usage: test_identity_tool.sh <tool> <scratch dir>
 set -euo pipefail
 TOOL="$1"
@@ -14,6 +17,7 @@ checks=0
 ok() { checks=$((checks + 1)); }
 bad() { checks=$((checks + 1)); fails=$((fails + 1)); echo "FAIL test_identity_tool: $*"; }
 expect() { if eval "$1"; then ok; else bad "$1"; fi; }
+NL=$'\n'
 
 blank() { head -c 4096 /dev/zero | LC_ALL=C tr '\0' '\377' >"$1"; }
 noise() { head -c 4096 /dev/urandom >"$1"; }
@@ -26,10 +30,11 @@ printf '\x42\x49\x00\x00\x54\x46' | dd of="$T/backup.img" bs=1 seek=$((0x4006)) 
 printf '\xd2\x02\x96\x49' | dd of="$T/backup.img" bs=1 seek=$((0x400e)) conv=notrunc status=none
 printf '\x00\x1b\xc5\x07\x00\x00\x00\x2a' | dd of="$T/backup.img" bs=1 seek=$((0x4032)) conv=notrunc status=none
 
+# The credential's place (+0x5a) is blank (0xFF) in this one: no credential.
 out="$("$TOOL" from-backup "$T/backup.img")"
-expect '[[ $out == "backup: serial IB.. (12 characters), EUI-64 ..:..:..:..:..:..:..:2a, no MAC" ]]'
+expect '[[ ${out%%$NL*} == "backup: serial IB.. (12 characters), EUI-64 ..:..:..:..:..:..:..:2a, no MAC, no credential" && ${out#*$NL} == "note: no credential"* ]]'
 out="$("$TOOL" --show from-backup "$T/backup.img")"
-expect '[[ $out == "backup: serial IB1234567890, EUI-64 00 1b c5 07 00 00 00 2a, no MAC" ]]'
+expect '[[ ${out%%$NL*} == "backup: serial IB1234567890, EUI-64 00 1b c5 07 00 00 00 2a, no MAC, no credential" ]]'
 # Default output of every command carries no full serial or EUI-64.
 out="$("$TOOL" from-backup "$T/backup.img" 2>&1)"
 expect '[[ $out != *1234567890* && $out != *"00 1b c5"* ]]'
@@ -120,6 +125,100 @@ expect '[[ ! -e "$T/y.img" ]]'
 printf '07:00:5e:39:00:2a\n' >"$T/badmac.txt"
 out="$("$TOOL" make --backup "$T/backup.img" --mac-file "$T/badmac.txt" "$T/a.img" "$T/b.img" "$T/y.img" 2>&1 || true)"
 expect '[[ $out != *"5e:39"* ]]'
+
+# --- Version 3: the auth/token credential (#59) ------------------------------
+# Made-up credentials (not a real bridge's): a backup with one at the
+# configuration page + 0x5a, and files as --cred-file reads them.
+cp "$T/backup.img" "$T/backup3.img"
+printf '\xc1\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xcb\xcc\xcd\xce\xcf\xd0' | dd of="$T/backup3.img" bs=1 seek=$((0x405a)) conv=notrunc status=none
+printf 'c1c2c3c4c5c6c7c8c9cacbcccdcecfd0\n' >"$T/cred.txt"
+printf 'c1 c2 c3 c4 c5 c6 c7 c8 c9 ca cb cc cd ce cf d1\n' >"$T/cred2.txt"
+out="$("$TOOL" from-backup "$T/backup3.img")"
+expect '[[ $out == "backup: serial IB.. (12 characters), EUI-64 ..:..:..:..:..:..:..:2a, no MAC, credential set" ]]'
+out="$("$TOOL" --show from-backup "$T/backup3.img")"
+expect '[[ $out == *"credential c1 c2 c3 c4 c5 c6 c7 c8 c9 ca cb cc cd ce cf d0" ]]'
+# An all-zero field is no credential either.
+cp "$T/backup.img" "$T/backup0.img"
+head -c 16 /dev/zero | dd of="$T/backup0.img" bs=1 seek=$((0x405a)) conv=notrunc status=none
+out="$("$TOOL" from-backup "$T/backup0.img")"
+expect '[[ $out == *"no credential"* && $out != *"credential set"* ]]'
+# Two markers whose credentials disagree are refused.
+cp "$T/backup3.img" "$T/two3.img"
+dd if="$T/backup3.img" of="$T/two3.img" bs=1 skip=$((0x4000)) seek=$((0x8000)) count=128 conv=notrunc status=none
+expect '"$TOOL" from-backup "$T/two3.img" >/dev/null'
+printf '\x00' | dd of="$T/two3.img" bs=1 seek=$((0x805a)) conv=notrunc status=none
+expect '! "$TOOL" from-backup "$T/two3.img" >/dev/null 2>&1'
+
+# The bench unit's state since #39: v1 seq 1 in slot A (new.img), v2 seq 2
+# in slot B (v2b.img). Adding the credential needs no --replace; the v3
+# record goes to slot A, so slot B keeps the v2 record for a firmware from
+# before #59 (a rollback, #24).
+out="$("$TOOL" make --backup "$T/backup3.img" --mac-file "$T/mac.txt" "$T/new.img" "$T/v2b.img" "$T/v3a.img")"
+expect '[[ $out == *"adding the credential"*"(version 2 to 3)"* && $out == *"sector 0x100000"* && $out == *"record seq 3, version 3"* ]]'
+expect '[[ $out == *"before #59 finds the version 2 record seq 2"* && $out == *"no version 1 record left"* ]]'
+expect '[[ $out == *"MAC set, credential set"* ]]'
+# The rest of the sector after the 62-byte record is blank.
+expect '[[ $(tail -c +63 "$T/v3a.img" | LC_ALL=C tr -d "\377" | wc -c) == 0 ]]'
+# Neither the credential nor the MAC in the default output.
+expect '[[ $out != *c1c2* && $out != *"c1 c2"* && $out != *"5e:39"* ]]'
+# It loads with this credential only; the same identity by --serial and
+# --cred-file too.
+expect '"$TOOL" check --backup "$T/backup3.img" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" >/dev/null'
+expect '"$TOOL" check --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred.txt" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" >/dev/null'
+expect '! "$TOOL" check --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred2.txt" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" >/dev/null 2>&1'
+expect '! "$TOOL" check --backup "$T/backup.img" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" >/dev/null 2>&1'
+out="$("$TOOL" --show check --backup "$T/backup3.img" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img")"
+expect '[[ $out == *"version 3"* && $out == *"credential c1 c2"* && $out == *"identity record OK"* ]]'
+# Already there: nothing to write.
+out="$("$TOOL" make --backup "$T/backup3.img" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" "$T/again.img")"
+expect '[[ $out == *"sector none"* && ! -e "$T/again.img" ]]'
+# Another credential, or none (back to v2), is a replacement.
+expect '! "$TOOL" make --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred2.txt" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" "$T/v3b.img" >/dev/null 2>&1'
+expect '! "$TOOL" make --backup "$T/backup.img" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" "$T/v3b.img" >/dev/null 2>&1'
+expect '[[ ! -e "$T/v3b.img" ]]'
+# With --replace: slot B, seq 4; now no v1 or v2 record is left.
+out="$("$TOOL" make --replace --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred2.txt" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" "$T/v3b.img")"
+expect '[[ $out == *"sector 0x101000"* && $out == *"record seq 4, version 3"* && $out == *"before #59 finds no identity"* ]]'
+expect '"$TOOL" check --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred2.txt" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v3b.img" >/dev/null'
+# Back to v2 with --replace: slot A, seq 5.
+out="$("$TOOL" make --replace --backup "$T/backup.img" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v3b.img" "$T/v2a.img")"
+expect '[[ $out == *"sector 0x100000"* && $out == *"record seq 5, version 2"* ]]'
+
+# Version 1 straight to 3 (MAC and credential at once): slot B, seq 2; a
+# firmware from before #59 (and #39) finds the version 1 record.
+out="$("$TOOL" make --backup "$T/backup3.img" --mac-file "$T/mac.txt" "$T/new.img" "$T/b.img" "$T/v13.img")"
+expect '[[ $out == *"adding the MAC and the credential"*"(version 1 to 3)"* && $out == *"sector 0x101000"* && $out == *"record seq 2, version 3"* ]]'
+expect '[[ $out == *"before #59 finds the version 1 record seq 1"* ]]'
+# Version 3 without a MAC, from scratch (stock slot A): slot A, seq 1.
+out="$("$TOOL" make --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred.txt" "$T/a.img" "$T/b.img" "$T/v3n.img")"
+expect '[[ $out == *"sector 0x100000"* && $out == *"record seq 1, version 3"* && $out == *"no MAC, credential set"* ]]'
+expect '"$TOOL" check --backup "$T/backup3.img" "$T/v3n.img" "$T/b.img" >/dev/null'
+expect '! "$TOOL" check --backup "$T/backup3.img" --mac-file "$T/mac.txt" "$T/v3n.img" "$T/b.img" >/dev/null 2>&1'
+
+# Refused credential files: blank (all 00, all ff), short, long, two lines,
+# not hex; and a missing file. --cred-file goes with --serial only.
+for bad in '00000000000000000000000000000000' 'ffffffffffffffffffffffffffffffff' 'c1c2c3c4c5c6c7c8c9cacbcccdcecf' 'c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1' $'c1c2c3c4c5c6c7c8\nc9cacbcccdcecfd0' 'c1c2c3c4c5c6c7c8c9cacbcccdcecfzz'; do
+    printf '%s\n' "$bad" >"$T/badcred.txt"
+    expect '! "$TOOL" make --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/badcred.txt" "$T/a.img" "$T/b.img" "$T/y.img" >/dev/null 2>&1'
+done
+expect '! "$TOOL" make --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/none.txt" "$T/a.img" "$T/b.img" "$T/y.img" >/dev/null 2>&1'
+expect '! "$TOOL" make --backup "$T/backup3.img" --cred-file "$T/cred.txt" "$T/a.img" "$T/b.img" "$T/y.img" >/dev/null 2>&1'
+expect '[[ ! -e "$T/y.img" ]]'
+# A refused credential file's contents are not echoed.
+printf 'c1c2c3c4c5c6c7c8c9cacbcccdcecf\n' >"$T/badcred.txt"
+out="$("$TOOL" make --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/badcred.txt" "$T/a.img" "$T/b.img" "$T/y.img" 2>&1 || true)"
+expect '[[ $out != *c1c2* && $out == *"16 bytes in hex"* ]]'
+
+# provision.sh refuses the tool's --show (the full MAC and credential would
+# reach the terminal), before it builds, reads or writes anything. A fake
+# openocd first in PATH and no SPI stub: should the check ever be missing,
+# the script stops at the stub check, and nothing reaches the ST-Link.
+mkdir -p "$T/bin"
+printf '#!/bin/sh\ntouch "%s/openocd-ran"\nexit 1\n' "$T" >"$T/bin/openocd"
+chmod +x "$T/bin/openocd"
+PROVISION="$(cd "$(dirname "$0")/../../tools/identity" && pwd)/provision.sh"
+out="$(PATH="$T/bin:$PATH" TANOCLO_PATCH="$T/no-stub" "$PROVISION" "$T/pw" --backup "$T/backup3.img" --show 2>&1 || true)"
+expect '[[ $out == *"--show is not passed on"* && ! -e "$T/openocd-ran" && ! -e "$T/pw" ]]'
 
 rm -rf "$T"
 echo "test_identity_tool: $checks checks, $fails failed"

@@ -68,32 +68,43 @@ bool store_slot_write(uint32_t       slot_a,
 
 uint32_t store_crc32(const uint8_t *p, size_t n);
 
-/* --- Identity record (#21, #39) -------------------------------------------- */
-/* The bridge's serial, EUI-64 and (version 2) Ethernet MAC, at FLASH_ID_A /
- * FLASH_ID_B. Written once at provisioning by the host tool
- * (tools/identity/), which links this file and calls store_id_write()
- * against an image of the two sectors; the firmware only loads it (its
- * flash driver refuses writes there).
+/* --- Identity record (#21, #39, #59) ---------------------------------------- */
+/* The bridge's serial, EUI-64, (version 2 and 3) Ethernet MAC and (version
+ * 3) auth/token credential, at FLASH_ID_A / FLASH_ID_B. Written once at
+ * provisioning by the host tool (tools/identity/), which links this file
+ * and calls store_id_write() against an image of the two sectors; the
+ * firmware only loads it (its flash driver refuses writes there).
  *
- * Two versions under one magic, one slot rule: a slot holds a version 1 or
- * a version 2 record, the newest slot of either version is the identity,
- * and a write goes to the slot that is not the newest of either version
- * (with the next seq above both). A firmware from before #39 knows version
- * 1 only: for it a version 2 record does not exist, and it uses a version 1
- * record in the other slot if there is one. */
+ * Three versions under one magic, one slot rule: a slot holds a version 1,
+ * 2 or 3 record, the newest slot of any version is the identity, and a
+ * write goes to the slot that is not the newest of any version (with the
+ * next seq above both). A firmware from before #39 knows version 1 only, one
+ * from before #59 versions 1 and 2: for them a record of a later version
+ * does not exist, and they use a record they know in the other slot if
+ * there is one.
+ *
+ * The credential (#59) is the 16-byte value the stock bridge sends as TLV
+ * 0x0007 in POST auth/token, a per-device constant kept in the stock
+ * factory configuration page (docs/design.md "Identity record v3 (#59)").
+ * Secret like the network key: never logged, wiped from copies here. */
 #define STORE_ID_MAGIC      0x314E4449u /* "IDN1" */
 #define STORE_ID_V1         1u          /* serial, EUI-64 */
 #define STORE_ID_V2         2u          /* serial, EUI-64, Ethernet MAC (#39) */
+#define STORE_ID_V3         3u          /* serial, EUI-64, MAC or zero, credential (#59) */
 #define STORE_ID_SERIAL_MAX 16u
+#define STORE_ID_CRED_LEN   16u
 #define STORE_ID_LEN_V1     24u /* serial[16] ASCII, zero padded | EUI-64[8] */
 #define STORE_ID_LEN_V2     30u /* the version 1 payload | MAC[6] */
-#define STORE_ID_LEN_MAX    STORE_ID_LEN_V2
+#define STORE_ID_LEN_V3     46u /* the version 2 payload (MAC all zero: none) | credential[16] */
+#define STORE_ID_LEN_MAX    STORE_ID_LEN_V3
 
 struct store_id {
     char    serial[STORE_ID_SERIAL_MAX + 1u]; /* NUL terminated */
     uint8_t eui64[8];                         /* stored order, 00 1b c5 first (docs/build.md P4) */
-    bool    has_mac;                          /* version 2: mac is the bridge's Ethernet MAC */
+    bool    has_mac;                          /* version 2 or 3: mac is the bridge's Ethernet MAC */
     uint8_t mac[6];                           /* transmission order; zero without has_mac */
+    bool    has_cred;                         /* version 3: cred is the auth/token credential */
+    uint8_t cred[STORE_ID_CRED_LEN];          /* TLV 0x0007's value; zero without has_cred */
 };
 
 /* Is this an identity the bridge may use? Serial: 3 to 16 characters, two
@@ -101,22 +112,26 @@ struct store_id {
  * `devices` table ("IB" and 10 digits for a bridge), NUL after it. EUI-64:
  * tado's OUI 00 1b c5 first (the wire suffix the radio checks,
  * src/mac.c mac_eui_suffix). MAC, if has_mac: unicast (bit 0 of the first
- * octet clear) and not all zero; without has_mac it must be all zero. */
+ * octet clear) and not all zero; without has_mac it must be all zero.
+ * Credential, if has_cred: neither all 0x00 nor all 0xFF (blank or erased);
+ * without has_cred it must be all zero. */
 bool store_id_valid(const struct store_id *id);
-/* Payload layout: version 2 if id->has_mac, else version 1. False (and p,
- * *version, *len zeroed) if !store_id_valid(id). */
+/* Payload layout: version 3 if id->has_cred, else version 2 if id->has_mac,
+ * else version 1. False (and p, *version, *len zeroed) if
+ * !store_id_valid(id). */
 bool store_id_pack(const struct store_id *id,
                    uint8_t                p[STORE_ID_LEN_MAX],
                    uint16_t              *version,
                    uint16_t              *len);
-/* p holds STORE_ID_LEN_V1 or STORE_ID_LEN_V2 bytes as the version says.
- * False (and *out zeroed) if the payload does not make a valid identity:
- * unknown version, padding not zero, serial, EUI-64 or MAC refused by
+/* p holds STORE_ID_LEN_V1, _V2 or _V3 bytes as the version says. Version 3:
+ * has_mac if the MAC field is not all zero, has_cred always. False (and
+ * *out zeroed) if the payload does not make a valid identity: unknown
+ * version, padding not zero, serial, EUI-64, MAC or credential refused by
  * store_id_valid(). */
 bool store_id_unpack(uint16_t version, const uint8_t *p, struct store_id *out);
 
-/* The newest valid identity record of either version (highest seq; slot A
- * on equal seq), if store_id_unpack() accepts it. An older slot is not used
+/* The newest valid identity record of any version (highest seq; slot A on
+ * equal seq), if store_id_unpack() accepts it. An older slot is not used
  * in its place: a newest record that is refused leaves the bridge without
  * identity. *version (if not NULL): the record's version. */
 bool store_id_load(struct store_id *out, uint32_t *seq, uint16_t *version);
