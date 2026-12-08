@@ -37,6 +37,7 @@
 #include "pair_remote.h"
 #include "radio.h"
 #include "relay.h"
+#include "report.h"
 #include "rng.h"
 #include "session_req.h"
 #include "tls.h"
@@ -178,6 +179,10 @@ static uint8_t  found_tok[PAIR_FOUND_TOKEN_LEN];
 static unsigned found_copy;
 static uint32_t found_again_ms;
 
+/* The bridge's own reports, PUT act, neighbors and err (#59,
+ * src/report.h). Net task only. */
+static struct report rep;
+
 /* The serial from the identity record (#21, src/identity.h). Only called
  * once identity_init() has found one. */
 static const char *serial(void) {
@@ -190,13 +195,22 @@ static bool elapsed(TickType_t since, uint32_t ms) {
     return (int32_t)(xTaskGetTickCount() - since) > (int32_t)pdMS_TO_TICKS(ms);
 }
 
+static uint32_t now_ms(void) {
+    return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
+}
+
 static void set_phase(enum phase p) {
     if (phase == P_READY && p != P_READY) {
         /* The session ends: an update transfer ends with it (nothing is
          * marked; the uploader starts again at block 0), and a block in
-         * work gets no answer. */
+         * work gets no answer. The own report in flight is dropped; what
+         * was due stays due. */
         fwupd_task_abort();
         fw.pending = false;
+        report_session(&rep, false, now_ms());
+    } else if (p == P_READY && phase != P_READY) {
+        /* Logged in: the neighbors run and an err report start (#59). */
+        report_session(&rep, true, now_ms());
     }
     phase   = p;
     t_phase = xTaskGetTickCount();
@@ -588,10 +602,6 @@ static void on_fw(const struct coap_msg *m) {
  * asked, 4.xx or 5.xx otherwise (src/pair_remote.h). tanoclo stops
  * resending on any ACK with its Message ID and reads neither code nor
  * payload (lib/coap-transport.js:237-265). */
-static uint32_t now_ms(void) {
-    return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
-}
-
 static bool pair_answer(uint16_t mid, const uint8_t *token, size_t tkl, enum pair_remote_rc rc) {
     uint8_t         buf[COAP_REPLY_MAX];
     struct coap_msg req = {.mid = mid, .token = token, .tkl = (uint8_t)tkl};
@@ -828,6 +838,9 @@ static bool found_poll(void) {
                                             serial(),
                                             &r);
             bool has_key = r.has_key;
+            if (found_copy == 0u) {
+                report_heard(&rep, r.ipv6, now_ms()); /* a neighbour from now on (#59) */
+            }
             mbedtls_platform_zeroize(&r, sizeof r);
             if (found_len == 0u) {
                 /* Never: PAIR_FOUND_COAP_MAX holds it, and the identity
@@ -981,6 +994,89 @@ static void reboot_poll(void) {
     fwupd_task_restart();
 }
 
+/* --- Own reports, PUT act, neighbors, err (#59, src/report.h) -------------- */
+static const char *report_name(enum report_kind k) {
+    return k == REPORT_NEIGHBORS ? "neighbors" : k == REPORT_ACT ? "act" : "err";
+}
+
+/* What the report said, for its log line (no address, no serial). */
+static void report_what(const struct report_out *o, char *b, size_t cap) {
+    switch (o->kind) {
+        case REPORT_NEIGHBORS:
+            snprintf(b, cap, "%u device(s), %lu block(s)", o->nbrs, (unsigned long)o->blocks);
+            break;
+        case REPORT_ACT:
+            snprintf(b, cap, "pairing %s", o->value ? "on" : "off");
+            break;
+        default:
+            snprintf(b, cap, "flags %08lx", (unsigned long)o->value);
+            break;
+    }
+}
+
+static uint32_t report_rnd(void) {
+    return rng_u32();
+}
+
+static void report_poll_tx(void) {
+    struct report_ctx c = {
+        .serial  = serial(),
+        .own     = bridge_ipv6,
+        .session = have_token ? session_token : NULL,
+        .mid     = &mid,
+        .rnd     = report_rnd,
+    };
+    struct report_out o;
+    char              what[48];
+    switch (report_poll(&rep, &c, now_ms(), &o)) {
+        case REPORT_SEND:
+            /* A send the queue refuses is covered by the resends. */
+            (void)send_coap(rep.msg, rep.msg_len);
+            break;
+        case REPORT_RESEND: {
+            bool sent = send_coap(rep.msg, rep.msg_len);
+            LOG("session: PUT %s (mid %04x): no answer %lu ms after the first send: send %u of %u "
+                "%s",
+                report_name(o.kind),
+                (unsigned)o.mid,
+                (unsigned long)o.ms,
+                o.sends,
+                PAIR_FOUND_SENDS,
+                sent ? "sent" : "not sent (send queue full)");
+            break;
+        }
+        case REPORT_GIVE_UP:
+            report_what(&o, what, sizeof what);
+            LOG("session: PUT %s (mid %04x, %s): no answer after %u sends in %lu s: dropped",
+                report_name(o.kind),
+                (unsigned)o.mid,
+                what,
+                o.sends,
+                (unsigned long)(o.ms / 1000u));
+            break;
+        default:
+            break;
+    }
+}
+
+/* The answer to the report in flight: one line when the report is over. */
+static void on_report_answer(const struct report_out *o) {
+    if (!o->done) {
+        return; /* 2.31: the next block follows */
+    }
+    char what[48];
+    report_what(o, what, sizeof what);
+    LOG("session: PUT %s (mid %04x, %s): %u.%02u after %lu ms (send %u)%s",
+        report_name(o->kind),
+        (unsigned)o->mid,
+        what,
+        (unsigned)(o->code >> 5),
+        (unsigned)(o->code & 31u),
+        (unsigned long)o->ms,
+        o->sends,
+        (o->code >> 5) >= 4u ? ": REFUSED" : "");
+}
+
 /* Every binary message from the server (ws.c handler). field_a/b/c are not
  * read: tanoclo sends 4 / 2 / 5 (src/relay.h), and its send-raw tools send
  * zeros (tools/update/upload.py). The stock bridge drops a downlink with
@@ -1019,6 +1115,11 @@ static void on_message(const uint8_t *d, size_t n) {
     }
     if (to_us && pair_found_tx_match(&found_tx, &m)) {
         on_found_answer(&m);
+        return;
+    }
+    struct report_out ro;
+    if (to_us && report_answer(&rep, &m, now_ms(), &ro)) {
+        on_report_answer(&ro);
         return;
     }
     if (pending && m.type == COAP_ACK && m.mid == pending_mid && m.tkl == sizeof pending_token
@@ -1098,6 +1199,8 @@ static void identity_led(void) {
 static void relay_uplinks(void) {
     size_t n;
     while ((n = link_uplink_peek(up_msg, sizeof up_msg)) != 0) {
+        /* Its source, link-local, is a neighbour (#59, src/report.h). */
+        report_heard(&rep, up_msg + 3, now_ms());
         if (phase == P_READY) {
             if (!ws_send(up_msg, n)) {
                 return; /* send queue full: keep it for the next pass */
@@ -1121,14 +1224,20 @@ void session_log_minute(void) {
 }
 
 void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
-    static bool started;
+    static bool started, rep_init;
     *busy = false;
     /* The joiner report before the uplinks: the joiner's first auth request
      * may already wait in the uplink queue, and tanoclo refuses it if it
      * comes before the report (#41 review L1). */
+    if (!rep_init) {
+        rep_init = true;
+        report_init(&rep, now_ms());
+    }
     if (!found_poll()) {
         relay_uplinks();
     }
+    report_pairing(&rep, radio_pairing_open());
+    report_poll_tx();
     fw_poll();
     pair_poll();
     reboot_poll();

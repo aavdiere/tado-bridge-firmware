@@ -159,6 +159,19 @@ bool radio_pair_target_named(void) {
     return PAIR_TARGET_NAMED;
 }
 
+/* The window's state as the radio task last saw it (link_pair_active()),
+ * for the net task's PUT act report (#59, src/report.h): one byte, written
+ * by the radio task only, once per loop pass (at most 100 ms late). */
+static bool window_open_pub;
+
+void pairing_publish(bool open) {
+    __atomic_store_n(&window_open_pub, open, __ATOMIC_RELAXED);
+}
+
+bool radio_pairing_open(void) {
+    return __atomic_load_n(&window_open_pub, __ATOMIC_RELAXED);
+}
+
 static enum pair_remote_rc pairing_open(uint32_t window_ms) {
 #if !PAIR_TARGET_NAMED
     (void)window_ms;

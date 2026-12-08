@@ -196,6 +196,9 @@ void beacon_answer(uint32_t fall_us, bool own_end);
 void pairing_trigger(uint32_t now_ms);
 /* The server's pair request, if one is posted. */
 void pairing_remote(uint32_t now_ms);
+/* Radio task, every loop pass: the window's state for radio_pairing_open()
+ * (#59, the act report). */
+void pairing_publish(bool open);
 
 /* --- Flash work and update operations (#10, #22, #24, P6): src/radio_flash.c -- */
 /* flash_boot() succeeded: the records may be read and written. */

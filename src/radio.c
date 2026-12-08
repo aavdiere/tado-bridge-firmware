@@ -505,6 +505,7 @@ void radio_task_run(void) {
         uint32_t t       = (uint32_t)xTaskGetTickCount();
         bool     open    = link_pair_active(t);
         bool     engaged = open && link_pair_engaged(t);
+        pairing_publish(open); /* the net task's act report (#59) */
         board_led(LED_PAIRING, pair_led_level(&pled, open, engaged, pair_stats()->paired, t));
         /* Their log lines wait for a quiet moment, as everything that logs
          * in this loop: an exchange starts on a frame of the target, and the

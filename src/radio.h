@@ -54,6 +54,10 @@ void radio_request_remote_pairing(void);
  * config/local.cmake): without one no window ever opens. Any task. */
 bool radio_pair_target_named(void);
 
+/* A pairing window is open, as the radio task saw it on its last loop pass
+ * (at most about 100 ms old). For the act report (#59). Any task. */
+bool radio_pairing_open(void);
+
 /* The factory reset button was held (src/app.c, P6): at its next quiet
  * moment the radio task erases the network record and the counter log
  * (network_factory_reset()), keeps the identity record, and restarts the
