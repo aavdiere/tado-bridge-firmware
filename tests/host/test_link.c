@@ -262,21 +262,24 @@ static void test_pairing(uint32_t *now_ms) {
      * spec 2026-11-17). */
     uint8_t reply[4] = {0x60, 0x44, (uint8_t)(mid >> 8), (uint8_t)mid};
     n                = frame_from(f, joiner, &key, 0x31, reply, sizeof reply);
-    uint8_t found[16];
-    CHECK(!pair_found_peek(found));
+    struct pair_found_report found;
+    CHECK(!pair_found_peek(&found));
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRED);
     CHECK(link_pair_active(*now_ms));
     CHECK(!link_pair_engaged(*now_ms));
     CHECK(pair_key()->set);
     CHECK_EQ(link_uplink_peek(out, sizeof out), 0);
     /* Its report for the server (#41): the address its uplinks carry, the
-     * one the server keys it by (fe80:: plus its interface identifier). */
+     * one the server keys it by (fe80:: plus its interface identifier),
+     * and the network key the window handed it, as stock reports it (#59). */
     uint8_t want[16];
     relay_ipv6_from_wire(joiner, want);
-    CHECK(pair_found_peek(found));
-    CHECK_MEM(found, want, 16);
+    CHECK(pair_found_peek(&found));
+    CHECK_MEM(found.ipv6, want, 16);
+    CHECK(found.has_key);
+    CHECK_MEM(found.key, v_key.p, 16);
     pair_found_pop();
-    CHECK(!pair_found_peek(found));
+    CHECK(!pair_found_peek(&found));
     /* From then on the device is one of the network's: to the server. */
     static const uint8_t token_req[] = {0x40, 0x02, 0x12, 0x99, 0xB4, 'a', 'u', 't', 'h'};
     n = frame_from(f, joiner, &key, 0x32, token_req, sizeof token_req);

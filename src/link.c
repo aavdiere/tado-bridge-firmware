@@ -258,11 +258,17 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
         case RELAY_UP_FORWARD: {
             /* The target's answer to d/pair is the window's, not the server's. */
             switch (pair_reply(d.src, up.coap, up.coap_len)) {
-                case PAIR_REPLY_PAIRED:
+                case PAIR_REPLY_PAIRED: {
                     /* For the net task to report it to the server (#41): the
-                     * address its uplinks carry. A full queue is counted there. */
-                    (void)pair_found_post(up.ipv6);
+                     * address its uplinks carry, and the network key the
+                     * window handed it, as stock reports it (#59). A full
+                     * queue is counted there. */
+                    uint8_t k[CCM_KEY_LEN];
+                    bool    hk = pair_net_key(k);
+                    (void)pair_found_post(up.ipv6, hk ? k : NULL);
+                    mbedtls_platform_zeroize(k, sizeof k);
                     return LINK_RX_PAIRED;
+                }
                 case PAIR_REPLY_OTHER:
                     return LINK_RX_NOT_RELAYED;
                 case PAIR_REPLY_NONE:

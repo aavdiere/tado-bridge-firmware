@@ -1,13 +1,15 @@
 /* Host tests for src/pair_found.c: the joiner report (#41) on the stock
  * bridge's URI d/I/IB0000FT0100<digits>/pair/found (P8.2 capture B, #55;
  * #59). The request bytes come from tanoclo's own codec (ws-server/lib/
- * coap.js buildRequest with that path, the payload, and option 2048 for
- * req_session) for a made-up bridge serial IB1234567890, and so do the
+ * coap.js buildRequest with that path, the payload, contentFormat 42 and
+ * option 2048 for req_session) for a made-up bridge serial IB1234567890,
+ * a made-up network key 10 21 32 ... 0f (#59: the stock form, 05 10
+ * <address> 06 10 <key>, option 12 = 42; P8.2 capture B, B1), and so do the
  * answer bytes (buildAck and buildAckWithPayload on coap.parse(req_session),
  * as handlePairFound() calls them, lib/handlers.js:197-211), for MID 0x1234,
  * token a1 b2 c3 d4 and a made-up device address fe80::21b:c500:102:304.
  * tanoclo's coap.parse() reads req_session back as path
- * d/I/IB0000FT01001234567890/pair/found, payload 05 10 <address>, and its
+ * d/I/IB0000FT01001234567890/pair/found, a payload of 36 bytes, and its
  * path classifier routes that path to pair_found
  * (lib/handlers/path-classifier.js:59; run against it with a stub
  * database). */
@@ -25,18 +27,41 @@ static const uint8_t tok[4]     = {0xa1, 0xb2, 0xc3, 0xd4};
 static const uint8_t session[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 #define SERIAL "IB1234567890"
 
-#define PAYLOAD                                                                               \
+static const uint8_t key[16]    = {0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+                                   0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f};
+
+#define PAYLOAD_ADDR                                                                          \
     0xff, 0x05, 0x10, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x1b, 0xc5, 0x00, \
         0x01, 0x02, 0x03, 0x04
+#define PAYLOAD                                                                                  \
+    PAYLOAD_ADDR, 0x06, 0x10, 0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, \
+        0xcb, 0xdc, 0xed, 0xfe, 0x0f
 /* Header, token, Uri-Path d / I / IB0000FT01001234567890 / pair / found. */
 #define REQ_HEAD                                                                                  \
     0x44, 0x02, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4, 0xb1, 0x64, 0x01, 0x49, 0x0d, 0x09, 0x49,     \
         0x42, 0x30, 0x30, 0x30, 0x30, 0x46, 0x54, 0x30, 0x31, 0x30, 0x30, 0x31, 0x32, 0x33, 0x34, \
         0x35, 0x36, 0x37, 0x38, 0x39, 0x30, 0x04, 0x70, 0x61, 0x69, 0x72, 0x05, 0x66, 0x6f, 0x75, \
         0x6e, 0x64
-static const uint8_t req_plain[]   = {REQ_HEAD, PAYLOAD};
-static const uint8_t req_session[] = {
-    REQ_HEAD, 0xe8, 0x06, 0xe8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, PAYLOAD};
+/* Option 12 = 42, then (req_session) option 2048 with the session token. */
+static const uint8_t req_plain[]   = {REQ_HEAD, 0x11, 0x2a, PAYLOAD};
+static const uint8_t req_session[] = {REQ_HEAD,
+                                      0x11,
+                                      0x2a,
+                                      0xe8,
+                                      0x06,
+                                      0xe7,
+                                      0x01,
+                                      0x02,
+                                      0x03,
+                                      0x04,
+                                      0x05,
+                                      0x06,
+                                      0x07,
+                                      0x08,
+                                      PAYLOAD};
+/* A report without the key (its window had closed): 05 10 <address> only. */
+static const uint8_t req_no_key[] = {
+    REQ_HEAD, 0x11, 0x2a, 0xe8, 0x06, 0xe7, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, PAYLOAD_ADDR};
 /* buildAck(m, CODE_VALID): no device row with a factory key. */
 static const uint8_t ack_203[] = {0x64, 0x43, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4};
 /* buildAck(m): the router's answer to a resent copy (coap-helpers.js sendCoAPAck). */
@@ -46,25 +71,45 @@ static const uint8_t ack_205[] = {0x64, 0x45, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4
                                   0x06, 0x10, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a,
                                   0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a};
 
+static bool all_zero(const uint8_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (b[i] != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void test_build(void) {
+    struct pair_found_report r = {.has_key = true};
+    memcpy(r.ipv6, ipv6, 16);
+    memcpy(r.key, key, 16);
     uint8_t b[PAIR_FOUND_COAP_MAX + 8];
-    size_t  n = pair_found_build(b, sizeof b, 0x1234, tok, NULL, SERIAL, ipv6);
+    size_t  n = pair_found_build(b, sizeof b, 0x1234, tok, NULL, SERIAL, &r);
     CHECK_EQ(n, sizeof req_plain);
     CHECK_MEM(b, req_plain, sizeof req_plain);
-    n = pair_found_build(b, sizeof b, 0x1234, tok, session, SERIAL, ipv6);
+    n = pair_found_build(b, sizeof b, 0x1234, tok, session, SERIAL, &r);
     CHECK_EQ(n, sizeof req_session);
-    CHECK_EQ(n, 77);
+    CHECK_EQ(n, 97);
     CHECK_MEM(b, req_session, sizeof req_session);
-    CHECK_EQ(pair_found_build(b, sizeof req_session - 1u, 0x1234, tok, session, SERIAL, ipv6), 0);
+    /* Too small: nothing, and no key bytes left in the buffer. */
+    memset(b, 0xee, sizeof b);
+    CHECK_EQ(pair_found_build(b, sizeof req_session - 1u, 0x1234, tok, session, SERIAL, &r), 0);
+    CHECK(all_zero(b, sizeof req_session - 1u));
     /* The largest it gets: a serial of 16 without "IB", a segment of 28. */
-    n = pair_found_build(b, sizeof b, 0x1234, tok, session, "XX12345678901234", ipv6);
+    n = pair_found_build(b, sizeof b, 0x1234, tok, session, "XX12345678901234", &r);
     CHECK_EQ(n, PAIR_FOUND_COAP_MAX);
     CHECK_EQ(
-        pair_found_build(b, PAIR_FOUND_COAP_MAX - 1u, 0x1234, tok, session, "XX12345678901234", ipv6),
+        pair_found_build(b, PAIR_FOUND_COAP_MAX - 1u, 0x1234, tok, session, "XX12345678901234", &r),
         0);
     /* No serial, or one too long: no segment, no request. */
-    CHECK_EQ(pair_found_build(b, sizeof b, 0x1234, tok, session, "", ipv6), 0);
-    CHECK_EQ(pair_found_build(b, sizeof b, 0x1234, tok, session, "XX123456789012345", ipv6), 0);
+    CHECK_EQ(pair_found_build(b, sizeof b, 0x1234, tok, session, "", &r), 0);
+    CHECK_EQ(pair_found_build(b, sizeof b, 0x1234, tok, session, "XX123456789012345", &r), 0);
+    /* Without a key: the address only. */
+    r.has_key = false;
+    n         = pair_found_build(b, sizeof b, 0x1234, tok, session, SERIAL, &r);
+    CHECK_EQ(n, sizeof req_no_key);
+    CHECK_MEM(b, req_no_key, sizeof req_no_key);
 
     /* Our own parser reads it back as tanoclo does. */
     struct coap_msg m;
@@ -76,10 +121,13 @@ static void test_build(void) {
     char seg[PAIR_REMOTE_SEGMENT_MAX];
     CHECK_EQ(pair_remote_segment(SERIAL, seg), 22);
     CHECK_MEM(seg, "IB0000FT01001234567890", 22);
-    CHECK_EQ(m.payload_len, PAIR_FOUND_PAYLOAD_LEN);
+    CHECK_EQ(m.payload_len, PAIR_FOUND_PAYLOAD_MAX);
     CHECK_EQ(m.payload[0], PAIR_FOUND_TAG_IPV6);
     CHECK_EQ(m.payload[1], 16);
     CHECK_MEM(m.payload + 2, ipv6, 16);
+    CHECK_EQ(m.payload[18], PAIR_FOUND_TAG_KEY);
+    CHECK_EQ(m.payload[19], 16);
+    CHECK_MEM(m.payload + 20, key, 16);
 }
 
 static enum pair_found_answer answer_of(const uint8_t *b, size_t n, struct pair_found_tx *tx) {
@@ -165,49 +213,53 @@ static void test_retransmit(void) {
 }
 
 static void test_queue(void) {
-    uint8_t got[16];
-    CHECK(!pair_found_peek(got));
+    struct pair_found_report got;
+    CHECK(!pair_found_peek(&got));
     pair_found_pop(); /* nothing to pop: no effect */
-    CHECK(!pair_found_peek(got));
+    CHECK(!pair_found_peek(&got));
 
-    CHECK_EQ(pair_found_post(ipv6), PAIR_FOUND_QUEUED);
-    CHECK(pair_found_peek(got));
-    CHECK_MEM(got, ipv6, 16);
+    CHECK_EQ(pair_found_post(ipv6, key), PAIR_FOUND_QUEUED);
+    CHECK(pair_found_peek(&got));
+    CHECK_MEM(got.ipv6, ipv6, 16);
+    CHECK(got.has_key);
+    CHECK_MEM(got.key, key, 16);
     /* The same device again while its report is the one being sent: a
      * second report (it paired again); once more: already waiting. */
-    CHECK_EQ(pair_found_post(ipv6), PAIR_FOUND_QUEUED);
-    CHECK_EQ(pair_found_post(ipv6), PAIR_FOUND_ALREADY);
-    CHECK_EQ(pair_found_post(ipv6_b), PAIR_FOUND_QUEUED);
+    CHECK_EQ(pair_found_post(ipv6, key), PAIR_FOUND_QUEUED);
+    CHECK_EQ(pair_found_post(ipv6, NULL), PAIR_FOUND_ALREADY);
+    CHECK_EQ(pair_found_post(ipv6_b, NULL), PAIR_FOUND_QUEUED);
     uint8_t c[16];
     memcpy(c, ipv6_b, 16);
     c[15] = 0x0a;
-    CHECK_EQ(pair_found_post(c), PAIR_FOUND_QUEUED);
+    CHECK_EQ(pair_found_post(c, key), PAIR_FOUND_QUEUED);
     /* Full at PAIR_FOUND_QUEUE: counted, nothing replaced. */
     c[15] = 0x0b;
     CHECK_EQ(pair_found_full_count(), 0);
-    CHECK_EQ(pair_found_post(c), PAIR_FOUND_FULL);
+    CHECK_EQ(pair_found_post(c, key), PAIR_FOUND_FULL);
     CHECK_EQ(pair_found_full_count(), 1);
-    CHECK(pair_found_peek(got));
-    CHECK_MEM(got, ipv6, 16); /* still the first */
+    CHECK(pair_found_peek(&got));
+    CHECK_MEM(got.ipv6, ipv6, 16); /* still the first */
 
-    /* In order, each until popped. */
+    /* In order, each until popped; a slot posted without a key has none. */
     pair_found_pop();
-    CHECK(pair_found_peek(got) && memcmp(got, ipv6, 16) == 0);
+    CHECK(pair_found_peek(&got) && memcmp(got.ipv6, ipv6, 16) == 0 && got.has_key);
     pair_found_pop();
-    CHECK(pair_found_peek(got) && memcmp(got, ipv6_b, 16) == 0);
+    CHECK(pair_found_peek(&got) && memcmp(got.ipv6, ipv6_b, 16) == 0 && !got.has_key);
+    CHECK(all_zero(got.key, 16));
     pair_found_pop();
-    CHECK(pair_found_peek(got) && got[15] == 0x0a);
+    CHECK(pair_found_peek(&got) && got.ipv6[15] == 0x0a && got.has_key);
     pair_found_pop();
-    CHECK(!pair_found_peek(got));
+    CHECK(!pair_found_peek(&got));
 
-    /* Many rounds: the counters run on, the ring wraps. */
+    /* Many rounds: the counters run on, the ring wraps; the slots popped
+     * hold no key. */
     for (unsigned i = 0; i < 1000u; i++) {
         c[14] = (uint8_t)i;
-        CHECK_EQ(pair_found_post(c), PAIR_FOUND_QUEUED);
-        CHECK(pair_found_peek(got) && got[14] == (uint8_t)i);
+        CHECK_EQ(pair_found_post(c, key), PAIR_FOUND_QUEUED);
+        CHECK(pair_found_peek(&got) && got.ipv6[14] == (uint8_t)i);
         pair_found_pop();
     }
-    CHECK(!pair_found_peek(got));
+    CHECK(!pair_found_peek(&got));
     CHECK_EQ(pair_found_full_count(), 1);
 }
 

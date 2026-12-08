@@ -185,6 +185,14 @@ const struct ccm_key *pair_key(void) {
     return &w.key;
 }
 
+bool pair_net_key(uint8_t out[CCM_KEY_LEN]) {
+    if (!w.open) {
+        return false;
+    }
+    memcpy(out, w.net_key, CCM_KEY_LEN);
+    return true;
+}
+
 bool pair_is_target(const uint8_t wire[MAC_EUI_LEN]) {
     return w.open && memcmp(wire, w.target, MAC_EUI_LEN) == 0;
 }

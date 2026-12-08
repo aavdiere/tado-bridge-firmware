@@ -5,10 +5,16 @@
  * row 28a): after a device has taken the network key (the target's 2.04
  * to d/pair, LINK_RX_PAIRED, src/pair.h), the bridge tells the server with
  * CON POST d/I/IB0000FT0100<digits>/pair/found, the stock bridge's URI
- * (P8.2 capture B, #55; #59), payload 05 10 <the device's IPv6 address>
- * (the stock bridge adds 06 10 <the network key>: an owner decision, #59,
- * not sent here), so that the device gets its `devices` row without
- * manual work. Hardware independent:
+ * (P8.2 capture B, #55; #59), so that the device gets its `devices` row
+ * without manual work. As stock since #59 (owner decision 3, 2026-12-08):
+ * options Uri-Path, 12 = 42, 2048; payload 05 10 <the device's IPv6
+ * address> 06 10 <the network key it was handed> (36 bytes; one-byte tags
+ * and lengths); and a second copy of the report, with a new Message ID,
+ * 10 s after the first (capture B, B1: both answered 2.03) [V]. Our 4-byte
+ * CoAP token stays (stock: TKL 0; owner decision 7). The key is the one
+ * the pairing window handed out (pair_net_key()); a 2.04 that comes after
+ * its window closed is reported without it (05 10 only), never with
+ * another key. Hardware independent:
  * the queue from the radio task to the net task, the request's bytes, the
  * reading of the answer and the retransmission schedule
  * (tests/host/test_pair_found.c). src/link.c posts, src/session.c sends.
@@ -37,7 +43,13 @@
  *
  * Not kept across a restart: the queue is RAM only, as the window and its
  * copy of the network key are. A report lost to a restart before it was
- * answered means the device is registered by hand, as before #41. */
+ * answered means the device is registered by hand, as before #41.
+ *
+ * The network key goes to the server in plaintext inside the TLS session,
+ * as stock sends it; tanoclo logs the payload in hex at info level
+ * (lib/handlers.js:172, PAIR_FOUND received ... payloadHex) [D]. The
+ * bridge never logs it; the queue slot and the request bytes are wiped
+ * once the report is done. */
 
 #include "coap.h"
 #include "pair_remote.h"
@@ -47,16 +59,29 @@
 #include <stdint.h>
 
 #define PAIR_FOUND_TAG_IPV6    0x05u /* tanoclo lib/handlers.js:177-185 */
-#define PAIR_FOUND_TAG_KEY     0x06u /* tanoclo lib/handlers.js:197-203 */
-#define PAIR_FOUND_PAYLOAD_LEN 18u
+#define PAIR_FOUND_TAG_KEY     0x06u /* tanoclo lib/handlers.js:197-203; stock's found (B1) */
+#define PAIR_FOUND_KEY_LEN     16u
+#define PAIR_FOUND_PAYLOAD_MAX 36u /* 05 10 <address> 06 10 <key> */
 #define PAIR_FOUND_TOKEN_LEN   4u
 #define PAIR_FOUND_SESSION_LEN 8u
+/* The second copy of a report, this long after the first one's send
+ * (stock: 10.0 s, capture B, B1) [V]. */
+#define PAIR_FOUND_AGAIN_MS 10000u
 /* Header 4, token 4, Uri-Path "d" 2, "I" 2, the segment 2 + up to
- * PAIR_REMOTE_SEGMENT_MAX (28), "pair" 5, "found" 6, option 2048 of 8
- * bytes 11, marker 1, payload 18: 83 (77 for an IB serial of 12). */
-#define PAIR_FOUND_COAP_MAX                                                                  \
-    (4u + PAIR_FOUND_TOKEN_LEN + 2u + 2u + 2u + PAIR_REMOTE_SEGMENT_MAX + 5u + 6u + 11u + 1u \
-     + PAIR_FOUND_PAYLOAD_LEN)
+ * PAIR_REMOTE_SEGMENT_MAX (28), "pair" 5, "found" 6, option 12 of one
+ * byte 2, option 2048 of 8 bytes 11, marker 1, payload 36: 103 (97 for
+ * an IB serial of 12). */
+#define PAIR_FOUND_COAP_MAX                                                                       \
+    (4u + PAIR_FOUND_TOKEN_LEN + 2u + 2u + 2u + PAIR_REMOTE_SEGMENT_MAX + 5u + 6u + 2u + 11u + 1u \
+     + PAIR_FOUND_PAYLOAD_MAX)
+
+/* One report: the device's address and, if the window still had it, the
+ * network key it was handed. */
+struct pair_found_report {
+    uint8_t ipv6[16];
+    uint8_t key[PAIR_FOUND_KEY_LEN];
+    bool    has_key;
+};
 
 /* --- Queue, radio task (poster) to net task (sender) ------------------------ */
 /* Single producer, single consumer, no lock and no critical section: the
@@ -69,29 +94,35 @@ enum pair_found_post {
     PAIR_FOUND_ALREADY, /* the same address waits behind the report being sent */
     PAIR_FOUND_FULL,    /* refused, counted (pair_found_full_count()) */
 };
-/* Radio task. A device at ipv6 has paired. An address already waiting is
- * not queued twice; the report in flight does not count, so a device that
- * pairs again while its first report is being sent is reported again. */
-enum pair_found_post pair_found_post(const uint8_t ipv6[16]);
-/* Net task. The oldest report: it stays first until pair_found_pop(). */
-bool pair_found_peek(uint8_t ipv6[16]);
+/* Radio task. A device at ipv6 has paired; key: the network key it was
+ * handed, or NULL if not known (the slot then has none). An address
+ * already waiting is not queued twice; the report in flight does not
+ * count, so a device that pairs again while its first report is being
+ * sent is reported again. The caller wipes its copy of key. */
+enum pair_found_post pair_found_post(const uint8_t ipv6[16], const uint8_t *key);
+/* Net task. The oldest report, copied to r: it stays first until
+ * pair_found_pop(). The caller wipes r after use. */
+bool pair_found_peek(struct pair_found_report *r);
+/* Net task. Drops the oldest report and wipes its slot. */
 void pair_found_pop(void);
 /* Any task. Reports refused because the queue was full, since boot. */
 uint32_t pair_found_full_count(void);
 
 /* --- The request and its answer --------------------------------------------- */
 /* CON POST d/I/<the bridge's segment>/pair/found (pair_remote_segment()
- * of serial, the bridge's own), token (PAIR_FOUND_TOKEN_LEN bytes), the
- * session token as option 2048 if session is not NULL (as the bridge's
- * other requests, src/session.c request()), payload 05 10 ipv6. Returns
- * its length, or 0 if cap is too small or serial gives no segment. */
-size_t pair_found_build(uint8_t       *out,
-                        size_t         cap,
-                        uint16_t       mid,
-                        const uint8_t  token[PAIR_FOUND_TOKEN_LEN],
-                        const uint8_t *session,
-                        const char    *serial,
-                        const uint8_t  ipv6[16]);
+ * of serial, the bridge's own), token (PAIR_FOUND_TOKEN_LEN bytes), option
+ * 12 = 42, the session token as option 2048 if session is not NULL (as
+ * the bridge's other requests, src/session_req.h), payload 05 10 <r's
+ * address> and, if r->has_key, 06 10 <r's key>. Returns its length, or 0
+ * (and out zeroed) if cap is too small or serial gives no segment. The
+ * caller wipes out once the report is done: it holds the key. */
+size_t pair_found_build(uint8_t                        *out,
+                        size_t                          cap,
+                        uint16_t                        mid,
+                        const uint8_t                   token[PAIR_FOUND_TOKEN_LEN],
+                        const uint8_t                  *session,
+                        const char                     *serial,
+                        const struct pair_found_report *r);
 
 enum pair_found_answer {
     PAIR_FOUND_ANS_KEY,     /* 2.xx with 06 10 <16 bytes>: tanoclo has a factory key for it */

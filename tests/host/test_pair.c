@@ -67,6 +67,16 @@ static void test_key_and_vectors(void) {
     CHECK_EQ(mac_open(pair_key(), other_pan, sizeof other_pan, body, sizeof body, &n), MAC_OPEN_OK);
     CHECK_EQ(pair_build_beacon(out, 0xFFFFu, 0x59, joiner, bridge, 13537), 0);
     CHECK_EQ(pair_build_beacon(out, 0xFFFEu, 0x59, joiner, bridge, 13537), 0);
+
+    /* The key the window hands out, for the joiner report (#59): only
+     * while it is open; closing wipes it. */
+    uint8_t k[16];
+    CHECK(pair_net_key(k));
+    CHECK_MEM(k, net_key, 16);
+    pair_close();
+    memset(k, 0xee, sizeof k);
+    CHECK(!pair_net_key(k));
+    CHECK_EQ(k[0], 0xee); /* untouched */
 }
 
 static void test_requests_refused(void) {

@@ -165,6 +165,11 @@ bool pair_engaged(uint32_t now_ms);
 /* The pairing key schedule: set only while the window is open. */
 const struct ccm_key *pair_key(void);
 
+/* The network key the open window hands out, for the joiner report's TLV
+ * 06 (#59, src/pair_found.h). False, and out untouched, if the window is
+ * closed (its copy is wiped then). The caller wipes out after use. */
+bool pair_net_key(uint8_t out[CCM_KEY_LEN]);
+
 /* The window is open and wire is its target. */
 bool pair_is_target(const uint8_t wire[MAC_EUI_LEN]);
 

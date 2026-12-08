@@ -1,23 +1,26 @@
 /* The joiner report (#41). See pair_found.h. */
 #include "pair_found.h"
 
+#include "mbedtls/platform_util.h"
+
 #include <string.h>
 
 /* --- Queue ---------------------------------------------------------------------- */
 /* head is written by the poster only, tail by the sender only; a slot is
- * written by the poster only, before the release of head that hands it
- * over, and not again until the sender's release of tail gives it back.
- * The counters run freely: PAIR_FOUND_QUEUE divides 2^32. */
-static uint8_t  q[PAIR_FOUND_QUEUE][16];
-static uint32_t head, tail, full;
+ * written by the poster, before the release of head that hands it over,
+ * and then only by the sender, which wipes it before the release of tail
+ * that gives it back. The counters run freely: PAIR_FOUND_QUEUE divides
+ * 2^32. */
+static struct pair_found_report q[PAIR_FOUND_QUEUE];
+static uint32_t                 head, tail, full;
 
-enum pair_found_post pair_found_post(const uint8_t ipv6[16]) {
+enum pair_found_post pair_found_post(const uint8_t ipv6[16], const uint8_t *key) {
     uint32_t h = head;
     uint32_t t = __atomic_load_n(&tail, __ATOMIC_ACQUIRE);
     /* Slot t is the report being sent (or about to be): not compared. A
      * tail that has moved on meanwhile only means one slot less compared. */
     for (uint32_t i = t + 1u; i - t < h - t; i++) {
-        if (memcmp(q[i % PAIR_FOUND_QUEUE], ipv6, 16) == 0) {
+        if (memcmp(q[i % PAIR_FOUND_QUEUE].ipv6, ipv6, 16) == 0) {
             return PAIR_FOUND_ALREADY;
         }
     }
@@ -25,23 +28,31 @@ enum pair_found_post pair_found_post(const uint8_t ipv6[16]) {
         __atomic_store_n(&full, full + 1u, __ATOMIC_RELAXED);
         return PAIR_FOUND_FULL;
     }
-    memcpy(q[h % PAIR_FOUND_QUEUE], ipv6, 16);
+    struct pair_found_report *r = &q[h % PAIR_FOUND_QUEUE];
+    memcpy(r->ipv6, ipv6, 16);
+    r->has_key = key != NULL;
+    if (key) {
+        memcpy(r->key, key, PAIR_FOUND_KEY_LEN);
+    } else {
+        memset(r->key, 0, PAIR_FOUND_KEY_LEN);
+    }
     __atomic_store_n(&head, h + 1u, __ATOMIC_RELEASE);
     return PAIR_FOUND_QUEUED;
 }
 
-bool pair_found_peek(uint8_t ipv6[16]) {
+bool pair_found_peek(struct pair_found_report *r) {
     uint32_t t = tail;
     if (__atomic_load_n(&head, __ATOMIC_ACQUIRE) == t) {
         return false;
     }
-    memcpy(ipv6, q[t % PAIR_FOUND_QUEUE], 16);
+    *r = q[t % PAIR_FOUND_QUEUE];
     return true;
 }
 
 void pair_found_pop(void) {
     uint32_t t = tail;
     if (__atomic_load_n(&head, __ATOMIC_ACQUIRE) != t) {
+        mbedtls_platform_zeroize(&q[t % PAIR_FOUND_QUEUE], sizeof q[0]);
         __atomic_store_n(&tail, t + 1u, __ATOMIC_RELEASE);
     }
 }
@@ -51,22 +62,31 @@ uint32_t pair_found_full_count(void) {
 }
 
 /* --- The request and its answer ---------------------------------------------- */
-size_t pair_found_build(uint8_t       *out,
-                        size_t         cap,
-                        uint16_t       mid,
-                        const uint8_t  token[PAIR_FOUND_TOKEN_LEN],
-                        const uint8_t *session,
-                        const char    *serial,
-                        const uint8_t  ipv6[16]) {
+size_t pair_found_build(uint8_t                        *out,
+                        size_t                          cap,
+                        uint16_t                        mid,
+                        const uint8_t                   token[PAIR_FOUND_TOKEN_LEN],
+                        const uint8_t                  *session,
+                        const char                     *serial,
+                        const struct pair_found_report *r) {
     char   seg[PAIR_REMOTE_SEGMENT_MAX];
     size_t sl = pair_remote_segment(serial, seg);
     if (sl == 0u) {
+        mbedtls_platform_zeroize(out, cap);
         return 0u;
     }
-    uint8_t p[PAIR_FOUND_PAYLOAD_LEN];
-    p[0] = PAIR_FOUND_TAG_IPV6;
-    p[1] = 16u;
-    memcpy(p + 2, ipv6, 16);
+    uint8_t p[PAIR_FOUND_PAYLOAD_MAX];
+    size_t  pl = 0;
+    p[pl++]    = PAIR_FOUND_TAG_IPV6;
+    p[pl++]    = 16u;
+    memcpy(p + pl, r->ipv6, 16);
+    pl += 16u;
+    if (r->has_key) {
+        p[pl++] = PAIR_FOUND_TAG_KEY;
+        p[pl++] = PAIR_FOUND_KEY_LEN;
+        memcpy(p + pl, r->key, PAIR_FOUND_KEY_LEN);
+        pl += PAIR_FOUND_KEY_LEN;
+    }
     struct coap_writer w;
     coap_begin(&w, out, cap, COAP_CON, COAP_POST, mid, token, PAIR_FOUND_TOKEN_LEN);
     coap_option(&w, COAP_OPT_URI_PATH, "d", 1);
@@ -74,11 +94,19 @@ size_t pair_found_build(uint8_t       *out,
     coap_option(&w, COAP_OPT_URI_PATH, seg, sl);
     coap_option(&w, COAP_OPT_URI_PATH, "pair", 4);
     coap_option(&w, COAP_OPT_URI_PATH, "found", 5);
+    /* Option 12 = 42 between Uri-Path and 2048, as stock (capture B, B1). */
+    uint8_t cf = COAP_CF_OCTET_STREAM;
+    coap_option(&w, COAP_OPT_CONTENT_FORMAT, &cf, 1);
     if (session) {
         coap_option(&w, COAP_OPT_SESSION, session, PAIR_FOUND_SESSION_LEN);
     }
-    coap_payload(&w, p, sizeof p);
-    return w.overflow ? 0u : w.len;
+    coap_payload(&w, p, pl);
+    mbedtls_platform_zeroize(p, sizeof p);
+    if (w.overflow) {
+        mbedtls_platform_zeroize(out, cap);
+        return 0u;
+    }
+    return w.len;
 }
 
 /* One-byte tag, one-byte length, value, as tanoclo writes it

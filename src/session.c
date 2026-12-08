@@ -157,10 +157,11 @@ static struct {
 static struct pair_remote_seen pr_seen;
 
 /* The joiner report in flight (#41, src/pair_found.h): the request's bytes
- * for its resends. Only while the session is ready; the report itself
- * stays in the queue until it is answered or given up, so a session's end
- * only means it goes again, with a new Message ID, on the next one. Net
- * task only. */
+ * for its resends (they hold the network key: wiped once the exchange is
+ * over). Only while the session is ready; the report itself stays in the
+ * queue until both its copies are answered or given up, so a session's
+ * end only means the copy in flight goes again, with a new Message ID, on
+ * the next one. Net task only. */
 static struct pair_found_tx found_tx;
 static uint8_t              found_msg[PAIR_FOUND_COAP_MAX];
 static size_t               found_len;
@@ -171,6 +172,11 @@ static uint32_t             found_full_seen;
 static bool     found_held;
 static uint16_t found_mid;
 static uint8_t  found_tok[PAIR_FOUND_TOKEN_LEN];
+/* Copies of the queue's first report sent (or in flight): 0, 1 or 2. The
+ * second goes PAIR_FOUND_AGAIN_MS after the first one's send, as stock
+ * (#59, owner decision 3). */
+static unsigned found_copy;
+static uint32_t found_again_ms;
 
 /* The serial from the identity record (#21, src/identity.h). Only called
  * once identity_init() has found one. */
@@ -724,9 +730,25 @@ static void pair_poll(void) {
 }
 
 /* --- Joiner report, POST found (#41, src/pair_found.h) ----------------------- */
-/* The answer to the report in flight: the report is done, whatever it says
- * (tanoclo answers every one, handlers.js:207-211; a refusal is not
- * resent). The factory key tanoclo may send is not used and not logged. */
+/* The exchange of one copy is over: its bytes, which hold the key, go. */
+static void found_wipe(void) {
+    mbedtls_platform_zeroize(found_msg, sizeof found_msg);
+    found_len = 0;
+}
+
+/* The report is done (both copies, a refusal, or given up): the next one. */
+static void found_done(void) {
+    found_wipe();
+    pair_found_pop();
+    found_copy = 0;
+}
+
+/* The answer to the copy in flight. A refusal ends the report; any other
+ * answer to the first copy leaves the second due PAIR_FOUND_AGAIN_MS after
+ * the first one's send (stock sends it after a 2.03, capture B, B1) [V];
+ * the second copy's answer ends it (tanoclo answers every one,
+ * handlers.js:207-211). The factory key tanoclo may send is not used and
+ * not logged. */
 static void on_found_answer(const struct coap_msg *m) {
     static const char *const what[] = {
         [PAIR_FOUND_ANS_KEY]     = "taken; the server has a factory key for the device (16 bytes, "
@@ -735,24 +757,33 @@ static void on_found_answer(const struct coap_msg *m) {
         [PAIR_FOUND_ANS_EMPTY]   = "empty ACK: taken",
         [PAIR_FOUND_ANS_REFUSED] = "REFUSED: register the device in tanoclo by hand",
     };
-    found_tx.active = false;
-    pair_found_pop();
-    LOG("session: POST found (mid %04x): %s %u.%02u after %lu ms (send %u): %s",
+    enum pair_found_answer a     = pair_found_answer(m);
+    unsigned               copy  = found_copy;
+    bool                   again = copy == 1u && a != PAIR_FOUND_ANS_REFUSED;
+    found_tx.active              = false;
+    if (again) {
+        found_wipe(); /* the second copy is built again, new Message ID and token */
+    } else {
+        found_done();
+    }
+    LOG("session: POST found (mid %04x, copy %u of 2): %s %u.%02u after %lu ms (send %u): %s%s",
         (unsigned)m->mid,
+        copy,
         m->type == COAP_RST ? "Reset," : "answer",
         (unsigned)(m->code >> 5),
         (unsigned)(m->code & 31u),
         (unsigned long)(now_ms() - found_tx.first_ms),
         (unsigned)found_tx.sends,
-        what[pair_found_answer(m)]);
+        what[a],
+        again ? "; the second copy in 10 s, as stock" : "");
 }
 
-/* Starts the next report once the session is ready, resends it on RFC 7252
- * timeouts, gives it up after PAIR_FOUND_SENDS sends. One at a time.
- * Returns true while a report waits for its first send (the send queue was
- * full): session_poll() then holds the uplinks back, so that the joiner's
- * first auth request never reaches the server before its report (#41
- * review L1). */
+/* Starts the next copy once the session is ready, resends it on RFC 7252
+ * timeouts, gives the report up after PAIR_FOUND_SENDS sends of a copy.
+ * One copy at a time. Returns true while a copy waits for its first send
+ * (the send queue was full): session_poll() then holds the uplinks back,
+ * so that the joiner's first auth request never reaches the server before
+ * its report (#41 review L1). */
 static bool found_poll(void) {
     uint32_t full = pair_found_full_count();
     if (full != found_full_seen) {
@@ -762,9 +793,15 @@ static bool found_poll(void) {
         found_full_seen = full;
     }
     if (phase != P_READY) {
-        found_held = false; /* built again, with the next session's token */
+        if (found_held) {
+            found_held = false; /* built again, with the next session's token */
+            found_copy--;
+            found_wipe();
+        }
         if (found_tx.active) {
             found_tx.active = false;
+            found_copy--; /* that copy goes again */
+            found_wipe();
             LOG("session: POST found (mid %04x): the session ended before an answer; sent again "
                 "once the next one is ready",
                 (unsigned)found_tx.mid);
@@ -773,24 +810,39 @@ static bool found_poll(void) {
     }
     if (!found_tx.active) {
         if (!found_held) {
-            uint8_t ipv6[16];
-            if (!pair_found_peek(ipv6)) {
+            struct pair_found_report r;
+            if (!pair_found_peek(&r)) {
                 return false;
+            }
+            if (found_copy == 1u && (int32_t)(now_ms() - found_again_ms) < 0) {
+                mbedtls_platform_zeroize(&r, sizeof r);
+                return false; /* the second copy is not due yet */
             }
             found_mid = mid++;
             rng_bytes(found_tok, sizeof found_tok);
-            found_len = pair_found_build(found_msg,
-                                         sizeof found_msg,
-                                         found_mid,
-                                         found_tok,
-                                         have_token ? session_token : NULL,
-                                         serial(),
-                                         ipv6);
+            found_len    = pair_found_build(found_msg,
+                                            sizeof found_msg,
+                                            found_mid,
+                                            found_tok,
+                                            have_token ? session_token : NULL,
+                                            serial(),
+                                            &r);
+            bool has_key = r.has_key;
+            mbedtls_platform_zeroize(&r, sizeof r);
             if (found_len == 0u) {
                 /* Never: PAIR_FOUND_COAP_MAX holds it, and the identity
                  * record's serial always gives a path segment. */
-                pair_found_pop();
+                found_done();
                 return false;
+            }
+            found_copy++;
+            if (found_copy == 1u) {
+                found_again_ms = now_ms() + PAIR_FOUND_AGAIN_MS;
+            }
+            if (!has_key) {
+                LOG("session: POST found (mid %04x): the window had closed before the device's "
+                    "2.04: reported without the network key",
+                    (unsigned)found_mid);
             }
         }
         if (!send_coap(found_msg, found_len)) {
@@ -804,8 +856,10 @@ static bool found_poll(void) {
         }
         found_held = false;
         pair_found_tx_start(&found_tx, found_mid, found_tok, now_ms(), rng_u32());
-        LOG("session: POST found (mid %04x): the device paired just now, its address: sent",
-            (unsigned)found_mid);
+        LOG("session: POST found (mid %04x, copy %u of 2): the device paired just now, its address "
+            "and the network key (not logged): sent",
+            (unsigned)found_mid,
+            found_copy);
         return false;
     }
     uint32_t waited = found_tx.timeout_ms;
@@ -821,12 +875,14 @@ static bool found_poll(void) {
             break;
         }
         case PAIR_FOUND_GIVE_UP:
-            pair_found_pop();
-            LOG("session: POST found (mid %04x): no answer after %u sends in %lu s: dropped; "
-                "register the device in tanoclo by hand",
+            LOG("session: POST found (mid %04x, copy %u of 2): no answer after %u sends in %lu s: "
+                "dropped%s",
                 (unsigned)found_tx.mid,
+                found_copy,
                 PAIR_FOUND_SENDS,
-                (unsigned long)((now_ms() - found_tx.first_ms) / 1000u));
+                (unsigned long)((now_ms() - found_tx.first_ms) / 1000u),
+                found_copy == 1u ? "; register the device in tanoclo by hand" : "");
+            found_done();
             break;
         default:
             break;
