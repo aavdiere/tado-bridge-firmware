@@ -94,10 +94,16 @@ The spare paired to the stock bridge (pairing run by the main session; analysis 
 
 ## Capture C (#56)
 
-**Not run yet.** The start (proxy flag for home 1, tanoclo-ws restart, SWD `reset run`) was refused by the session's permission system on 2026-12-07 at 22:08 UTC and waits for the owner. Nothing of it ran: home 1 is still not proxied, tanoclo-ws was not restarted, OpenOCD was not run (findings, "Capture C (#56): not started").
+**Done 2026-12-08 07:14-07:30 UTC [V]** (`~/ib01-captures/p82/captureA-findings.md`, "Capture C (#56)", sections C1-C7). Owner approval 2026-12-08 ("Do C"). Proxy on for home 1 at 07:14:52, SWD `reset run` at 07:14:56; the owner shortened the time box from 30 to 15 min; stopped 07:30:28 (proxy off, tanoclo restarted).
 
-- Prepared outside git: `~/ib01-captures/p82/capA-tools/capC-watch.py`, which logs every frame masked and turns the proxy off and restarts tanoclo-ws on any guard (PROXY BLOCK, fw path, Block1, payloads over 256 B, cloud requests of 64 B or more to the spare, reconnect storms, no cloud login in 7 min, bridge silent 10 min, 30 min after the cloud login), or on a stop file. Dry-run on the 21:26-21:35 log [V].
-- **Deviation from the step 2 guards, waiting for owner approval:** no stop on 10 min of spare silence, because the spare's idle baseline is one `sen` about every 12 min (Capture B above).
+- **Guards:** zero `PROXY BLOCK`; no frame with `fw` in its path except the bridge's own `PUT fw/state`; no Block1 or large payload from the cloud [V] (findings, "Capture C", guards).
+- **Login:** the bridge logged in to the cloud at 07:15:18 with `POST auth/token` (0x0260 + 0x0007), answered 2.05 in 55 ms [V] (C1). The cloud's `config` for the bridge names the owner's imported home (0x015c) and RF channel 26 (0x016a) [V] (C1).
+- **The spare:** seven 4.01s with its tanoclo-issued token, then it logged in to the cloud by itself at 07:16:05 (2.05). The cloud sent the spare only ACKs [V] (C2).
+- **Cloud requests to the bridge:** one `GET d/rfkey` and three `POST d/I/IB0000FT0100<digits>/pair` with payload `01 04 00000000 02 01 00` (tag 0x01 = 4-byte duration 0, close pairing; tag 0x02 = 0). Each CON sent 5 times (first timeout 5.3-7.3 s, doubling), then the cloud gave up. The resends happened only because tanoclo's proxy drops the bridge's responses, so the network key never reached the cloud [V] (C3).
+- **Connection:** bridge PING every 30 s; the cloud never closed the session [V] (C4).
+- **After the stop:** tanoclo queued `d/identify` for the spare (07:30:42, 07:33:34; it keeps only the latest for a sleeping device). The spare woke at 07:34:35, the stock bridge relayed the request (header 4/2/5683/5, option 7 = ffff) and the spare answered 2.04 with the same MID and token plus option 12 = 42, 1.87 s later. The owner confirmed the spare signalled. MIDs and tokens pass through unchanged [V] (C5).
+- **Wrap-up:** capture logging stopped 07:37:56, `log_level` back to `info`, node recreated with the P8.2 override 07:38:02; the bridge resumed on local tanoclo at 07:38:11 with the cloud-issued token [V] (C7).
+- **Rows 14 and 23** (`open-questions.md`): row 14 gets the cloud's CON retransmission schedule and MID preservation; row 23 not answered, no firmware traffic in 15 min [V] (C6).
 
 ## Step 7 (#59), first batch
 
@@ -118,3 +124,5 @@ Commits 2a8b359, cd1c89c, e75a3de, 3cee8ac, dba21c2 bring the firmware closer to
 5. WebSocket details (MFL, headers, mask, ping). Recommend: keep ours; maybe a fixed 30 s ping.
 6. Keep `GET time` after login. Recommend: keep.
 7. Option 12 and TKL 0 on our own requests. Recommend: leave as is.
+
+Point for decision 2 (capture C, 2026-12-08): tanoclo's nightly "RF Key Broadcast" (03:15 UTC) sends `GET d/rfkey` to every connected bridge (`tanoclo/ws-server/lib/cron.js:449-481`; `tanoclo/docs/websocket.md:320`) [D]. Our firmware does not answer it, so that job fails against our bridge every night [I].

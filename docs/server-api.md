@@ -174,6 +174,15 @@ Source: `~/ib01-captures/p82/captureA-findings.md` (outside git), sections 1-12 
 
 **Proxy limit.** tanoclo's proxy forwards only the bridge's requests to the cloud, never its responses (`ws-server/lib/message-router/index.js:236`) [D]; the cloud resent its `GET d/rfkey` with the same MID for that reason [V] (findings, section 9).
 
+**Capture C, the tado cloud (2026-12-08, 15 min) [V]** (`~/ib01-captures/p82/captureA-findings.md`, "Capture C (#56)", C1-C6):
+- The cloud accepted the stock login (2.05); its `config` (Block2) carries the home id (0x015c) and the RF channel (0x016a = 26). It never closed the session; the bridge pinged every 30 s.
+- A device with a token the cloud did not issue got 4.01 seven times, then logged in by itself; the cloud sent it only ACKs.
+- Cloud requests to the bridge: `GET d/rfkey` once and `POST d/I/IB0000FT0100<digits>/pair` three times, each with payload `01 04 00 00 00 00 02 01 00`: tag 0x01, length 4, u32 duration 0 (close pairing); tag 0x02, length 1, value 0. So the duration is 4 bytes, matching tanoclo's close request. Each CON was sent 5 times (first timeout 5.3-7.3 s, doubling), then dropped; the resends only because the proxy drops the bridge's responses (above).
+- **Relayed server-to-device request:** tanoclo's queued `PUT d/identify` for the sleeping spare (header 4/2/5683/5, option 7 = ffff) was delivered by the stock bridge at the spare's next uplink; the spare answered 2.04, same MID and token, option 12 = 42, 1.87 s after the request. MIDs and tokens pass through unchanged both ways.
+- No firmware traffic (`d/fw`, `fw/rq`, Block) in 15 min.
+
+**Nightly `d/rfkey`.** tanoclo's "RF Key Broadcast" cron sends `GET d/rfkey` to every connected bridge daily at 03:15 UTC (`tanoclo/ws-server/lib/cron.js:449-481`) [D]. Our firmware does not answer `d/rfkey`, so that job fails against our bridge [I]; an input to the pending owner decision on answering it (`stock-capture-results.md`, "Owner decisions pending", 2).
+
 **Where our firmware differs** (full table: findings, section 12): MFL extension (`src/tls.c:217`); HTTP/1.1, random key, no User-Agent (`src/ws.c:154-164`); random WS mask (`src/ws.c:101-105`); idle-based ping (`src/ws.c:20-24,495-502`); `auth/key` + `auth/token` (0x0260 only) + `GET time` (`src/session.c:333-382`); 8-byte token on own requests; no option 12; uplink header 0/0/5683/0 (`src/session.c:194-200`); no own uplinks; downlink header not checked [I]; no answer to identify, reboot, rfkey, info (`src/session.c:860-869`); pair answered 2.04; `found` without the key.
 
 **Aligned by #59 (first batch) [I]:** answers to `d/identify`, `d/info`, `d/reboot` (option 12 = 42); uplink header 3/2/5683/5; pair answered 2.05 + option 12; found report on the stock URI. **Still different:** login (`auth/key` + `auth/token` without 0x0007, `GET time`); no own uplinks; WebSocket details (MFL, HTTP/1.1 headers, mask, idle ping); no answer to `d/rfkey`; no key in `found`; no option 12 and a non-empty token (stock TKL 0) on our own requests. The line above lists the pre-#59 state.
