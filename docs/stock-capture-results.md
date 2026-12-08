@@ -116,13 +116,13 @@ Commits 2a8b359, cd1c89c, e75a3de, 3cee8ac, dba21c2 bring the firmware closer to
 
 **Review:** fw-reviewer verdict **"safe to flash"** (2026-12-07): 0 critical, 0 high, 0 medium, 3 low (two of them in `design.md`, "Server reboots during the test window"). Rebuild identical. Application sha256 `71c9d0ccc441f4a0c90901edeb067c1fa398b4f9dc29a512c61e9e7f9b6201f8`, 179332 B; bootloader `ed7fce09...` unchanged. **Not flashed yet:** that is step 6, with the owner.
 
-**Owner decisions pending** (author's recommendation in each):
-1. Stock login: `auth/token` with TLV 0x0007, no `auth/key`. Changes the identity format. Recommend: only for a direct-cloud mode.
-2. Answer `d/rfkey` with the network key. Recommend: no.
-3. Network key (`06 10`) in the found report. Recommend: no.
-4. Stock's own uplinks (`neighbors`, `fw/state`, `config`, `sen`, `err`, `act`). Recommend: `act` 0x01fc and `neighbors` first.
-5. WebSocket details (MFL, headers, mask, ping). Recommend: keep ours; maybe a fixed 30 s ping.
-6. Keep `GET time` after login. Recommend: keep.
-7. Option 12 and TKL 0 on our own requests. Recommend: leave as is.
+**Owner decisions (2026-12-08)** (feature-parity goal of 2026-12-07: our firmware matches the stock bridge's observable behaviour). Planned, not built yet:
+1. Login: use the stock login everywhere (tanoclo and cloud): only `POST auth/token` with TLV 0x0260 (serial) + TLV 0x0007 (16 B per-device credential), no `auth/key`. Needs 0x0007 from the unit's backup and an identity record v3 (storage format change, `fw-reviewer`). Where stock keeps 0x0007 is being searched. If it cannot be found, the fallback is the current login.
+2. Answer `GET d/rfkey` always, as stock: 2.05 + TLV 0x0003 (16 B network key), to any server (tanoclo and cloud). This fixes tanoclo's nightly 03:15 RF Key Broadcast.
+3. Found report as stock: `05 10` + joiner address + `06 10` + network key.
+4. Implement all six stock own uplinks (neighbors, fw/state, GET config with the ETag kept over reboots, sen, err, act), staged: act and neighbors first, then err, then fw/state and config, sen when its meaning is known.
+5. WebSocket: keep our details (max_fragment_length kept for RAM; HTTP/1.1 headers, random key and mask kept), but change the ping to a fixed 30 s interval regardless of traffic, as stock.
+6. Keep `GET time` after login (used for certificate date checks and logs). With decision 1 the login becomes `auth/token` then `GET time`.
+7. Add option 12 = 42 on our own requests; keep our non-empty CoAP token (stock uses TKL 0).
 
 Point for decision 2 (capture C, 2026-12-08): tanoclo's nightly "RF Key Broadcast" (03:15 UTC) sends `GET d/rfkey` to every connected bridge (`tanoclo/ws-server/lib/cron.js:449-481`; `tanoclo/docs/websocket.md:320`) [D]. Our firmware does not answer it, so that job fails against our bridge every night [I].

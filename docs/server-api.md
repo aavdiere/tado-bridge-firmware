@@ -187,6 +187,8 @@ Source: `~/ib01-captures/p82/captureA-findings.md` (outside git), sections 1-12 
 
 **Aligned by #59 (first batch) [I]:** answers to `d/identify`, `d/info`, `d/reboot` (option 12 = 42); uplink header 3/2/5683/5; pair answered 2.05 + option 12; found report on the stock URI. **Still different:** login (`auth/key` + `auth/token` without 0x0007, `GET time`); no own uplinks; WebSocket details (MFL, HTTP/1.1 headers, mask, idle ping); no answer to `d/rfkey`; no key in `found`; no option 12 and a non-empty token (stock TKL 0) on our own requests. The line above lists the pre-#59 state.
 
+**Decided 2026-12-08 (owner; planned, not built):** stock login (`auth/token` with 0x0260 + 0x0007, no `auth/key`, identity record v3), then `GET time` kept; answer `d/rfkey` always (2.05 + TLV 0x0003); network key in `found`; all six stock uplinks, staged (act, neighbors, err, fw/state and config, sen); WebSocket ping fixed at 30 s (MFL, headers, mask kept); option 12 = 42 on our own requests (token stays non-empty). Details: `stock-capture-results.md`, "Owner decisions (2026-12-08)".
+
 ## Tado cloud, serial-only login (#44)
 
 Stage 0 of `direct-cloud-plan.md` (2026-11-23, owner go-ahead; test channel 16 only, stock network untouched). The bench bridge, running our image, was put behind tanoclo's proxy mode (`tanoclo/ws-server/lib/proxy-manager.js:197-202`); raw logs stay in `~/ib01-captures/cloud0/`, outside git.
