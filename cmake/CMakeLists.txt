@@ -316,6 +316,7 @@ add_executable(${BINARY}
     ../src/rng.c
     ../src/tls.c
     ../src/ws.c
+    ../src/ws_ping.c
     ../src/coap.c
     ../src/bridge_cmd.c
     ../src/session.c

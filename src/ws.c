@@ -5,6 +5,7 @@
 #include "log.h"
 #include "rng.h"
 #include "tls.h"
+#include "ws_ping.h"
 
 #include "mbedtls/base64.h"
 #include "mbedtls/sha1.h"
@@ -16,13 +17,10 @@
 #include <string.h>
 #include <strings.h>
 
-/* Liveness [I]: tanoclo's uWebSockets server has idleTimeout 0, so it never
- * pings (tanoclo/ws-server/server.js:404-408). The client pings after
- * PING_IDLE_MS without any frame from the server, and gives up if nothing
- * arrives within PONG_TIMEOUT_MS after that. Stock timing is unknown
- * (docs/open-questions.md row 14). */
-#define PING_IDLE_MS    30000u
-#define PONG_TIMEOUT_MS 10000u
+/* Liveness: a PING 1 s after the upgrade, then every 30 s on a fixed
+ * phase whatever the traffic, as stock (#59, owner decision 5); nothing
+ * from the server within 10 s of a ping ends the connection
+ * (src/ws_ping.h). */
 #define UPGRADE_WAIT_MS 10000u
 #define CLOSE_WAIT_MS   2000u
 #define HTTP_HEAD_MAX   512u
@@ -52,9 +50,10 @@ static uint8_t asm_op;             /* its opcode, 0 if none */
 static uint8_t tx[WS_TX_MAX];
 static size_t  tx_len;
 
-static TickType_t t_state, last_rx, ping_sent;
-static bool       ping_outstanding, server_closed;
-static char       reason[64];
+static TickType_t     t_state;
+static struct ws_ping ping;
+static bool           server_closed;
+static char           reason[64];
 
 /* True once more than ms have passed since `since`. Reads the tick here, not
  * from a copy taken earlier in the pass: handlers called during the pass
@@ -62,6 +61,10 @@ static char       reason[64];
  * wrap and fire every timeout at once. */
 static bool elapsed(TickType_t since, uint32_t ms) {
     return (int32_t)(xTaskGetTickCount() - since) > (int32_t)pdMS_TO_TICKS(ms);
+}
+
+static uint32_t now_ms(void) {
+    return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
 }
 
 static void set_state(enum ws_state s) {
@@ -336,8 +339,7 @@ static void read_frames(void) {
         if (avail < hdr + len) {
             return; /* incomplete: wait for more */
         }
-        last_rx                = xTaskGetTickCount();
-        ping_outstanding       = false;
+        ws_ping_rx(&ping);
         const uint8_t *payload = f + hdr;
 
         if (control) {
@@ -385,11 +387,11 @@ bool ws_open(const ip_addr_t *ip,
     tls_close();
     rx_len = asm_len = tx_len = 0;
     asm_op                    = 0;
-    request_sent = ping_outstanding = server_closed = false;
-    reason[0]                                       = '\0';
-    req_host                                        = host;
-    req_path                                        = path;
-    handler                                         = on_message;
+    request_sent = server_closed = false;
+    reason[0]                    = '\0';
+    req_host                     = host;
+    req_path                     = path;
+    handler                      = on_message;
     if (!tls_open(ip, port, host)) {
         finish("tls not set up");
         return false;
@@ -442,7 +444,6 @@ enum ws_state ws_poll(bool *busy) {
             return state;
         }
         set_state(WS_UPGRADING);
-        last_rx = xTaskGetTickCount();
     }
     if (state == WS_UPGRADING && !request_sent) {
         send_upgrade();
@@ -473,7 +474,7 @@ enum ws_state ws_poll(bool *busy) {
                 continue;
             }
             set_state(WS_OPEN);
-            last_rx = xTaskGetTickCount();
+            ws_ping_start(&ping, now_ms());
         }
         read_frames();
     }
@@ -492,16 +493,18 @@ enum ws_state ws_poll(bool *busy) {
             }
             break;
         case WS_OPEN:
-            if (ping_outstanding) {
-                if (elapsed(ping_sent, PONG_TIMEOUT_MS)) {
+            switch (ws_ping_due(&ping, now_ms())) {
+                case WS_PING_DEAD:
                     finish("no pong from server");
-                }
-            } else if (elapsed(last_rx, PING_IDLE_MS)) {
-                if (queue_frame(OP_PING, NULL, 0)) {
-                    ping_outstanding = true;
-                    ping_sent        = xTaskGetTickCount();
-                    flush();
-                }
+                    break;
+                case WS_PING_SEND:
+                    if (queue_frame(OP_PING, NULL, 0)) {
+                        ws_ping_sent(&ping, now_ms());
+                        flush();
+                    }
+                    break;
+                default:
+                    break;
             }
             break;
         case WS_CLOSING:
