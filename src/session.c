@@ -20,7 +20,7 @@
  * - GET time: 2.05 with 0D + u32le Unix seconds (lib/coap.js:503-508).
  * The bridge answers the server's own requests for it: PUT d/config,
  * b/fw (#24), POST d/I/<serial>/pair (#40, src/pair_remote.h) and
- * d/identify, d/info, d/reboot as stock (#59, src/bridge_cmd.h). Once
+ * d/identify, d/info, d/reboot, d/rfkey as stock (#59, src/bridge_cmd.h). Once
  * ready, it reports each device it paired with POST found (#41,
  * src/pair_found.h). */
 #include "session.h"
@@ -838,16 +838,33 @@ static bool found_poll(void) {
 /* Answered as the stock bridge answers them (src/bridge_cmd.h): a
  * piggybacked ACK, the token echoed, option 12 = 42 (coap_reply()). All
  * stateless but the reboot, so a resent copy gets the same answer and
- * nothing more (RFC 7252 4.5). */
+ * nothing more (RFC 7252 4.5). The method check of on_cmd() covers
+ * d/rfkey too: a method other than GET gets 4.05 there. */
+/* GET d/rfkey (#59, owner decision 2, 2026-12-08): the network key in use,
+ * as stock, to whichever server asks (tanoclo's nightly RF Key Broadcast,
+ * the tado cloud); 4.04 without an active network (src/bridge_cmd.h). The
+ * key is never logged, and every copy here is wiped. */
+static void on_rfkey(const struct coap_msg *m) {
+    uint8_t key[BRIDGE_CMD_KEY_LEN];
+    uint8_t ack[BRIDGE_CMD_RFKEY_REPLY_MAX];
+    _Static_assert(BRIDGE_CMD_KEY_LEN == CCM_KEY_LEN, "the link's key is the one handed out");
+    bool   have = link_net_key(key);
+    size_t n    = bridge_cmd_rfkey_reply(m, have ? key : NULL, ack, sizeof ack);
+    bool   sent = n != 0u && send_coap(ack, n);
+    mbedtls_platform_zeroize(key, sizeof key);
+    mbedtls_platform_zeroize(ack, sizeof ack);
+    LOG("session: GET /d/rfkey (mid %04x): %s %s",
+        (unsigned)m->mid,
+        have ? "2.05 with the network key (16 bytes, not logged)"
+             : "4.04, no active network (none created yet, or a record this image does not use)",
+        sent ? "sent" : "not sent (send queue full; the server resends)");
+}
+
 static void on_cmd(const struct coap_msg *m, enum bridge_cmd c) {
     char path[24];
     coap_path(m, path, sizeof path);
     if (c == BRIDGE_CMD_RFKEY) {
-        LOG("session: %s /%s (mid %04x): not answered: handing out the network key is an owner "
-            "decision (#59); the server resends it",
-            m->code == COAP_GET ? "GET" : "request",
-            path,
-            (unsigned)m->mid);
+        on_rfkey(m);
         return;
     }
     uint8_t     ack[COAP_REPLY_MAX];

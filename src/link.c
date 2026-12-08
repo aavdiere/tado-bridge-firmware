@@ -36,6 +36,49 @@ static uint32_t down_wait_ms;
 
 static struct link_stats stats;
 
+/* A copy of the key in use for the net task, which answers GET d/rfkey
+ * with it (#59, owner decision 2, link_net_key()). Written only here, by
+ * the radio task, whenever the key is set or cleared; read under a
+ * sequence count (odd while a write is under way), byte by byte with
+ * atomic accesses. The radio task runs above the net task (src/app.c), so a
+ * read can be cut by a write but never a write by a read: a reader that
+ * sees the count change tries again, a few times at most. The link's AES
+ * key schedule holds the same key in RAM anyway (its first round key). */
+static uint32_t pub_seq;
+static uint8_t  pub_key[CCM_KEY_LEN];
+static bool     pub_set;
+
+static void publish_key(const uint8_t *key) {
+    uint32_t s = __atomic_load_n(&pub_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&pub_seq, s + 1u, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    for (unsigned i = 0; i < CCM_KEY_LEN; i++) {
+        __atomic_store_n(&pub_key[i], key ? key[i] : 0u, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&pub_set, key != NULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&pub_seq, s + 2u, __ATOMIC_RELEASE);
+}
+
+bool link_net_key(uint8_t out[CCM_KEY_LEN]) {
+    for (unsigned tries = 0; tries < 4u; tries++) {
+        uint32_t s1  = __atomic_load_n(&pub_seq, __ATOMIC_ACQUIRE);
+        bool     set = __atomic_load_n(&pub_set, __ATOMIC_RELAXED);
+        for (unsigned i = 0; i < CCM_KEY_LEN; i++) {
+            out[i] = __atomic_load_n(&pub_key[i], __ATOMIC_RELAXED);
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t s2 = __atomic_load_n(&pub_seq, __ATOMIC_RELAXED);
+        if (s1 == s2 && (s1 & 1u) == 0u) {
+            if (set) {
+                return true;
+            }
+            break;
+        }
+    }
+    mbedtls_platform_zeroize(out, CCM_KEY_LEN);
+    return false;
+}
+
 /* Scratch for one frame's plaintext and for one message from the server.
  * Radio task only; static because its stack is 2 KB. */
 static uint8_t plain[MAC_FRAME_MAX];
@@ -98,6 +141,7 @@ void link_set_key(uint16_t      pan,
     }
     net_pan = pan;
     ccm_set_key(&net_key, key);
+    publish_key(key);
     csl_restart(first_counter, counter_limit);
     ra_armed = false;
 }
@@ -109,6 +153,7 @@ void link_set_counter_limit(uint32_t counter_limit) {
 void link_clear_key(void) {
     pair_close(); /* a window hands out the key in use: no key, no window */
     ccm_clear_key(&net_key);
+    publish_key(NULL);
     net_pan = MAC_PAN_NONE;
     csl_restart(0, 0);
     ra_armed = false;

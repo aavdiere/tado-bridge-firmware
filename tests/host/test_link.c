@@ -412,14 +412,25 @@ static void test_pairing(uint32_t *now_ms) {
     link_pair_close();
     run_ms(now_ms, 12000);
 
-    /* A new key (a new network) closes a window. */
+    /* A new key (a new network) closes a window; the net task's copy for
+     * GET d/rfkey (#59) follows it. */
+    uint8_t k[16];
+    CHECK(link_net_key(k));
+    CHECK_MEM(k, v_key.p, 16);
     CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     link_set_key(sim_pan, v_key2.p, 1, UINT32_MAX);
     CHECK(!link_pair_active(*now_ms));
     CHECK(!pair_key()->set);
+    CHECK(link_net_key(k));
+    CHECK_MEM(k, v_key2.p, 16);
     CHECK(link_pair_open(joiner, v_key2.p, rnd, *now_ms, PAIR_WINDOW_MS));
     link_clear_key();
     CHECK(!link_pair_active(*now_ms));
+    memset(k, 0xee, sizeof k);
+    CHECK(!link_net_key(k));
+    for (unsigned i = 0; i < sizeof k; i++) {
+        CHECK_EQ(k[i], 0); /* no key: zeroed */
+    }
     sim_pan = MAC_PAN_TADO;
 }
 
@@ -605,9 +616,15 @@ int main(void) {
     CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
     CHECK_EQ(n_wake + n_data + n_bcast, 0);
 
-    /* A record's PAN that no network may have (#43): no key is set. */
+    /* No key: no copy for GET d/rfkey (#59). */
+    uint8_t nk[16];
+    CHECK(!link_net_key(nk));
+
+    /* A record's PAN that no network may have (#43): no key is set, and
+     * none is handed out. */
     link_set_key(0xFFFFu, v_key.p, 500, UINT32_MAX);
     CHECK(!link_ready());
+    CHECK(!link_net_key(nk));
     CHECK_EQ(link_on_frame(f, n, true, now_us, now_ms), LINK_RX_NO_KEY);
     link_set_key(0xFFFEu, v_key.p, 500, UINT32_MAX);
     CHECK(!link_ready());
@@ -615,6 +632,8 @@ int main(void) {
     /* With the key: the uplink is queued for the server with its header. */
     link_set_key(MAC_PAN_TADO, v_key.p, 500, UINT32_MAX);
     CHECK(link_ready());
+    CHECK(link_net_key(nk));
+    CHECK_MEM(nk, v_key.p, 16);
     CHECK_EQ(link_counter(), 500);
     CHECK(link_uplink_room());
     CHECK_EQ(link_on_frame(f, n, true, now_us, now_ms), LINK_RX_FORWARDED);

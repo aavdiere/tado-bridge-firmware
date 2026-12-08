@@ -94,6 +94,14 @@ bool coap_path_is(const struct coap_msg *m, const char *uri);
  * (tanoclo/ws-server/lib/coap-transport.js:237-265). */
 #define COAP_REPLY_MAX (4u + 8u + 2u)
 size_t coap_reply(const struct coap_msg *req, uint8_t code, uint8_t *buf, size_t cap);
+/* The same with a payload after the 0xff marker (none if plen is 0):
+ * COAP_REPLY_MAX + 1 + plen bytes at most. */
+size_t coap_reply_payload(const struct coap_msg *req,
+                          uint8_t                code,
+                          const uint8_t         *payload,
+                          size_t                 plen,
+                          uint8_t               *buf,
+                          size_t                 cap);
 
 /* Block1 option (RFC 7959 2.2): NUM (up to 20 bits), M, SZX (block size
  * 2^(SZX + 4)); a uint of 0-3 bytes. coap_block1() reads the first Block1

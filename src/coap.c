@@ -189,10 +189,20 @@ bool coap_path_is(const struct coap_msg *m, const char *uri) {
 }
 
 size_t coap_reply(const struct coap_msg *req, uint8_t code, uint8_t *buf, size_t cap) {
+    return coap_reply_payload(req, code, NULL, 0, buf, cap);
+}
+
+size_t coap_reply_payload(const struct coap_msg *req,
+                          uint8_t                code,
+                          const uint8_t         *payload,
+                          size_t                 plen,
+                          uint8_t               *buf,
+                          size_t                 cap) {
     struct coap_writer w;
     coap_begin(&w, buf, cap, COAP_ACK, code, req->mid, req->token, req->tkl);
     uint8_t cf = COAP_CF_OCTET_STREAM;
     coap_option(&w, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    coap_payload(&w, payload, plen);
     return w.overflow ? 0u : w.len;
 }
 

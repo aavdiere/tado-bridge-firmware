@@ -3,7 +3,8 @@
  * session. Holds the network key, the CSL coordinator's configuration, the
  * relay state and the two static queues between the radio task and the net
  * task. Hardware independent (no radio, no RTOS calls); the radio task
- * calls it, and the net task uses only the four queue functions marked so.
+ * calls it, and the net task uses only the functions marked so (the
+ * queues and the key copy).
  *
  * Network key and frame counter come from outside: link_set_key() is the
  * interface for the network and counter records (#37) and for pairing
@@ -149,6 +150,13 @@ bool link_downlink_put(const uint8_t *msg, size_t len);
  * until link_uplink_pop(). */
 size_t link_uplink_peek(uint8_t *out, size_t cap);
 void   link_uplink_pop(void);
+
+/* A copy of the network key in use (link_set_key(); cleared by
+ * link_clear_key()), for the answer to GET d/rfkey (#59, owner decision
+ * 2). False, and out zeroed, if no key is set (or, never expected, a
+ * write kept cutting the read). The caller wipes out after use and never
+ * logs it. */
+bool link_net_key(uint8_t out[CCM_KEY_LEN]);
 
 /* IPv4 gateway and DNS server of the bridge, network byte order, for the
  * Router Advertisement (freedo tado/broadcast.go:216-232). */

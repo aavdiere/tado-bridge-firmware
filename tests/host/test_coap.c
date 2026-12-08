@@ -141,8 +141,7 @@ static void test_cmds(void) {
               BRIDGE_CMD_REBOOT,
               stock_reboot_ack,
               sizeof stock_reboot_ack);
-    /* d/rfkey: no answer (returning the key is an owner decision). */
-    check_cmd(stock_rfkey, sizeof stock_rfkey, BRIDGE_CMD_RFKEY, NULL, 0);
+    /* d/rfkey (owner decision 2, 2026-12-08): answered as stock, test_rfkey(). */
 
     /* Other methods, other paths. */
     static const struct {
@@ -155,7 +154,10 @@ static void test_cmds(void) {
         {COAP_GET, "d/reboot", BRIDGE_CMD_METHOD},
         {COAP_PUT, "d/reboot", BRIDGE_CMD_METHOD},
         {COAP_POST, "d/info", BRIDGE_CMD_INFO},
-        {COAP_PUT, "d/rfkey", BRIDGE_CMD_RFKEY},
+        {COAP_PUT, "d/rfkey", BRIDGE_CMD_METHOD},
+        {COAP_POST, "d/rfkey", BRIDGE_CMD_METHOD},
+        {COAP_GET, "d/rfkey", BRIDGE_CMD_RFKEY},
+        {COAP_GET, "d/rfkey/x", BRIDGE_CMD_NONE},
         {COAP_PUT, "d/config", BRIDGE_CMD_NONE},
         {COAP_PUT, "identify", BRIDGE_CMD_NONE},
         {COAP_PUT, "d/identify/x", BRIDGE_CMD_NONE},
@@ -181,6 +183,52 @@ static void test_cmds(void) {
     CHECK_EQ(bridge_cmd_code(BRIDGE_CMD_METHOD), COAP_CODE(4, 5));
     CHECK_EQ(bridge_cmd_code(BRIDGE_CMD_INFO), COAP_NOT_FOUND);
     CHECK_EQ(bridge_cmd_code(BRIDGE_CMD_NONE), 0);
+}
+
+/* GET d/rfkey as the stock bridge answers it, step (c): 68 45 <MID>
+ * <token> c1 2a ff 00 03 10 <16-byte key>, 34 bytes (the stock key's bytes
+ * are not recorded; a made-up key here). */
+static void test_rfkey(void) {
+    static const uint8_t key[16] = {0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+                                    0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f};
+    static const uint8_t want[]  = {0x68, 0x45, 0x7b, 0xea, 0x0e, 0xb4, 0xf1, 0x4e, 0x48,
+                                    0x58, 0x4a, 0x2f, 0xc1, 0x2a, 0xff, 0x00, 0x03, 0x10,
+                                    0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98,
+                                    0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f};
+    /* No network: 4.04, option 12, no payload. */
+    static const uint8_t want_404[] = {
+        0x68, 0x84, 0x7b, 0xea, 0x0e, 0xb4, 0xf1, 0x4e, 0x48, 0x58, 0x4a, 0x2f, 0xc1, 0x2a};
+    struct coap_msg m;
+    CHECK(coap_parse(stock_rfkey, sizeof stock_rfkey, &m));
+    CHECK_EQ(bridge_cmd_of(&m), BRIDGE_CMD_RFKEY);
+    CHECK_EQ(bridge_cmd_code(BRIDGE_CMD_RFKEY), COAP_CONTENT);
+    uint8_t out[BRIDGE_CMD_RFKEY_REPLY_MAX];
+    CHECK_EQ(sizeof want, 34);
+    CHECK_EQ(sizeof want, BRIDGE_CMD_RFKEY_REPLY_MAX); /* an 8-byte token: the largest */
+    size_t n = bridge_cmd_rfkey_reply(&m, key, out, sizeof out);
+    CHECK_EQ(n, sizeof want);
+    CHECK_MEM(out, want, sizeof want);
+    /* Read back as tanoclo would: 2.05, one TLV 0x0003 of 16 bytes. */
+    struct coap_msg a;
+    const uint8_t  *v;
+    size_t          vl;
+    CHECK(coap_parse(out, n, &a));
+    CHECK_EQ(a.type, COAP_ACK);
+    CHECK_EQ(a.code, COAP_CONTENT);
+    CHECK_EQ(a.mid, m.mid);
+    CHECK(tlv_find(a.payload, a.payload_len, BRIDGE_CMD_FID_RFKEY, &v, &vl));
+    CHECK_EQ(vl, 16);
+    CHECK_MEM(v, key, 16);
+    /* Too small a buffer: nothing, and the buffer holds no key bytes. */
+    memset(out, 0xee, sizeof out);
+    CHECK_EQ(bridge_cmd_rfkey_reply(&m, key, out, sizeof out - 1u), 0);
+    for (size_t i = 0; i < sizeof out - 1u; i++) {
+        CHECK_EQ(out[i], 0);
+    }
+    /* No active network. */
+    n = bridge_cmd_rfkey_reply(&m, NULL, out, sizeof out);
+    CHECK_EQ(n, sizeof want_404);
+    CHECK_MEM(out, want_404, sizeof want_404);
 }
 
 /* Paths the bridge must not take for d/config. */
@@ -313,6 +361,7 @@ int main(void) {
     test_push();
     test_stock_answer();
     test_cmds();
+    test_rfkey();
     test_paths();
     test_block1();
     return TEST_REPORT("test_coap");
