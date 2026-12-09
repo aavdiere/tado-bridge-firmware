@@ -171,6 +171,7 @@ static uint32_t             found_full_seen;
  * found the send queue full: it goes on the next pass, and the uplinks
  * wait behind it (session_poll()). */
 static bool     found_held;
+static bool     found_key; /* the built report carries the network key */
 static uint16_t found_mid;
 static uint8_t  found_tok[PAIR_FOUND_TOKEN_LEN];
 /* Copies of the queue's first report sent (or in flight): 0, 1 or 2. The
@@ -785,7 +786,7 @@ static void on_found_answer(const struct coap_msg *m) {
         (unsigned long)(now_ms() - found_tx.first_ms),
         (unsigned)found_tx.sends,
         what[a],
-        again ? "; the second copy in 10 s, as stock" : "");
+        again ? "; the second copy 10 s after the first one's send, as stock" : "");
 }
 
 /* Starts the next copy once the session is ready, resends it on RFC 7252
@@ -830,14 +831,14 @@ static bool found_poll(void) {
             }
             found_mid = mid++;
             rng_bytes(found_tok, sizeof found_tok);
-            found_len    = pair_found_build(found_msg,
-                                            sizeof found_msg,
-                                            found_mid,
-                                            found_tok,
-                                            have_token ? session_token : NULL,
-                                            serial(),
-                                            &r);
-            bool has_key = r.has_key;
+            found_len = pair_found_build(found_msg,
+                                         sizeof found_msg,
+                                         found_mid,
+                                         found_tok,
+                                         have_token ? session_token : NULL,
+                                         serial(),
+                                         &r);
+            found_key = r.has_key;
             if (found_copy == 0u) {
                 report_heard(&rep, r.ipv6, now_ms()); /* a neighbour from now on (#59) */
             }
@@ -849,14 +850,6 @@ static bool found_poll(void) {
                 return false;
             }
             found_copy++;
-            if (found_copy == 1u) {
-                found_again_ms = now_ms() + PAIR_FOUND_AGAIN_MS;
-            }
-            if (!has_key) {
-                LOG("session: POST found (mid %04x): the window had closed before the device's "
-                    "2.04: reported without the network key",
-                    (unsigned)found_mid);
-            }
         }
         if (!send_coap(found_msg, found_len)) {
             if (!found_held) {
@@ -868,11 +861,16 @@ static bool found_poll(void) {
             return true;
         }
         found_held = false;
-        pair_found_tx_start(&found_tx, found_mid, found_tok, now_ms(), rng_u32());
-        LOG("session: POST found (mid %04x, copy %u of 2): the device paired just now, its address "
-            "and the network key (not logged): sent",
+        uint32_t t = now_ms();
+        if (found_copy == 1u) {
+            found_again_ms = t + PAIR_FOUND_AGAIN_MS; /* from this send, as stock */
+        }
+        pair_found_tx_start(&found_tx, found_mid, found_tok, t, rng_u32());
+        LOG("session: POST found (mid %04x, copy %u of 2): the joiner's address and %s: sent",
             (unsigned)found_mid,
-            found_copy);
+            found_copy,
+            found_key ? "the network key (not logged)"
+                      : "no network key (the window closed before the device's 2.04)");
         return false;
     }
     uint32_t waited = found_tx.timeout_ms;
@@ -922,10 +920,11 @@ static void on_rfkey(const struct coap_msg *m) {
     bool   sent = n != 0u && send_coap(ack, n);
     mbedtls_platform_zeroize(key, sizeof key);
     mbedtls_platform_zeroize(ack, sizeof ack);
-    LOG("session: GET /d/rfkey (mid %04x): %s %s",
+    LOG("session: /d/rfkey code %u.%02u (mid %04x): %s %s",
+        (unsigned)(m->code >> 5),
+        (unsigned)(m->code & 31u),
         (unsigned)m->mid,
-        have ? "2.05 with the network key (16 bytes, not logged)"
-             : "4.04, no active network (none created yet, or a record this image does not use)",
+        have ? "2.05, the network key (not logged)" : "4.04, no network key in use",
         sent ? "sent" : "not sent (send queue full; the server resends)");
 }
 
