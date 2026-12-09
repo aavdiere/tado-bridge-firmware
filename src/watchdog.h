@@ -13,9 +13,27 @@
 enum wdg_task { WDG_RADIO = 1u << 0, WDG_NET = 1u << 1, WDG_HOUSEKEEPING = 1u << 2 };
 #define WDG_ALL (WDG_RADIO | WDG_NET | WDG_HOUSEKEEPING)
 
-/* Logs the reset cause from RCC_CSR and clears the flags (RMVF). Call after
- * log_init(). */
+/* Logs the reset cause from RCC_CSR, keeps the word for
+ * watchdog_reset_csr() and clears the flags (RMVF). Call after log_init(),
+ * before the scheduler. The bootloader (src/boot/) never reads or clears
+ * RCC_CSR, so the flags are still those of the reset that started it. */
 void watchdog_log_reset_cause(void);
+/* RCC_CSR as watchdog_log_reset_cause() read it, before RMVF. */
+uint32_t watchdog_reset_csr(void);
+
+/* RCC_CSR reset flags (rm0383.txt, RCC_CSR; checked against libopencm3 in
+ * watchdog.c). */
+#define WDG_CSR_IWDGRSTF (1u << 29)
+#define WDG_CSR_SFTRSTF  (1u << 28)
+
+/* The reset cause as the stock firmware reports it in fw/state TLV 0x0180
+ * (#59; its table at 0x59cd6, ~/ib01-backups/p82/parity-docs/uplink-tlvs.md
+ * section 1): 2 for an IWDG reset, else 4 for a software reset
+ * (SYSRESETREQ: d/reboot, the update's restart, an OpenOCD reset), else 0
+ * (power-on, pin, brown-out). Hardware independent (host test). */
+static inline uint8_t watchdog_stock_reset_code(uint32_t csr) {
+    return (csr & WDG_CSR_IWDGRSTF) ? 2u : (csr & WDG_CSR_SFTRSTF) ? 4u : 0u;
+}
 
 /* Sets DBGMCU_APB1_FZ.DBG_IWDG_STOP (so a halt in the debugger does not
  * reset the board) and starts the IWDG. It cannot be stopped afterwards. */

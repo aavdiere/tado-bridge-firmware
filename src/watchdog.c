@@ -16,10 +16,19 @@
 _Static_assert((4u << IWDG_PR_DIV64) == WDG_PRESCALER_DIV,
                "IWDG_PR_DIV64 does not divide by WDG_PRESCALER_DIV");
 
+_Static_assert(WDG_CSR_IWDGRSTF == RCC_CSR_IWDGRSTF && WDG_CSR_SFTRSTF == RCC_CSR_SFTRSTF,
+               "RCC_CSR reset flags");
+
 static volatile uint32_t alive;
+static uint32_t          reset_csr; /* written once before the scheduler starts */
+
+uint32_t watchdog_reset_csr(void) {
+    return reset_csr;
+}
 
 void watchdog_log_reset_cause(void) {
     uint32_t csr = RCC_CSR;
+    reset_csr    = csr;
     LOG("reset: RCC_CSR %08lx:%s%s%s%s%s%s%s",
         (unsigned long)csr,
         (csr & RCC_CSR_IWDGRSTF) ? " IWDG" : "",

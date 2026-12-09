@@ -334,6 +334,7 @@ add_executable(${BINARY}
     ../src/pair_found.c
     ../src/report.c
     ../src/image_desc.c
+    ../src/build_id.c
     ../src/fwimg.c
     ../src/fwupd.c
     ../src/fwupd_task.c
@@ -395,6 +396,17 @@ target_link_libraries(${BINARY} PRIVATE
     -L${OPENCM3_DIR}/lib
     -lopencm3_${MCU_LIBNAME}
 )
+
+# Build id (#59, src/build_id.h): the commit's first 7 hex digits, made at
+# every build (not only at configure time, which runs once per build
+# directory), rewritten only when it changes.
+set(BUILD_ID_GEN "${CMAKE_BINARY_DIR}/generated/build_id_gen.h")
+add_custom_target(build_id
+    COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${REPO_ROOT} -DOUT=${BUILD_ID_GEN}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/build_id.cmake
+    BYPRODUCTS ${BUILD_ID_GEN}
+    VERBATIM)
+add_dependencies(${BINARY} build_id)
 
 print_section_sizes(${BINARY})
 create_hex_output(${BINARY})

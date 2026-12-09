@@ -3,6 +3,7 @@
  * ENC28J60 and lwIP are set up by the net task (#12, #13). */
 #include "app.h"
 #include "board.h"
+#include "build_id.h"
 #include "cc110l.h"
 #include "clock.h"
 #include "faults.h"
@@ -65,6 +66,10 @@ int main(void) {
         : radio_pair_target_named()
             ? "for the device named in the build only (PAIR_TARGET_EUI64)"
             : "off (no PAIR_TARGET_EUI64 in the build): the pair button opens no window");
+    LOG("tado-bridge: build %s%s (commit from %s)",
+        build_id,
+        build_id_dirty ? ", tree dirty" : "",
+        build_id_from);
     LOG("tado-bridge: Ethernet with lwIP (DHCP, DNS), PA3 entropy and CTR_DRBG, TLS and "
         "WebSocket to tanoclo");
     LOG("image: %lu bytes at %08lx, VTOR %08lx",

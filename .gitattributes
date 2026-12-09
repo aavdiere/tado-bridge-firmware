@@ -1,0 +1,2 @@
+# git archive fills in the commit (cmake/build_id.cmake, #59).
+cmake/commit.txt export-subst
