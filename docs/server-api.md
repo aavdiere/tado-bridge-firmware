@@ -193,6 +193,8 @@ Source: `~/ib01-captures/p82/captureA-findings.md` (outside git), sections 1-12 
 
 **Decided 2026-12-08 (owner; the login and option 12 built 2026-12-08, the rest planned):** stock login (`auth/token` with 0x0260 + 0x0007, no `auth/key`, identity record v3), then `GET time` kept; answer `d/rfkey` always (2.05 + TLV 0x0003); network key in `found`; all six stock uplinks, staged (act, neighbors, err, fw/state and config, sen); WebSocket ping fixed at 30 s (MFL, headers, mask kept); option 12 = 42 on our own requests (token stays non-empty). Details: `stock-capture-results.md`, "Owner decisions (2026-12-08)".
 
+**Built and bench-checked 2026-12-09 [V]:** stock login (identity v3, tanoclo stored the 0x0007 value again), `d/rfkey` answered 2.05 with the key, own uplinks `neighbors` (every 10 s, 2.04) and `err` (flags 00200000 then 00000000, 2.04). Built but not checked on the bench: `act`, WebSocket ping 30 s, key in `found`. Still planned: fw/state, config, sen. Details: `stock-capture-results.md`, "Step 7 (#59), bench check 2026-12-09".
+
 ### Own uplinks (#59, built 2026-12-08) [I]
 
 Owner decision 4 (2026-12-08), first stage: `act`, `neighbors`, `err`. Code: `src/report.c` (hardware independent, host test `tests/host/test_report.c`), fed and sent by `src/session.c`. Each is a CON PUT `d/<serial>/<name>` with our 4-byte token (one per transfer), option 12 = 42, option 2048, a TLV payload; one in flight at a time, resent on the found report's RFC 7252 schedule; any answer (a refusal included) or 5 unanswered sends end it; a session's end drops the one in flight and what was due stays due.
