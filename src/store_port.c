@@ -1,8 +1,10 @@
 /* The store's flash port (#37): src/store.h on the MX25R1635F driver. The
  * address-range guard sits in src/mx25r.c, below this file. Also the
- * update's choice of the driver's writable area (#24, src/fwupd.h). */
+ * update's choice of the driver's writable area (#24, src/fwupd.h) and the
+ * config ETag write's (#59, src/etag.h). */
 #include "store.h"
 
+#include "etag.h"
 #include "fwupd.h"
 #include "mx25r.h"
 
@@ -26,4 +28,8 @@ bool store_port_erase(uint32_t addr) {
 
 void fwupd_port_area(enum fwupd_area a) {
     (void)mx25r_area((enum mx25r_area)a);
+}
+
+void etag_port_area(bool etag) {
+    (void)mx25r_area(etag ? MX25R_AREA_ETAG : MX25R_AREA_RECORDS);
 }

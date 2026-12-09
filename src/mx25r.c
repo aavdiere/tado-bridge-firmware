@@ -7,7 +7,8 @@
  * WRDI 0x04 (:910-947), PP 0x02 (:2306-2343) and SE 0x20 (:2134-2171), and
  * nothing else: no WRSR, no block or chip erase, no WRSCUR. Every PP and SE
  * goes through guard(), which panics outside the area selected with
- * mx25r_area() (src/flash_layout.h: records, boot state or slots, #24).
+ * mx25r_area() (src/flash_layout.h: records, boot state, slots (#24) or
+ * the config ETag record (#59)).
  *
  * Program and erase follow the datasheet's flow with the fail flags
  * (mx25r1635f.txt:1281-1330, Figure 13): WREN, RDSR until WEL = 1, the
@@ -51,7 +52,8 @@ _Static_assert((4u + MX25R_XFER_MAX) * 8u * 1000u / 6000u < 1280u,
                "a flash transaction ends before a frame begun under it is seen");
 
 _Static_assert(MX25R_XFER_MAX <= FLASH_PAGE, "a program stays within one page");
-_Static_assert(FLASH_BOOT_END <= FLASH_SIZE && FLASH_RECORDS_END <= FLASH_SIZE,
+_Static_assert(FLASH_BOOT_END <= FLASH_SIZE && FLASH_RECORDS_END <= FLASH_SIZE
+                   && FLASH_ETAG_END <= FLASH_SIZE,
                "writable areas inside the chip");
 
 /* The hard address-range guard (#37, #24). Everything else in this file is
@@ -59,7 +61,8 @@ _Static_assert(FLASH_BOOT_END <= FLASH_SIZE && FLASH_RECORDS_END <= FLASH_SIZE,
  * write by the store outside the records would destroy an image or the
  * boot state, and a write by the update outside the slots or the boot
  * state could erase the counter log, after which a reboot would reuse
- * frame counters under the network key. The identity sectors lie in no
+ * frame counters under the network key. The config ETag write (#59) is
+ * kept out of the records the same way. The identity sectors lie in no
  * area. */
 static enum mx25r_area area = MX25R_AREA_RECORDS;
 
@@ -77,6 +80,9 @@ static void guard(uint32_t addr, size_t n) {
     } else if (area == MX25R_AREA_SLOTS) {
         lo = FLASH_SLOTS_BEGIN;
         hi = FLASH_SLOTS_END;
+    } else if (area == MX25R_AREA_ETAG) {
+        lo = FLASH_ETAG_BEGIN;
+        hi = FLASH_ETAG_END;
     } else if (area != MX25R_AREA_RECORDS) {
         lo = hi = 0; /* no such area: nothing is writable */
     }

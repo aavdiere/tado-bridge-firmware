@@ -1,8 +1,8 @@
 /* Records in external flash: the slotted record format, which the boot
  * state also uses (#24, src/fwimg.c; this file is linked into the
  * bootloader), the identity record (#21, #39), the network record and the
- * counter log (#37), and the factory reset. See store.h and docs/design.md
- * "Persistent storage (#27)". */
+ * counter log (#37), the config ETag record (#59), and the factory reset.
+ * See store.h and docs/design.md "Persistent storage (#27)". */
 #include "store.h"
 
 #include "flash_layout.h"
@@ -623,6 +623,57 @@ bool store_counter_extend(uint32_t next, uint32_t *limit) {
     }
     *limit = next + STORE_CTR_AHEAD;
     return true;
+}
+
+/* --- Config ETag record (#59) --------------------------------------------- */
+_Static_assert(STORE_ETAG_LEN == 1u + 1u + 2u + STORE_ETAG_MAX, "ETag payload layout");
+_Static_assert(STORE_ETAG_LEN <= STORE_REC_PAYLOAD, "ETag payload fits");
+_Static_assert(sizeof(((struct store_etag *)0)->tag) == STORE_ETAG_MAX, "ETag bytes");
+
+bool store_etag_valid(const struct store_etag *e) {
+    return e->len <= STORE_ETAG_MAX && all_are(e->tag + e->len, STORE_ETAG_MAX - e->len, 0x00);
+}
+
+bool store_etag_same(const struct store_etag *a, const struct store_etag *b) {
+    return a->len == b->len && memcmp(a->tag, b->tag, STORE_ETAG_MAX) == 0;
+}
+
+bool store_etag_load(struct store_etag *out, uint32_t *seq) {
+    uint8_t p[STORE_ETAG_LEN];
+    memset(out, 0, sizeof *out);
+    bool ok = store_slot_load(FLASH_ETAG_A, STORE_ETAG_MAGIC, STORE_ETAG_VERSION, p, sizeof p, seq);
+    if (ok) {
+        out->len = p[0];
+        memcpy(out->tag, p + 4, STORE_ETAG_MAX);
+        ok = p[1] == 0 && p[2] == 0 && p[3] == 0 && store_etag_valid(out);
+        if (!ok) {
+            memset(out, 0, sizeof *out);
+        }
+    }
+    return ok;
+}
+
+bool store_etag_save(const struct store_etag *e, bool *wrote, uint32_t *seq) {
+    *wrote = false;
+    if (!store_etag_valid(e)) {
+        return false;
+    }
+    struct store_etag cur;
+    uint32_t          cur_seq = 0;
+    /* What a boot would load now; none if there is no valid record. */
+    (void)store_etag_load(&cur, &cur_seq);
+    if (store_etag_same(&cur, e)) {
+        return true; /* nothing to change: no erase (wear) */
+    }
+    uint8_t p[STORE_ETAG_LEN] = {0};
+    p[0]                      = e->len;
+    memcpy(p + 4, e->tag, STORE_ETAG_MAX);
+    uint32_t written = 0;
+    *wrote           = true;
+    bool ok =
+        store_slot_write(FLASH_ETAG_A, STORE_ETAG_MAGIC, STORE_ETAG_VERSION, p, sizeof p, &written)
+        && store_etag_load(&cur, seq) && *seq == written && store_etag_same(&cur, e);
+    return ok;
 }
 
 /* --- Factory reset ------------------------------------------------------------- */

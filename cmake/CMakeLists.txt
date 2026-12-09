@@ -301,6 +301,7 @@ add_executable(${BINARY}
     ../src/store.c
     ../src/store_port.c
     ../src/identity.c
+    ../src/etag.c
     ../src/network.c
     ../src/radio.c
     ../src/radio_bringup.c

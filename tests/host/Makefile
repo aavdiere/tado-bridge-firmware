@@ -22,7 +22,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_airtime test_cc110l test_cc110l_off test_store test_identity test_pair test_coap \
          test_mx25r test_button test_pair_led test_boot test_fwupd test_handoff test_pair_remote \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
-         test_relay_ch26 test_session_req test_ws_ping test_report
+         test_relay_ch26 test_session_req test_ws_ping test_report test_etag
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -54,12 +54,16 @@ test_report_SRCS := report.c pair_found.c pair_remote.c coap.c
 test_store_SRCS := store.c
 # Identity record (#21), as the provisioning tool writes it and the boot loads it.
 test_identity_SRCS := store.c
+# Config ETag record (#59): the record against a flash model with power
+# cuts, and the hand-over from the net task to the radio task's writes.
+test_etag_SRCS := etag.c store.c
 # Flash work while frames arrive (#22): the flash driver (included by the
 # test program) and the store above it, against a simulated flash on SPI1
 # and a simulated receiver with random traffic.
 # Also the update's flash operations (#24, src/fwupd.c fwupd_op_run()) on the
-# real driver under traffic, and the driver's writable areas.
-test_mx25r_SRCS := store.c store_port.c fwupd.c fwimg.c
+# real driver under traffic, the driver's writable areas, and the config ETag
+# write (#59) through the real port.
+test_mx25r_SRCS := store.c store_port.c fwupd.c fwimg.c etag.c
 test_mx25r_DEPS := $(SRC)/mx25r.c
 # Bootloader decisions and the image and boot-state formats (#24), against
 # models of the external and internal flash with power cuts.

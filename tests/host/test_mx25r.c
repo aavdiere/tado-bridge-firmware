@@ -25,6 +25,7 @@
  * mx25r1635f.txt:556-557, 968-969), WEL needed for program and erase. */
 #include "../../src/mx25r.c"
 
+#include "etag.h"
 #include "fwupd.h"
 #include "mac.h"
 #include "store.h"
@@ -639,11 +640,12 @@ static void test_fail_flags(void) {
     check_clean();
 }
 
-/* The address guard (#37, #24): one area at a time. In the records area
- * (the default, the store's) nothing below the network sectors (the
+/* The address guard (#37, #24, #59): one area at a time. In the records
+ * area (the default, the store's) nothing below the network sectors (the
  * identity, the slots) or from the boot state on; in the boot-state area
- * only its two sectors; in the slots area only the slots. The identity and
- * everything from 0x108000 up in no area. */
+ * only its two sectors; in the slots area only the slots; in the ETag area
+ * only the two ETag sectors. The identity and everything from 0x10A000 up
+ * in no area. */
 static void test_guard(void) {
     flash_reset_model();
     radio_reset(true);
@@ -653,7 +655,7 @@ static void test_guard(void) {
     bool    p       = false;
     CHECK_EQ(mx25r_area(MX25R_AREA_RECORDS), MX25R_AREA_RECORDS); /* the default */
     static const enum mx25r_area areas[] = {
-        MX25R_AREA_RECORDS, MX25R_AREA_BOOT, MX25R_AREA_SLOTS, (enum mx25r_area)7};
+        MX25R_AREA_RECORDS, MX25R_AREA_BOOT, MX25R_AREA_SLOTS, MX25R_AREA_ETAG, (enum mx25r_area)7};
     for (unsigned i = 0; i < sizeof areas / sizeof areas[0]; i++) {
         (void)mx25r_area(areas[i]);
         PANICS((void)mx25r_erase_sector(FLASH_ID_A), p);
@@ -664,7 +666,7 @@ static void test_guard(void) {
         CHECK(p);
         PANICS((void)mx25r_program(FLASH_ID_A, data, sizeof data), p);
         CHECK(p);
-        PANICS((void)mx25r_erase_sector(FLASH_BOOT_END), p);
+        PANICS((void)mx25r_erase_sector(FLASH_ETAG_END), p);
         CHECK(p);
         PANICS((void)mx25r_erase_sector(FLASH_SIZE - FLASH_SECTOR), p);
         CHECK(p);
@@ -674,27 +676,31 @@ static void test_guard(void) {
     /* Each area's own sectors only. */
     static const struct {
         enum mx25r_area a;
-        uint32_t        ok[3], bad[4];
+        uint32_t        ok[3], bad[5];
     } t[] = {
         {MX25R_AREA_RECORDS,
          {FLASH_NET_A, FLASH_NET_B, FLASH_CTR_B},
          {FLASH_BOOT_A,
           FLASH_SLOT_CAND,
           FLASH_SLOT_PREV + FLASH_SLOT_SIZE - FLASH_SECTOR,
-          FLASH_BOOT_B}},
+          FLASH_BOOT_B,
+          FLASH_ETAG_A}},
         {MX25R_AREA_BOOT,
          {FLASH_BOOT_A, FLASH_BOOT_B, FLASH_BOOT_A},
-         {FLASH_CTR_B, FLASH_NET_A, FLASH_SLOT_CAND, FLASH_SLOT_PREV}},
+         {FLASH_CTR_B, FLASH_NET_A, FLASH_SLOT_CAND, FLASH_SLOT_PREV, FLASH_ETAG_A}},
         {MX25R_AREA_SLOTS,
          {FLASH_SLOT_CAND, FLASH_SLOT_PREV, FLASH_SLOT_PREV + FLASH_SLOT_SIZE - FLASH_SECTOR},
-         {FLASH_NET_A, FLASH_CTR_B, FLASH_BOOT_A, FLASH_BOOT_B}},
+         {FLASH_NET_A, FLASH_CTR_B, FLASH_BOOT_A, FLASH_BOOT_B, FLASH_ETAG_B}},
+        {MX25R_AREA_ETAG,
+         {FLASH_ETAG_A, FLASH_ETAG_B, FLASH_ETAG_A},
+         {FLASH_BOOT_B, FLASH_CTR_B, FLASH_NET_A, FLASH_SLOT_PREV, FLASH_ETAG_END}},
     };
     /* volatile: kept across the longjmp of PANICS() */
     volatile unsigned transactions = fl.transactions;
     CHECK_EQ(transactions, 0); /* everything above refused before the bus */
     for (volatile unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         (void)mx25r_area(t[i].a);
-        for (volatile unsigned k = 0; k < 4; k++) {
+        for (volatile unsigned k = 0; k < 5; k++) {
             PANICS((void)mx25r_erase_sector(t[i].bad[k]), p);
             CHECK(p);
             PANICS((void)mx25r_program(t[i].bad[k] + 16u, data, sizeof data), p);
@@ -728,6 +734,23 @@ static void test_guard(void) {
     o = (struct fwupd_op){.kind = FWUPD_OP_PROGRAM, .addr = FLASH_NET_A, .len = 4, .src = data};
     CHECK(!fwupd_op_run(&o));
     CHECK_EQ(fl.transactions, transactions);
+    /* The config ETag write (#59) through the real port (src/store_port.c):
+     * in the ETag area, the default again after; a wrong area panics. */
+    struct etag_boot_info info;
+    etag_boot(true, &info);
+    CHECK(info.flash && !info.found);
+    static const uint8_t tag[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    CHECK(etag_set(tag, sizeof tag));
+    uint8_t  len = 0;
+    uint32_t seq = 0;
+    PANICS(CHECK_EQ(etag_run(1000u, &len, &seq), ETAG_RUN_WRITTEN), p);
+    CHECK(!p);
+    CHECK(len == 8 && seq == 1);
+    CHECK_EQ(mx25r_area(MX25R_AREA_RECORDS), MX25R_AREA_RECORDS);
+    CHECK_MEM(mem + FLASH_ETAG_A, "ETG1", 4);
+    CHECK_MEM(mem + FLASH_ETAG_A + 16, tag, sizeof tag);
+    struct store_etag e;
+    CHECK(store_etag_load(&e, &seq) && seq == 1 && e.len == 8);
     fl.locks = 0;
 }
 

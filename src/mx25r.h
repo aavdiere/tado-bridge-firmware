@@ -60,15 +60,17 @@ struct mx25r_stats {
 const struct mx25r_stats *mx25r_stats(void);
 
 /* Writable areas (#24). One is selected at a time; the default, and the
- * only one the store (src/store.c) ever runs in, is the records area. The
- * update's flash work (src/fwupd.h, run by the radio task) selects the
- * slots or the boot state for one operation and then the records again.
- * The identity sectors and everything above the boot state are in no
- * area. */
+ * one the store (src/store.c) runs in, is the records area. The update's
+ * flash work (src/fwupd.h, run by the radio task) selects the slots or the
+ * boot state for one operation and then the records again; the config
+ * ETag write (#59, src/etag.c) selects the ETag area for one write and
+ * then the records again. The identity sectors and everything above the
+ * ETag record are in no area. */
 enum mx25r_area {
     MX25R_AREA_RECORDS, /* FLASH_RECORDS_BEGIN..END: network record, counter log */
     MX25R_AREA_BOOT,    /* FLASH_BOOT_BEGIN..END: the boot state record */
     MX25R_AREA_SLOTS,   /* FLASH_SLOTS_BEGIN..END: candidate and previous image */
+    MX25R_AREA_ETAG,    /* FLASH_ETAG_BEGIN..END: the config ETag record (#59) */
 };
 /* Select the area later erases and programs must lie in; returns the one
  * selected before. Radio task only. */

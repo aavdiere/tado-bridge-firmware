@@ -2,7 +2,8 @@
 #define STORE_H
 
 /* Identity record (#21, #39), network record and counter log in external flash
- * (#37), docs/design.md "Slotted records" and "Counter log". Hardware
+ * (#37), config ETag record (#59), docs/design.md "Slotted records" and
+ * "Counter log". Hardware
  * independent: the flash is reached through the three store_port_*
  * functions below (src/store_port.c on the bridge, flash models with power
  * cuts in tests/host/test_store.c and test_identity.c, the sector image in
@@ -213,6 +214,61 @@ bool store_counter_extend(uint32_t next, uint32_t *limit);
  * impossible next > limit)? No flash access: the radio task asks this on
  * every loop pass, to hold the coordinator for the write (#22). */
 bool store_counter_due(uint32_t next, uint32_t limit);
+
+/* --- Config ETag record (#59) --------------------------------------------- */
+/* The ETag of the last config the server sent in answer to
+ * GET d/<IB>/config, sent back with the next GET as stock does (owner
+ * decision 2026-12-09, #59; docs/design.md "Implementation: config ETag
+ * record (#59)"), at FLASH_ETAG_A / FLASH_ETAG_B in its own writable area
+ * (src/flash_layout.h). The stock bridge keeps it as attribute 0x015a,
+ * 8 bytes, in its external-flash configuration page, and clears it to
+ * FF x 8 on a 4.xx answer other than 4.01 (P8.2 research, #59) [D].
+ *
+ * A CoAP ETag is 1 to 8 opaque bytes (RFC 7252 5.10.6, Table 4). len 0
+ * means no ETag: never stored, or cleared. No record, or a damaged one,
+ * also means no ETag: the cost of a lost ETag is one full config transfer
+ * (2.05 instead of 2.03), never a wrong config. Not secret.
+ *
+ * A firmware from before #59 never reads, erases or programs these
+ * sectors (its flash driver has no area there). */
+#define STORE_ETAG_MAGIC   0x31475445u /* "ETG1" */
+#define STORE_ETAG_VERSION 1u
+#define STORE_ETAG_MAX     8u  /* RFC 7252 5.10.6: an ETag is at most 8 bytes */
+#define STORE_ETAG_LEN     12u /* len u8 | 0 u8 | 0 u16 | etag[8], zero after len */
+
+struct store_etag {
+    uint8_t len; /* 0: none */
+    uint8_t tag[STORE_ETAG_MAX];
+};
+
+/* len at most STORE_ETAG_MAX and every byte of tag from len on zero (one
+ * way to write each value, so equal ETags compare equal as structs). */
+bool store_etag_valid(const struct store_etag *e);
+/* Same length and bytes. Both must be valid. */
+bool store_etag_same(const struct store_etag *a, const struct store_etag *b);
+
+/* The newest valid record's ETag (highest seq, slot A on equal seq), true
+ * and *seq set if there is one; otherwise *out is none (len 0) and false.
+ * A record whose payload store_etag_valid() refuses (or with a reserved
+ * byte not zero) gives false, and an older slot is not used in its place,
+ * as for the identity. */
+bool store_etag_load(struct store_etag *out, uint32_t *seq);
+
+/* Make the record hold e, with as few writes as possible (#59, wear: the
+ * sectors are erased only when the ETag really changes):
+ *   - e already what a boot would load (the newest valid record holds e,
+ *     or e is none and there is no valid record): nothing is written,
+ *     *wrote false, true;
+ *   - otherwise one slotted-record write (src/store.h "Power-cut rules"),
+ *     *wrote true, then a load as a boot would do it: true only if the
+ *     newest valid record is the one just written (its seq, *seq) and
+ *     holds e.
+ * False without any flash access for an e store_etag_valid() refuses
+ * (*wrote false). On a write that failed or was cut, a boot loads the old
+ * ETag or the new one, never anything else, or none if the record was
+ * damaged; any of them is safe (see above). Must run with the ETag area
+ * selected on the bridge (src/etag.c). */
+bool store_etag_save(const struct store_etag *e, bool *wrote, uint32_t *seq);
 
 /* --- Factory reset (P6, docs/design.md "Lifecycle") ------------------------- */
 /* Erases both network slots, then, only once both read back blank, both

@@ -1,7 +1,8 @@
 /* Radio task, flash work and update operations: the flash check at boot
  * and on request (#10), the factory reset (P6), the update's flash
- * operations handed over by the update task (#24), and serving the
- * receiver from inside flash work (#22, src/mx25r.h "Radio port"). The
+ * operations handed over by the update task (#24), the config ETag record
+ * (#59, src/etag.h), and serving the receiver from inside flash work (#22,
+ * src/mx25r.h "Radio port"). The
  * radio task owns SPI1, which the flash shares with the radio. Part of the
  * radio task (src/radio.c); the state it shares, src/radio_internal.h. */
 #include "radio.h"
@@ -9,6 +10,7 @@
 #include "radio_internal.h"
 
 #include "cc110l.h"
+#include "etag.h"
 #include "fwupd.h"
 #include "handoff.h"
 #include "log.h"
@@ -160,6 +162,43 @@ void update_op_run(void) {
     }
     handoff_finish(op); /* op->done last: the update task may return at once */
     xTaskNotifyGive(upd_task);
+}
+
+/* The config ETag record (#59): loaded at boot, written at a quiet moment
+ * when the net task has a value the flash does not hold yet (src/etag.h).
+ * Only the ETag's length is logged: the bytes are the server's, and the
+ * length is enough to follow the record. A write is one sector erase and
+ * one record program, as a network record's (#22: the receiver is served
+ * throughout, the coordinator held). */
+void etag_flash_boot(bool flash_ok) {
+    struct etag_boot_info i;
+    etag_boot(flash_ok, &i);
+    if (!i.flash) {
+        LOG("etag: flash not ready: config ETag kept in RAM only, from none");
+    } else if (i.found) {
+        LOG("etag: record seq %lu: %s%u bytes",
+            (unsigned long)i.seq,
+            i.len ? "config ETag of " : "no config ETag (cleared), ",
+            (unsigned)i.len);
+    } else {
+        LOG("etag: no config ETag record at 0x108000/0x109000: no ETag until a config arrives");
+    }
+}
+
+void etag_flash_run(uint32_t now_ms) {
+    uint8_t          len = 0;
+    uint32_t         seq = 0;
+    enum etag_run_rc rc  = etag_run(now_ms, &len, &seq);
+    if (rc == ETAG_RUN_WRITTEN) {
+        LOG("etag: record seq %lu written: %s%u bytes",
+            (unsigned long)seq,
+            len ? "config ETag of " : "config ETag cleared, ",
+            (unsigned)len);
+    } else if (rc == ETAG_RUN_FAILED) {
+        LOG("etag: record write FAILED (config ETag of %u bytes); retry in %u s",
+            (unsigned)len,
+            ETAG_WRITE_GAP_MS / 1000u);
+    }
 }
 
 /* --- Flash work while frames arrive (#22, src/mx25r.h) -------------------------
