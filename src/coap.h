@@ -18,6 +18,7 @@
 #define COAP_GET         COAP_CODE(0, 1)
 #define COAP_POST        COAP_CODE(0, 2)
 #define COAP_PUT         COAP_CODE(0, 3)
+#define COAP_VALID       COAP_CODE(2, 3)
 #define COAP_CHANGED     COAP_CODE(2, 4)
 #define COAP_CONTENT     COAP_CODE(2, 5)
 #define COAP_CONTINUE    COAP_CODE(2, 31) /* RFC 7959 2.9.1 */
@@ -30,8 +31,10 @@
 #define COAP_INTERNAL    COAP_CODE(5, 0)
 #define COAP_UNAVAILABLE COAP_CODE(5, 3)
 
+#define COAP_OPT_ETAG           4u
 #define COAP_OPT_URI_PATH       11u
 #define COAP_OPT_CONTENT_FORMAT 12u
+#define COAP_OPT_BLOCK2         23u /* RFC 7959 2.1 */
 #define COAP_OPT_BLOCK1         27u /* RFC 7959 2.1 */
 /* tanoclo's OPT_VENDOR_2048: the session token from auth/token
  * (tanoclo/ws-server/lib/coap.js:52, docs/server-api.md "Frame"). */
@@ -111,6 +114,12 @@ size_t coap_reply_payload(const struct coap_msg *req,
  * 2^20. */
 bool   coap_block1(const struct coap_msg *m, uint32_t *num, bool *more, unsigned *szx);
 size_t coap_block1_put(uint32_t num, bool more, unsigned szx, uint8_t out[3]);
+/* The first option opt (COAP_OPT_BLOCK1 or COAP_OPT_BLOCK2, the same
+ * encoding; coap_block1_put() encodes either): none, read, or malformed
+ * (longer than 3 bytes, or SZX 7). */
+enum coap_block_rc { COAP_BLOCK_NONE, COAP_BLOCK_OK, COAP_BLOCK_BAD };
+enum coap_block_rc
+coap_block(const struct coap_msg *m, unsigned opt, uint32_t *num, bool *more, unsigned *szx);
 
 /* tado TLV: FID u16 big-endian, length u8, value (tanoclo/docs/coap_tlv.md:183-197). */
 bool tlv_put(uint8_t *buf, size_t cap, size_t *len, uint16_t fid, const void *val, size_t vlen);

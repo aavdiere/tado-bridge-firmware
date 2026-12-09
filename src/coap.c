@@ -206,30 +206,35 @@ size_t coap_reply_payload(const struct coap_msg *req,
     return w.overflow ? 0u : w.len;
 }
 
-bool coap_block1(const struct coap_msg *m, uint32_t *num, bool *more, unsigned *szx) {
+enum coap_block_rc
+coap_block(const struct coap_msg *m, unsigned opt, uint32_t *num, bool *more, unsigned *szx) {
     size_t         pos = 0, vlen;
     unsigned       n   = 0;
     const uint8_t *val;
     while (coap_next_option(m, &pos, &n, &val, &vlen)) {
-        if (n != COAP_OPT_BLOCK1) {
+        if (n != opt) {
             continue;
         }
         if (vlen > 3u) {
-            return false;
+            return COAP_BLOCK_BAD;
         }
         uint32_t v = 0;
         for (size_t i = 0; i < vlen; i++) {
             v = v << 8 | val[i];
         }
         if ((v & 7u) == 7u) {
-            return false; /* SZX 7 is reserved (RFC 7959 2.2) */
+            return COAP_BLOCK_BAD; /* SZX 7 is reserved (RFC 7959 2.2) */
         }
         *num  = v >> 4;
         *more = (v & 8u) != 0;
         *szx  = v & 7u;
-        return true;
+        return COAP_BLOCK_OK;
     }
-    return false;
+    return COAP_BLOCK_NONE;
+}
+
+bool coap_block1(const struct coap_msg *m, uint32_t *num, bool *more, unsigned *szx) {
+    return coap_block(m, COAP_OPT_BLOCK1, num, more, szx) == COAP_BLOCK_OK;
 }
 
 size_t coap_block1_put(uint32_t num, bool more, unsigned szx, uint8_t out[3]) {

@@ -355,6 +355,35 @@ static void test_block1(void) {
     coap_option(&w, COAP_OPT_BLOCK1, "\x5F", 1);
     CHECK(coap_parse(b, w.len, &m));
     CHECK(!coap_block1(&m, &num, &more, &szx));
+    CHECK_EQ(coap_block(&m, COAP_OPT_BLOCK1, &num, &more, &szx), COAP_BLOCK_BAD);
+    CHECK_EQ(coap_block(&m, COAP_OPT_BLOCK2, &num, &more, &szx), COAP_BLOCK_NONE);
+
+    /* Block2 (#59, GET config): the same reader, option 23. tanoclo's 2.05
+     * with ETag and Block2 encodeBlock2(1, 1, 3) after it. */
+    coap_begin(&w, b, sizeof b, COAP_ACK, COAP_CONTENT, 1, (const uint8_t *)"", 0);
+    coap_option(&w, COAP_OPT_ETAG, "\xaa", 1);
+    coap_option(&w, COAP_OPT_BLOCK2, "\x1b", 1);
+    CHECK(coap_parse(b, w.len, &m));
+    CHECK_EQ(coap_block(&m, COAP_OPT_BLOCK2, &num, &more, &szx), COAP_BLOCK_OK);
+    CHECK_EQ(num, 1);
+    CHECK(more);
+    CHECK_EQ(szx, 3);
+    CHECK_EQ(coap_block(&m, COAP_OPT_BLOCK1, &num, &more, &szx), COAP_BLOCK_NONE);
+    CHECK(!coap_block1(&m, &num, &more, &szx));
+    /* An empty Block2 is NUM 0, M 0, SZX 0; 4 bytes or SZX 7 malformed. */
+    coap_begin(&w, b, sizeof b, COAP_ACK, COAP_CONTENT, 1, (const uint8_t *)"", 0);
+    coap_option(&w, COAP_OPT_BLOCK2, "", 0);
+    CHECK(coap_parse(b, w.len, &m));
+    CHECK_EQ(coap_block(&m, COAP_OPT_BLOCK2, &num, &more, &szx), COAP_BLOCK_OK);
+    CHECK(num == 0u && !more && szx == 0u);
+    coap_begin(&w, b, sizeof b, COAP_ACK, COAP_CONTENT, 1, (const uint8_t *)"", 0);
+    coap_option(&w, COAP_OPT_BLOCK2, "\x01\x02\x03\x0E", 4);
+    CHECK(coap_parse(b, w.len, &m));
+    CHECK_EQ(coap_block(&m, COAP_OPT_BLOCK2, &num, &more, &szx), COAP_BLOCK_BAD);
+    coap_begin(&w, b, sizeof b, COAP_ACK, COAP_CONTENT, 1, (const uint8_t *)"", 0);
+    coap_option(&w, COAP_OPT_BLOCK2, "\x0F", 1);
+    CHECK(coap_parse(b, w.len, &m));
+    CHECK_EQ(coap_block(&m, COAP_OPT_BLOCK2, &num, &more, &szx), COAP_BLOCK_BAD);
 }
 
 int main(void) {
