@@ -149,6 +149,8 @@ Status 2026-12-08: 1, 6 and 7 built and host-tested (identity record v3; login a
 
 Status 2026-12-09: 2, 3, 5 and the first stage of 4 (act, neighbors, err) built and host-tested, not yet reviewed or flashed: `d/rfkey` answered (`src/bridge_cmd.c`, key copy `link_net_key()`); found report with option 12 and the key, twice 10 s apart (`src/pair_found.c`); ping every 30 s on a fixed phase (`src/ws_ping.c`); own uplinks (`src/report.c`). `fw/state`, `GET config` and `sen` remain; what each needs: `server-api.md`, "Own uplinks (#59)".
 
+**Owner decisions (2026-12-09, #59):** `GET d/<IB>/config`: send it after the login as stock does, with the ETag of the last config received, kept over reboots in a new storage record (storage-format change, `fw-reviewer`); only log the TLVs of the answer (0x0143, 0x015c, 0x016a, 0x0158, ...), never act on them, never retune the radio from 0x016a. `PUT fw/state`: deferred until the research on each TLV's meaning is done; the owner will be asked again. Both not built yet. Batch-2 review nits fixed in 413c5c2 (found report: second copy timed from the first one's send) and 617131f (found RTT lines, act row, d/rfkey answered).
+
 ### Step 7 (#59), bench check 2026-12-09 [V]
 
 Image of commit 2031f9c (application sha256 `d01591c3...`, 184012 B) on the bench bridge. RTT captures in `~/ib01-captures/v3check/` (outside git).
