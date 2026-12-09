@@ -27,6 +27,7 @@
 
 #include "board.h"
 #include "bridge_cmd.h"
+#include "build_id.h"
 #include "coap.h"
 #include "fault_led.h"
 #include "fwupd_task.h"
@@ -41,6 +42,7 @@
 #include "rng.h"
 #include "session_req.h"
 #include "tls.h"
+#include "watchdog.h"
 #include "ws.h"
 
 #include "FreeRTOS.h"
@@ -180,9 +182,11 @@ static uint8_t  found_tok[PAIR_FOUND_TOKEN_LEN];
 static unsigned found_copy;
 static uint32_t found_again_ms;
 
-/* The bridge's own reports, PUT act, neighbors and err (#59,
- * src/report.h). Net task only. */
+/* The bridge's own reports, PUT act, neighbors, err, fw/state and sen
+ * (#59, src/report.h). Net task only. */
 static struct report rep;
+/* The fw/state fields are taken from the update task's status this often. */
+#define REPORT_FW_EVERY_MS 1000u
 
 /* The serial from the identity record (#21, src/identity.h). Only called
  * once identity_init() has found one. */
@@ -210,7 +214,8 @@ static void set_phase(enum phase p) {
         fw.pending = false;
         report_session(&rep, false, now_ms());
     } else if (p == P_READY && phase != P_READY) {
-        /* Logged in: the neighbors run and an err report start (#59). */
+        /* Logged in: the neighbors run and an err report start, and
+         * fw/state until one was acknowledged since the boot (#59). */
         report_session(&rep, true, now_ms());
     }
     phase   = p;
@@ -993,19 +998,45 @@ static void reboot_poll(void) {
     fwupd_task_restart();
 }
 
-/* --- Own reports, PUT act, neighbors, err (#59, src/report.h) -------------- */
+/* --- Own reports, PUT act, neighbors, err, fw/state, sen (#59, src/report.h) */
 static const char *report_name(enum report_kind k) {
-    return k == REPORT_NEIGHBORS ? "neighbors" : k == REPORT_ACT ? "act" : "err";
+    return k == REPORT_NEIGHBORS ? "neighbors"
+           : k == REPORT_ACT     ? "act"
+           : k == REPORT_FW      ? "fw/state"
+           : k == REPORT_SEN     ? "sen"
+                                 : "err";
 }
 
-/* What the report said, for its log line (no address, no serial). */
+/* What the report said, for its log line (no address, no serial). Versions
+ * as tanoclo shows them, v >> 6 . v & 63. */
 static void report_what(const struct report_out *o, char *b, size_t cap) {
+    const struct report_fw *f = &o->fw;
     switch (o->kind) {
         case REPORT_NEIGHBORS:
             snprintf(b, cap, "%u device(s), %lu block(s)", o->nbrs, (unsigned long)o->blocks);
             break;
         case REPORT_ACT:
             snprintf(b, cap, "pairing %s", o->value ? "on" : "off");
+            break;
+        case REPORT_FW:
+            snprintf(b,
+                     cap,
+                     "run %u.%u/%u cand %u.%u/%u prev %u.%u/%u build %.7s reset %u%s",
+                     (unsigned)(f->run_ver >> 6),
+                     (unsigned)(f->run_ver & 63u),
+                     (unsigned)f->run_st,
+                     (unsigned)(f->cand_ver >> 6),
+                     (unsigned)(f->cand_ver & 63u),
+                     (unsigned)f->cand_st,
+                     (unsigned)(f->prev_ver >> 6),
+                     (unsigned)(f->prev_ver & 63u),
+                     (unsigned)f->prev_st,
+                     f->build,
+                     (unsigned)f->reset,
+                     o->fw_first ? " first" : "");
+            break;
+        case REPORT_SEN:
+            snprintf(b, cap, "0x0160 %lu", (unsigned long)o->value);
             break;
         default:
             snprintf(b, cap, "flags %08lx", (unsigned long)o->value);
@@ -1018,6 +1049,20 @@ static uint32_t report_rnd(void) {
 }
 
 static void report_poll_tx(void) {
+    static uint32_t fw_at;
+    static bool     fw_once;
+    uint32_t        t = now_ms();
+    if (!fw_once || t - fw_at >= REPORT_FW_EVERY_MS) {
+        /* fwupd_info() copies the update task's status in a short critical
+         * section (src/fwupd_task.c): once a second, not every pass. */
+        struct fwupd_info in;
+        struct report_fw  f;
+        fw_once = true;
+        fw_at   = t;
+        fwupd_info(&in);
+        report_fw_from(&f, &in, build_id, watchdog_stock_reset_code(watchdog_reset_csr()));
+        report_fw(&rep, &f);
+    }
     struct report_ctx c = {
         .serial  = serial(),
         .own     = bridge_ipv6,
@@ -1026,7 +1071,7 @@ static void report_poll_tx(void) {
         .rnd     = report_rnd,
     };
     struct report_out o;
-    char              what[48];
+    char              what[96];
     switch (report_poll(&rep, &c, now_ms(), &o)) {
         case REPORT_SEND:
             /* A send the queue refuses is covered by the resends. */
@@ -1063,7 +1108,7 @@ static void on_report_answer(const struct report_out *o) {
     if (!o->done) {
         return; /* 2.31: the next block follows */
     }
-    char what[48];
+    char what[96];
     report_what(o, what, sizeof what);
     LOG("session: PUT %s (mid %04x, %s): %u.%02u after %lu ms (send %u)%s",
         report_name(o->kind),

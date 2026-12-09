@@ -1,10 +1,17 @@
 /* The bridge's own reports (#59). See report.h. */
 #include "report.h"
 
+#include "fwupd.h"
+
 #include <string.h>
 
 _Static_assert(REPORT_TOKEN_LEN == PAIR_FOUND_TOKEN_LEN, "the joiner report's retransmission");
 _Static_assert(REPORT_NBR_PAYLOAD_MAX <= 15u * REPORT_BLOCK, "a Block1 NUM in one byte");
+_Static_assert(REPORT_FW_PAYLOAD_MAX <= REPORT_NBR_PAYLOAD_MAX, "the payload buffer");
+_Static_assert(REPORT_FW_PAYLOAD_MAX <= REPORT_BLOCK, "fw/state: as large as a neighbors block");
+_Static_assert(REPORT_FW_MAJOR <= 1023u && REPORT_FW_MAJOR != 60u && REPORT_FW_MAJOR != 92u,
+               "a major of 10 bits that stock does not use");
+_Static_assert(FWUPD_SLOT_CAND == 0u && FWUPD_SLOT_PREV == 1u, "the slots' order");
 
 const uint16_t report_run_s[REPORT_RUN_LEN] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 120};
 
@@ -15,6 +22,8 @@ static bool reached(uint32_t now_ms, uint32_t at_ms) {
 void report_init(struct report *r, uint32_t now_ms) {
     memset(r, 0, sizeof *r);
     r->empty_since_ms = now_ms;
+    r->boot_ms        = now_ms;
+    r->sen_due        = true; /* the first session after the boot */
 }
 
 /* A device added or gone: a new neighbors run, its first report 10 s on. */
@@ -88,10 +97,100 @@ void report_session(struct report *r, bool ready, uint32_t now_ms) {
         r->err_extra      = r->had_session ? REPORT_ERR_RECONNECT : 0u;
         r->err_not_before = now_ms;
         r->had_session    = true;
+        r->fw_login       = !r->fw_acked;
     } else if (!ready && r->ready) {
         r->ready = false;
+        if (r->kind == REPORT_SEN) {
+            r->sen_due = true; /* cut off: the next session sends it */
+        }
         drop_in_flight(r);
     }
+}
+
+void report_fw(struct report *r, const struct report_fw *f) {
+    r->fw_now = *f;
+}
+
+uint16_t report_fw_version(uint32_t fw_version) {
+    uint32_t base = REPORT_FW_MAJOR << 6;
+    return fw_version <= 0xffffu - base ? (uint16_t)(base + fw_version) : 0xffffu;
+}
+
+static bool same_id(const uint8_t a[FWIMG_ID_LEN], const uint8_t b[FWIMG_ID_LEN]) {
+    return memcmp(a, b, FWIMG_ID_LEN) == 0;
+}
+
+void report_fw_from(struct report_fw        *f,
+                    const struct fwupd_info *in,
+                    const char               build[REPORT_FW_BUILD_LEN],
+                    uint8_t                  reset) {
+    memset(f, 0, sizeof *f);
+    f->known          = in->boot_read && in->slots_read;
+    bool run_ok       = !in->testing;
+    f->run_ver        = report_fw_version(in->run_fw);
+    f->run_st         = (uint8_t)(REPORT_FW_ST_IMAGE | REPORT_FW_ST_ACTIVE
+                                  | (run_ok ? REPORT_FW_ST_CONFIRMED : 0u));
+    uint8_t  st[2]    = {0, 0};
+    uint16_t ver[2]   = {0, 0};
+    bool     has_boot = in->boot.state != FWIMG_BOOT_NONE; /* else no ids */
+    for (unsigned i = 0; i < 2u; i++) {
+        const struct fwupd_slot *sl = &in->slot[i];
+        if (!sl->valid) {
+            continue;
+        }
+        ver[i] = report_fw_version(sl->fw_version);
+        st[i]  = REPORT_FW_ST_IMAGE;
+        bool confirmed =
+            (run_ok && same_id(sl->id, in->run_id))
+            || (has_boot && same_id(sl->id, in->boot.prev_id))
+            || (in->boot.state == FWIMG_BOOT_CONFIRMED && same_id(sl->id, in->boot.cand_id));
+        if (confirmed) {
+            st[i] |= REPORT_FW_ST_CONFIRMED;
+        }
+        if (in->boot.state == FWIMG_BOOT_PENDING && same_id(sl->id, in->boot.cand_id)) {
+            st[i] |= REPORT_FW_ST_PENDING;
+        }
+    }
+    f->cand_ver = ver[FWUPD_SLOT_CAND];
+    f->cand_st  = st[FWUPD_SLOT_CAND];
+    f->prev_ver = ver[FWUPD_SLOT_PREV];
+    f->prev_st  = st[FWUPD_SLOT_PREV];
+    memcpy(f->build, build, REPORT_FW_BUILD_LEN);
+    f->reset = reset;
+}
+
+static bool fw_same(const struct report_fw *a, const struct report_fw *b) {
+    return a->run_ver == b->run_ver && a->cand_ver == b->cand_ver && a->prev_ver == b->prev_ver
+           && a->run_st == b->run_st && a->cand_st == b->cand_st && a->prev_st == b->prev_st
+           && memcmp(a->build, b->build, REPORT_FW_BUILD_LEN) == 0 && a->reset == b->reset;
+}
+
+static void put_u8(uint8_t *out, size_t *len, uint16_t fid, uint8_t v) {
+    (void)tlv_put(out, REPORT_FW_PAYLOAD_MAX, len, fid, &v, 1);
+}
+
+static void put_u16(uint8_t *out, size_t *len, uint16_t fid, uint16_t v) {
+    uint8_t b[2] = {(uint8_t)(v >> 8), (uint8_t)v};
+    (void)tlv_put(out, REPORT_FW_PAYLOAD_MAX, len, fid, b, 2);
+}
+
+size_t
+report_fw_payload(const struct report_fw *f, bool first, uint8_t out[REPORT_FW_PAYLOAD_MAX]) {
+    size_t len = 0;
+    put_u8(out, &len, REPORT_FID_FW_TYPE, REPORT_FW_TYPE);
+    put_u16(out, &len, REPORT_FID_FW_RUN, f->run_ver);
+    put_u8(out, &len, REPORT_FID_FW_RUN_ST, f->run_st);
+    put_u16(out, &len, REPORT_FID_FW_CAND, f->cand_ver);
+    put_u16(out, &len, REPORT_FID_FW_PREV, f->prev_ver);
+    put_u8(out, &len, REPORT_FID_FW_CAND_ST, f->cand_st);
+    put_u8(out, &len, REPORT_FID_FW_PREV_ST, f->prev_st);
+    (void)tlv_put(
+        out, REPORT_FW_PAYLOAD_MAX, &len, REPORT_FID_FW_BUILD, f->build, REPORT_FW_BUILD_LEN);
+    put_u8(out, &len, REPORT_FID_FW_RESET, f->reset);
+    if (first) {
+        put_u8(out, &len, REPORT_FID_FW_FIRST, 1u);
+    }
+    return len;
 }
 
 uint32_t report_err_now(const struct report *r, uint32_t now_ms) {
@@ -163,14 +262,16 @@ static uint32_t blocks_of(size_t plen) {
 
 static void fill_out(const struct report *r, struct report_out *o, uint32_t now_ms) {
     memset(o, 0, sizeof *o);
-    o->kind   = r->kind;
-    o->mid    = r->tx.mid;
-    o->value  = r->value;
-    o->nbrs   = r->nbrs;
-    o->block  = r->block;
-    o->blocks = r->kind == REPORT_NEIGHBORS ? blocks_of(r->plen) : 1u;
-    o->sends  = r->tx.sends;
-    o->ms     = now_ms - r->tx.first_ms;
+    o->fw       = r->fw_sent;
+    o->fw_first = r->fw_first;
+    o->kind     = r->kind;
+    o->mid      = r->tx.mid;
+    o->value    = r->value;
+    o->nbrs     = r->nbrs;
+    o->block    = r->block;
+    o->blocks   = r->kind == REPORT_NEIGHBORS ? blocks_of(r->plen) : 1u;
+    o->sends    = r->tx.sends;
+    o->ms       = now_ms - r->tx.first_ms;
 }
 
 /* Builds and starts the request of r->kind: the block r->block of a
@@ -180,6 +281,8 @@ start(struct report *r, const struct report_ctx *c, uint32_t now_ms, struct repo
     uint16_t    mid  = (*c->mid)++;
     const char *name = r->kind == REPORT_NEIGHBORS ? "neighbors"
                        : r->kind == REPORT_ACT     ? "act"
+                       : r->kind == REPORT_FW      ? "fw/state"
+                       : r->kind == REPORT_SEN     ? "sen"
                                                    : "err";
     size_t      off = 0, n = r->plen;
     bool        more = false;
@@ -224,14 +327,30 @@ static void settle(struct report *r, uint32_t now_ms) {
     } else if (r->kind == REPORT_ERR) {
         r->err_told       = r->value;
         r->err_not_before = now_ms + REPORT_ERR_GAP_MS;
+    } else if (r->kind == REPORT_FW) {
+        r->fw_told       = r->fw_sent;
+        r->fw_told_valid = true;
+        r->fw_login      = false; /* again at the next session start, unless acknowledged */
     }
     drop_in_flight(r);
+}
+
+/* fw/state is due: its fields are known, and no 2.xx came since the boot
+ * and a session start asks for one, or a field changed since the last. */
+static bool fw_due(const struct report *r) {
+    return r->fw_now.known
+           && ((r->fw_login && !r->fw_acked)
+               || (r->fw_told_valid && !fw_same(&r->fw_now, &r->fw_told)));
 }
 
 enum report_do
 report_poll(struct report *r, const struct report_ctx *c, uint32_t now_ms, struct report_out *out) {
     memset(out, 0, sizeof *out);
     expire(r, now_ms);
+    if (r->sen_timer && reached(now_ms, r->sen_at)) {
+        r->sen_timer = false;
+        r->sen_due   = true; /* sent now, or in the next session */
+    }
     if (!r->ready) {
         return REPORT_IDLE;
     }
@@ -264,6 +383,35 @@ report_poll(struct report *r, const struct report_ctx *c, uint32_t now_ms, struc
         r->plen  = report_neighbors_payload(r, c->own, r->payload, &r->nbrs);
         r->block = 0;
         r->value = 0;
+        new_token(r, c->rnd());
+        return start(r, c, now_ms, out);
+    }
+    if (fw_due(r)) {
+        r->kind     = REPORT_FW;
+        r->fw_sent  = r->fw_now;
+        r->fw_first = !r->fw_acked;
+        r->plen     = report_fw_payload(&r->fw_sent, r->fw_first, r->payload);
+        r->value    = 0;
+        r->block    = 0;
+        r->nbrs     = 0;
+        new_token(r, c->rnd());
+        return start(r, c, now_ms, out);
+    }
+    if (r->sen_due) {
+        /* As stock: the next one (900 + uptime mod 300) s after this send. */
+        uint32_t up_s = (now_ms - r->boot_ms) / 1000u;
+        r->sen_due    = false;
+        r->sen_timer  = true;
+        r->sen_at     = now_ms + (REPORT_SEN_BASE_S + up_s % REPORT_SEN_SPREAD_S) * 1000u;
+        r->kind       = REPORT_SEN;
+        r->value      = REPORT_SEN_VALUE;
+        r->payload[0] = (uint8_t)(REPORT_FID_SEN >> 8);
+        r->payload[1] = (uint8_t)REPORT_FID_SEN;
+        r->payload[2] = 1u;
+        r->payload[3] = REPORT_SEN_VALUE;
+        r->plen       = 4u;
+        r->block      = 0;
+        r->nbrs       = 0;
         new_token(r, c->rnd());
         return start(r, c, now_ms, out);
     }
@@ -319,6 +467,9 @@ bool report_answer(struct report         *r,
         return true;
     }
     out->done = true;
+    if (r->kind == REPORT_FW && m->code >> 5 == 2u) {
+        r->fw_acked = true; /* 0x014c no more, and no fw/state at a session start */
+    }
     settle(r, now_ms);
     return true;
 }

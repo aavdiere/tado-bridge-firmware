@@ -2,8 +2,9 @@
 #define REPORT_H
 
 /* The bridge's own reports to the server (#59, owner decision 4,
- * 2026-12-08: the stock bridge's own uplinks, staged; this stage: act,
- * neighbors and err). Hardware independent: the neighbour table, when each
+ * 2026-12-08: the stock bridge's own uplinks, staged; act, neighbors and
+ * err, then fw/state and sen, owner decisions 2026-12-09). Hardware
+ * independent: the neighbour table, when each
  * report is due, its bytes, the Block1 transfer and the reading of the
  * answers (tests/host/test_report.c); src/session.c feeds it and sends.
  *
@@ -23,6 +24,25 @@
  *              (bit 1) about 3 min after a boot with no device, back to 0
  *              when a device joined; 0x00200002 (bit 21 too) in the first
  *              report after a reconnect, then 2 again 5 s later.
+ *   fw/state   0x01a0 = 8, 0x003a (u16), 0x003b (u8), 0x0035 (u16),
+ *              0x0039 (u16), 0x0036 (u8), 0x003c (u8), 0x0210 (7 ASCII
+ *              hex digits), 0x0180 (u8), 0x014c = 1, in this order; right
+ *              after neighbors in the start burst after every boot, none
+ *              after a reconnect without a reboot (capture A sections 2,
+ *              3, 8). From the stock image [D] (parity-docs
+ *              uplink-tlvs.md section 1): versions are major << 6 | minor;
+ *              0x003a/0x003b the running image and its status, 0x0035/
+ *              0x0036 the slot at external 0x000000, 0x0039/0x003c the
+ *              slot at 0x080000; status bits 0 pending, 1 image, 2 active,
+ *              3 confirmed; 0x0210 the first 7 characters of its git hash;
+ *              0x0180 the reset cause (2 IWDG, 4 software, 0 else); 0x014c
+ *              only until the first 2.xx answer since the boot. Sent while
+ *              no 2.xx came since the boot (at each session start), and
+ *              when a field changes.
+ *   sen        0x0160 = 2, a constant in the bridge [D]: at the first
+ *              session after the boot, then (900 + uptime mod 300) s after
+ *              each send, at the next session if none is up [D, V 16.4
+ *              min apart].
  * Ours [I] where stock was not seen:
  *   - The token stays ours, 4 random bytes (stock: TKL 0; owner decision
  *     7), the same for every block of one transfer (tanoclo reassembles
@@ -47,6 +67,17 @@
  *     interrupted one goes again in the next session. None at a login
  *     while the state is the one last reported (stock sent act at one of
  *     two boots).
+ *   - fw/state with our own values (owner decision 1, 2026-12-09):
+ *     versions REPORT_FW_MAJOR << 6 plus our FW_VERSION (report_fw_version()),
+ *     a major stock never uses (stock: 60 and 92); 0x0035/0x0036 our
+ *     candidate slot and 0x0039/0x003c our previous slot (the same
+ *     external addresses as stock's two slots), 0 and 0 when the slot holds
+ *     no valid header; the status bits as report_fw_from() sets them;
+ *     0x0210 our build id (src/build_id.h); 0x0180 from RCC_CSR as stock.
+ *     Not sent before the update task has read the boot state and the
+ *     slot headers (report_fw.known).
+ *   - Order in a burst: neighbors, fw/state, sen, act, err (stock:
+ *     neighbors, fw/state, GET config, sen, act, err).
  *   - One report in flight at a time, retransmitted as RFC 7252 4.2 (the
  *     joiner report's schedule, src/pair_found.h); any answer ends it, a
  *     refusal included (logged); after 5 unanswered sends it is given up.
@@ -63,10 +94,18 @@
  *              row's in_pairing_mode (device-handlers.js:43-80,
  *              db-devices.js:167).
  *   err        handleDeviceError(): 2.04; 0x01a3 stored as field_01a3 and
- *              passed to the mesh recovery (device-handlers.js:236-290). */
+ *              passed to the mesh recovery (device-handlers.js:236-290).
+ *   fw/state   handleDeviceFirmware(): 2.04; updateDeviceFirmware() stores
+ *              0x003a as current_fw_version, 0x0035/0x0039 formatted
+ *              v >> 6 . v & 63, 0x0210 as fw_build_id, the rest raw
+ *              (device-handlers.js:322-341, db-devices.js:187-218).
+ *   sen        handleSensorData(): 2.04, and nothing stored for an IB
+ *              serial (telemetry-handlers.js:28-50). */
 
 #include "coap.h"
 #include "pair_found.h"
+
+struct fwupd_info; /* src/fwupd.h */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -80,6 +119,34 @@
 #define REPORT_FID_NBR_IP6 0x01d2u
 #define REPORT_FID_ACT     0x01fcu
 #define REPORT_FID_ERR     0x01a3u
+
+#define REPORT_FID_FW_TYPE    0x01a0u
+#define REPORT_FID_FW_RUN     0x003au
+#define REPORT_FID_FW_RUN_ST  0x003bu
+#define REPORT_FID_FW_CAND    0x0035u
+#define REPORT_FID_FW_CAND_ST 0x0036u
+#define REPORT_FID_FW_PREV    0x0039u
+#define REPORT_FID_FW_PREV_ST 0x003cu
+#define REPORT_FID_FW_BUILD   0x0210u
+#define REPORT_FID_FW_RESET   0x0180u
+#define REPORT_FID_FW_FIRST   0x014cu
+#define REPORT_FID_SEN        0x0160u
+
+#define REPORT_FW_TYPE 8u /* 0x01a0: stock's constant */
+/* Our versions' major (owner decision 1, 2026-12-09): stock uses 60 and 92,
+ * and the stock formatter prints any version >= 0xa00 as major.minor. */
+#define REPORT_FW_MAJOR        1000u
+#define REPORT_FW_BUILD_LEN    7u
+#define REPORT_FW_ST_PENDING   (1u << 0)
+#define REPORT_FW_ST_IMAGE     (1u << 1)
+#define REPORT_FW_ST_ACTIVE    (1u << 2)
+#define REPORT_FW_ST_CONFIRMED (1u << 3)
+/* The fw/state payload: 4 + 5 + 4 + 5 + 5 + 4 + 4 + 10 + 4 + 4 bytes. */
+#define REPORT_FW_PAYLOAD_MAX 49u
+
+#define REPORT_SEN_VALUE    2u
+#define REPORT_SEN_BASE_S   900u
+#define REPORT_SEN_SPREAD_S 300u
 
 #define REPORT_ERR_NO_DEVICE (1u << 1)
 #define REPORT_ERR_RECONNECT (1u << 21)
@@ -107,6 +174,17 @@ enum report_kind {
     REPORT_NEIGHBORS,
     REPORT_ACT,
     REPORT_ERR,
+    REPORT_FW,
+    REPORT_SEN,
+};
+
+/* The fields of fw/state but 0x01a0 and 0x014c (report_fw_from()). */
+struct report_fw {
+    bool     known; /* the update task has read the boot state and the slot headers */
+    uint16_t run_ver, cand_ver, prev_ver;
+    uint8_t  run_st, cand_st, prev_st;
+    char     build[REPORT_FW_BUILD_LEN];
+    uint8_t  reset;
 };
 
 struct report_nbr {
@@ -129,6 +207,16 @@ struct report {
 
     uint32_t err_told, err_extra, err_not_before;
     bool     err_force;
+
+    /* fw/state: the fields now, as last sent (fw_sent) and as last told
+     * (a report that ended); fw_acked: a 2.xx came since the boot;
+     * fw_login: a session start wants one. */
+    struct report_fw fw_now, fw_sent, fw_told;
+    bool             fw_told_valid, fw_acked, fw_login, fw_first;
+
+    /* sen: due now; the next one at sen_at (sen_timer). */
+    uint32_t boot_ms, sen_at;
+    bool     sen_due, sen_timer;
 
     /* The report in flight (or, for neighbors, the transfer). */
     enum report_kind     kind;
@@ -153,8 +241,10 @@ struct report_out {
     unsigned         nbrs;  /* neighbors: devices in it */
     uint32_t         block, blocks;
     unsigned         sends;
-    uint32_t         ms;   /* since the block's first send */
-    bool             done; /* the report (all its blocks) is over */
+    uint32_t         ms;       /* since the block's first send */
+    bool             done;     /* the report (all its blocks) is over */
+    struct report_fw fw;       /* fw/state: what it said */
+    bool             fw_first; /* fw/state: it carried 0x014c */
 };
 
 /* Boot. now_ms: the millisecond clock (wrap-safe for spans under 24 days). */
@@ -167,6 +257,9 @@ void report_heard(struct report *r, const uint8_t ipv6[16], uint32_t now_ms);
 void report_pairing(struct report *r, bool open);
 /* The session became ready (after the login), or ended. */
 void report_session(struct report *r, bool ready, uint32_t now_ms);
+/* The fw/state fields now (report_fw_from()); a change of a known one
+ * makes fw/state due. */
+void report_fw(struct report *r, const struct report_fw *f);
 
 /* The bytes and context of the next request. */
 struct report_ctx {
@@ -220,6 +313,33 @@ size_t report_build(uint8_t       *out,
                     const uint8_t *session,
                     const uint8_t *payload,
                     size_t         plen);
+
+/* A firmware version as fw/state carries it: REPORT_FW_MAJOR << 6 plus
+ * fw_version (1000.0 for 0, 1000.63 for 63, 1001.0 for 64), 0xffff
+ * (1023.63) above 1535, where that no longer fits 16 bits. */
+uint16_t report_fw_version(uint32_t fw_version);
+
+/* The fw/state fields from the update task's status (src/fwupd.h), the
+ * build id (REPORT_FW_BUILD_LEN characters) and the reset code
+ * (watchdog_stock_reset_code()). Our status bits [I]:
+ *   running (0x003b): image and active always; confirmed unless it is the
+ *     candidate under test (boot state TESTING; no boot state, or any other,
+ *     counts as confirmed): 14 confirmed, 6 under test.
+ *   a slot (0x0036, 0x003c): 0 without a valid header; else image, plus
+ *     confirmed if its image is the running one and that is confirmed, or
+ *     the boot state's previous image (it ran, not under test, when it was
+ *     saved), or its candidate in state CONFIRMED; plus pending if it is the
+ *     candidate of boot state PENDING (installed at the next boot). Never
+ *     active: a slot holds a copy, the image runs from internal flash (stock
+ *     reported 10 for both its slots, one of them its running image's
+ *     source, capture A [V]). */
+void report_fw_from(struct report_fw        *f,
+                    const struct fwupd_info *in,
+                    const char               build[REPORT_FW_BUILD_LEN],
+                    uint8_t                  reset);
+
+/* The fw/state payload, in stock's order; 0x014c = 1 if first. Its length. */
+size_t report_fw_payload(const struct report_fw *f, bool first, uint8_t out[REPORT_FW_PAYLOAD_MAX]);
 
 /* The neighbors payload: 0x01d0 own, then 0x01d1 { 0x01d2 address } per
  * neighbour in the table. Its length; *n: the neighbours in it. */

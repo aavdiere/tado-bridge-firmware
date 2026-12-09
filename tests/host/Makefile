@@ -47,7 +47,7 @@ test_pair_found_SRCS := pair_found.c pair_remote.c coap.c
 test_session_req_SRCS := session_req.c coap.c store.c
 # The WebSocket keepalive (#59): a ping every 30 s on a fixed phase.
 test_ws_ping_SRCS := ws_ping.c
-# The bridge's own reports (#59): neighbors, act, err; bytes against
+# The bridge's own reports (#59): neighbors, act, err, fw/state, sen; bytes against
 # tanoclo's codec, their schedule, Block1, retransmission.
 test_report_SRCS := report.c pair_found.c pair_remote.c coap.c
 # Network record and counter log against a flash model with power cuts (#37).

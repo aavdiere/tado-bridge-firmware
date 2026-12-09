@@ -10,6 +10,7 @@
  * buildAckWithOptions() with Block1 echoed, as sendCoAPAck() sends them. */
 #include "report.h"
 
+#include "fwupd.h"
 #include "test.h"
 
 #include <stdint.h>
@@ -220,9 +221,11 @@ static uint32_t err_value(const struct sent *s) {
  * with 2.04 (2.31 for a block with more); counts the reports of each kind
  * finished and records the last request of each. */
 struct tally {
-    unsigned    nbrs, act, err;
-    struct sent last_nbrs, last_act, last_err;
-    uint32_t    nbrs_at[32];
+    unsigned    nbrs, act, err, fw, sen;
+    struct sent last_nbrs, last_act, last_err, last_fw;
+    uint32_t    nbrs_at[32], sen_at[32];
+    char        order[16][16]; /* the first reports' names, in order */
+    unsigned    n;
 };
 
 static void run(struct report *r, uint32_t *now, uint32_t until, struct tally *t) {
@@ -240,7 +243,24 @@ static void run(struct report *r, uint32_t *now, uint32_t until, struct tally *t
         if (!o.done) {
             continue;
         }
-        if (o.kind == REPORT_NEIGHBORS) {
+        if (t->n < 16u) {
+            memcpy(t->order[t->n], s.name, sizeof s.name);
+        }
+        t->n++;
+        if (o.kind == REPORT_FW) {
+            CHECK_EQ(strcmp(s.name, "state"), 0);
+            t->fw++;
+            t->last_fw = s;
+        } else if (o.kind == REPORT_SEN) {
+            CHECK_EQ(strcmp(s.name, "sen"), 0);
+            CHECK_EQ(s.plen, 4);
+            CHECK(s.payload[0] == 0x01 && s.payload[1] == 0x60 && s.payload[2] == 1
+                  && s.payload[3] == 2);
+            if (t->sen < 32u) {
+                t->sen_at[t->sen] = *now;
+            }
+            t->sen++;
+        } else if (o.kind == REPORT_NEIGHBORS) {
             if (t->nbrs < 32u) {
                 t->nbrs_at[t->nbrs] = *now;
             }
@@ -418,6 +438,9 @@ static void test_retransmit(void) {
     CHECK_EQ(report_poll(&r, &ctx, 0, &o), REPORT_SEND);
     CHECK(answer(&r, COAP_CHANGED, 5, &o));
     CHECK_EQ(report_poll(&r, &ctx, 10, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_SEN);
+    CHECK(answer(&r, COAP_CHANGED, 10, &o));
+    CHECK_EQ(report_poll(&r, &ctx, 10, &o), REPORT_SEND);
     CHECK_EQ(o.kind, REPORT_ERR);
     uint8_t  first[REPORT_COAP_MAX];
     size_t   fl = r.msg_len;
@@ -502,6 +525,310 @@ static void test_full(void) {
     CHECK(has0 && has99 && !has1);
 }
 
+/* --- fw/state and sen (#59, owner decisions 2026-12-09) ------------------------- */
+static size_t unhex(const char *h, uint8_t *out) {
+    size_t n = 0;
+    for (; h[0] && h[1]; h += 2) {
+        unsigned v;
+        CHECK_EQ(sscanf(h, "%2x", &v), 1);
+        out[n++] = (uint8_t)v;
+    }
+    return n;
+}
+
+/* Made-up values: running 1000.0 confirmed, no candidate, previous 1000.5
+ * confirmed, build abc1234, reset 4, first report since the boot. Bytes
+ * from tanoclo's buildRequest() (contentFormat 42, option 2048); its
+ * tlv.decode() reads the ten fields back. */
+static const char fw_req_hex[] =
+    "44031234a1b2c3d4b1640c494231323334353637383930026677057374617465112ae806e7"
+    "0102030405060708ff01a00108003a02fa00003b010e0035020000003902fa0500360100003c010a"
+    "0210076162633132333401800104014c0101";
+static const char sen_req_hex[] =
+    "44031234a1b2c3d4b1640c4942313233343536373839300373656e112ae806e70102030405060708ff"
+    "01600102";
+
+static struct report_fw fw_example(void) {
+    struct report_fw f = {.known    = true,
+                          .run_ver  = 0xfa00,
+                          .run_st   = 14,
+                          .prev_ver = 0xfa05,
+                          .prev_st  = 10,
+                          .reset    = 4};
+    memcpy(f.build, "abc1234", 7);
+    return f;
+}
+
+static void test_fw_bytes(void) {
+    uint8_t want[128], b[REPORT_COAP_MAX], p[REPORT_FW_PAYLOAD_MAX];
+    size_t  wn = unhex(fw_req_hex, want);
+    CHECK_EQ(wn, 95);
+    struct report_fw f = fw_example();
+    CHECK_EQ(report_fw_payload(&f, true, p), REPORT_FW_PAYLOAD_MAX);
+    CHECK_MEM(p, want + wn - REPORT_FW_PAYLOAD_MAX, REPORT_FW_PAYLOAD_MAX);
+    size_t n =
+        report_build(b, sizeof b, 0x1234, tok, SERIAL, "fw/state", false, 0, false, session, p, 49);
+    CHECK_EQ(n, wn);
+    CHECK_MEM(b, want, wn);
+    /* Without 0x014c: the last TLV dropped. */
+    CHECK_EQ(report_fw_payload(&f, false, p), REPORT_FW_PAYLOAD_MAX - 4u);
+    CHECK_MEM(p, want + wn - REPORT_FW_PAYLOAD_MAX, REPORT_FW_PAYLOAD_MAX - 4u);
+    /* The largest: a 16-character serial. */
+    CHECK(report_build(b,
+                       sizeof b,
+                       0x1234,
+                       tok,
+                       "XX12345678901234",
+                       "fw/state",
+                       false,
+                       0,
+                       false,
+                       session,
+                       want + wn - 49u,
+                       49)
+          > 0u);
+    static const uint8_t sen[] = {0x01, 0x60, 0x01, 0x02};
+    wn                         = unhex(sen_req_hex, want);
+    n = report_build(b, sizeof b, 0x1234, tok, SERIAL, "sen", false, 0, false, session, sen, 4);
+    CHECK_EQ(n, wn);
+    CHECK_MEM(b, want, wn);
+
+    /* Versions: major 1000, FW_VERSION the rest; saturated above 1535. */
+    CHECK_EQ(report_fw_version(0), 0xfa00);
+    CHECK_EQ(report_fw_version(63), 0xfa3f);
+    CHECK_EQ(report_fw_version(64), 0xfa40); /* 1001.0 */
+    CHECK_EQ(report_fw_version(1535), 0xffff);
+    CHECK_EQ(report_fw_version(1536), 0xffff);
+    CHECK_EQ(report_fw_version(0xffffffffu), 0xffff);
+}
+
+/* The status bits from the update task's status. */
+static void test_fw_from(void) {
+    static const uint8_t ida[16] = {0xa1}, idb[16] = {0xb2}, idc[16] = {0xc3};
+    struct fwupd_info    in;
+    struct report_fw     f;
+    memset(&in, 0, sizeof in);
+    memcpy(in.run_id, ida, 16);
+    in.run_fw = 3;
+    /* Not known until both the boot state and the slots are read. */
+    report_fw_from(&f, &in, "abc1234", 4);
+    CHECK(!f.known);
+    in.boot_read = true;
+    report_fw_from(&f, &in, "abc1234", 4);
+    CHECK(!f.known);
+    in.slots_read = true;
+    /* Flashed over SWD: no boot state, both slots empty. */
+    report_fw_from(&f, &in, "abc1234", 4);
+    CHECK(f.known);
+    CHECK_EQ(f.run_ver, 0xfa03);
+    CHECK_EQ(f.run_st, 14);
+    CHECK(f.cand_ver == 0 && f.cand_st == 0 && f.prev_ver == 0 && f.prev_st == 0);
+    CHECK_MEM(f.build, "abc1234", 7);
+    CHECK_EQ(f.reset, 4);
+    /* A under test after an update from B: candidate A (image only), A
+     * runs unconfirmed (6), previous B confirmed (10). */
+    in.testing    = true;
+    in.boot.state = FWIMG_BOOT_TESTING;
+    memcpy(in.boot.cand_id, ida, 16);
+    memcpy(in.boot.prev_id, idb, 16);
+    in.slot[FWUPD_SLOT_CAND] = (struct fwupd_slot){.valid = true, .fw_version = 3};
+    memcpy(in.slot[FWUPD_SLOT_CAND].id, ida, 16);
+    in.slot[FWUPD_SLOT_PREV] = (struct fwupd_slot){.valid = true, .fw_version = 2};
+    memcpy(in.slot[FWUPD_SLOT_PREV].id, idb, 16);
+    report_fw_from(&f, &in, "abc1234", 2);
+    CHECK_EQ(f.run_st, 6);
+    CHECK_EQ(f.cand_ver, 0xfa03);
+    CHECK_EQ(f.cand_st, 2);
+    CHECK_EQ(f.prev_ver, 0xfa02);
+    CHECK_EQ(f.prev_st, 10);
+    CHECK_EQ(f.reset, 2);
+    /* Confirmed: 14, 10, 10. */
+    in.testing    = false;
+    in.boot.state = FWIMG_BOOT_CONFIRMED;
+    report_fw_from(&f, &in, "abc1234", 0);
+    CHECK(f.run_st == 14 && f.cand_st == 10 && f.prev_st == 10);
+    /* C written (PENDING): candidate C pending, not confirmed (3); the
+     * previous slot holds A, the running image (10). */
+    in.boot.state = FWIMG_BOOT_PENDING;
+    memcpy(in.boot.cand_id, idc, 16);
+    memcpy(in.boot.prev_id, ida, 16);
+    memcpy(in.slot[FWUPD_SLOT_CAND].id, idc, 16);
+    memcpy(in.slot[FWUPD_SLOT_PREV].id, ida, 16);
+    report_fw_from(&f, &in, "abc1234", 0);
+    CHECK(f.run_st == 14 && f.cand_st == 3 && f.prev_st == 10);
+    /* Rolled back to A: the failed C is an image only. */
+    in.boot.state = FWIMG_BOOT_ROLLED_BACK;
+    report_fw_from(&f, &in, "abc1234", 0);
+    CHECK(f.run_st == 14 && f.cand_st == 2 && f.prev_st == 10);
+    /* A slot without a valid header: 0 and 0. */
+    in.slot[FWUPD_SLOT_CAND].valid = false;
+    report_fw_from(&f, &in, "abc1234", 0);
+    CHECK(f.cand_ver == 0 && f.cand_st == 0);
+}
+
+/* The fw/state payload of the request just built. */
+static bool fw_first_of(const struct sent *s) {
+    CHECK(s->plen == REPORT_FW_PAYLOAD_MAX || s->plen == REPORT_FW_PAYLOAD_MAX - 4u);
+    return s->plen == REPORT_FW_PAYLOAD_MAX;
+}
+
+static void test_fw_timing(void) {
+    struct report    r;
+    struct tally     t   = {0};
+    uint32_t         now = 1000;
+    struct report_fw f   = fw_example();
+    report_init(&r, 0);
+    /* Not known: none, the rest as before. */
+    struct report_fw unknown = f;
+    unknown.known            = false;
+    report_fw(&r, &unknown);
+    report_session(&r, true, now);
+    run(&r, &now, now + 5000u, &t);
+    CHECK_EQ(t.fw, 0);
+    CHECK_EQ(t.sen, 1);
+    /* Known in the same session: sent then, with 0x014c. */
+    report_fw(&r, &f);
+    run(&r, &now, now + 5000u, &t);
+    CHECK_EQ(t.fw, 1);
+    CHECK(fw_first_of(&t.last_fw));
+    /* Acknowledged (2.04 from run()): a reconnect sends none. */
+    report_session(&r, false, now);
+    report_session(&r, true, now);
+    run(&r, &now, now + 5000u, &t);
+    CHECK_EQ(t.fw, 1);
+    /* A field changes: one more, without 0x014c; the same again: none. */
+    f.cand_ver = 0xfa07;
+    f.cand_st  = 10;
+    report_fw(&r, &f);
+    run(&r, &now, now + 5000u, &t);
+    CHECK_EQ(t.fw, 2);
+    CHECK(!fw_first_of(&t.last_fw));
+    CHECK_EQ(t.last_fw.payload[16], 0xfa); /* 0x0035 */
+    CHECK_EQ(t.last_fw.payload[17], 0x07);
+    report_fw(&r, &f);
+    run(&r, &now, now + 5000u, &t);
+    CHECK_EQ(t.fw, 2);
+
+    /* A new boot, the login burst in stock's order. */
+    report_init(&r, 0);
+    memset(&t, 0, sizeof t);
+    now = 1000;
+    report_fw(&r, &f);
+    report_session(&r, true, now);
+    run(&r, &now, now + 1000u, &t);
+    CHECK_EQ(t.n, 4);
+    CHECK_EQ(strcmp(t.order[0], "neighbors"), 0);
+    CHECK_EQ(strcmp(t.order[1], "state"), 0);
+    CHECK_EQ(strcmp(t.order[2], "sen"), 0);
+    CHECK_EQ(strcmp(t.order[3], "err"), 0);
+    CHECK(fw_first_of(&t.last_fw));
+
+    /* Refused (4.04): not acknowledged, so the next session start sends it
+     * again, still with 0x014c; a field change before that sends it too. */
+    report_init(&r, 0);
+    struct report_out o;
+    report_fw(&r, &f);
+    report_session(&r, true, 0);
+    CHECK_EQ(report_poll(&r, &ctx, 0, &o), REPORT_SEND); /* neighbors */
+    CHECK(answer(&r, COAP_CHANGED, 0, &o));
+    CHECK_EQ(report_poll(&r, &ctx, 0, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_FW);
+    CHECK(answer(&r, COAP_NOT_FOUND, 0, &o));
+    CHECK(o.done && o.fw_first);
+    CHECK_EQ(report_poll(&r, &ctx, 0, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_SEN);
+    CHECK(answer(&r, COAP_CHANGED, 0, &o));
+    CHECK_EQ(report_poll(&r, &ctx, 0, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_ERR);
+    CHECK(answer(&r, COAP_CHANGED, 0, &o));
+    CHECK_EQ(report_poll(&r, &ctx, 10, &o), REPORT_IDLE);
+    f.reset = 0;
+    report_fw(&r, &f);
+    CHECK_EQ(report_poll(&r, &ctx, 20, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_FW);
+    CHECK(o.fw_first && o.fw.reset == 0);
+    /* The session ends with it in flight: the next session sends it. */
+    report_session(&r, false, 30);
+    report_session(&r, true, 40);
+    CHECK_EQ(report_poll(&r, &ctx, 40, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_NEIGHBORS);
+    CHECK(answer(&r, COAP_CHANGED, 40, &o));
+    CHECK_EQ(report_poll(&r, &ctx, 40, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_FW);
+    CHECK(o.fw_first);
+    /* Unanswered 5 times: given up, sent again at the next session start. */
+    uint32_t       tt = 40;
+    enum report_do d;
+    while ((d = report_poll(&r, &ctx, tt, &o)) != REPORT_GIVE_UP) {
+        tt += 100u;
+    }
+    CHECK_EQ(o.kind, REPORT_FW);
+    report_session(&r, false, tt);
+    report_session(&r, true, tt);
+    memset(&t, 0, sizeof t);
+    run(&r, &tt, tt + 1000u, &t);
+    CHECK_EQ(t.fw, 1);
+    CHECK(fw_first_of(&t.last_fw));
+    /* Now acknowledged: the next session sends none. */
+    report_session(&r, false, tt);
+    report_session(&r, true, tt);
+    run(&r, &tt, tt + 1000u, &t);
+    CHECK_EQ(t.fw, 1);
+}
+
+static void test_sen(void) {
+    struct report r;
+    struct tally  t = {0};
+    report_init(&r, 0);
+    /* No session for 47 s: sen at the login, then (900 + 47 mod 300) s
+     * later, then (900 + 994 mod 300) s = 994 + 994 s later. */
+    uint32_t now = 47000;
+    report_session(&r, true, now);
+    run(&r, &now, 47000u + 3000000u, &t);
+    CHECK(t.sen >= 3u);
+    CHECK_EQ(t.sen_at[0], 47000u + 10u); /* after the first neighbors */
+    uint32_t up1 = t.sen_at[0] / 1000u;
+    CHECK_EQ(t.sen_at[1] - t.sen_at[0], (REPORT_SEN_BASE_S + up1 % 300u) * 1000u);
+    uint32_t up2 = t.sen_at[1] / 1000u;
+    CHECK_EQ(t.sen_at[2] - t.sen_at[1], (REPORT_SEN_BASE_S + up2 % 300u) * 1000u);
+    for (unsigned i = 1; i < t.sen && i < 32u; i++) {
+        uint32_t gap = t.sen_at[i] - t.sen_at[i - 1u];
+        CHECK(gap >= 900000u && gap < 1200000u); /* 15 to 20 min */
+    }
+    /* Due while no session is up: sent at the next one, right after its
+     * neighbors; a reconnect alone sends none. */
+    uint32_t due =
+        t.sen_at[t.sen - 1u] + (REPORT_SEN_BASE_S + (t.sen_at[t.sen - 1u] / 1000u) % 300u) * 1000u;
+    report_session(&r, false, now);
+    unsigned before = t.sen;
+    run(&r, &now, due + 60000u, &t);
+    CHECK_EQ(t.sen, before);
+    report_session(&r, true, now);
+    uint32_t back = now;
+    run(&r, &now, now + 1000u, &t);
+    CHECK_EQ(t.sen, before + 1u);
+    CHECK_EQ(t.sen_at[before < 32u ? before : 31u] - back, 10u);
+    report_session(&r, false, now);
+    report_session(&r, true, now);
+    run(&r, &now, now + 1000u, &t);
+    CHECK_EQ(t.sen, before + 1u);
+    /* Cut off by the session's end: sent in the next one. */
+    report_init(&r, 0);
+    struct report_out o;
+    report_session(&r, true, 0);
+    CHECK_EQ(report_poll(&r, &ctx, 0, &o), REPORT_SEND);
+    CHECK(answer(&r, COAP_CHANGED, 0, &o));
+    CHECK_EQ(report_poll(&r, &ctx, 0, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_SEN);
+    report_session(&r, false, 10);
+    report_session(&r, true, 20);
+    CHECK_EQ(report_poll(&r, &ctx, 20, &o), REPORT_SEND);
+    CHECK(answer(&r, COAP_CHANGED, 20, &o));
+    CHECK_EQ(report_poll(&r, &ctx, 20, &o), REPORT_SEND);
+    CHECK_EQ(o.kind, REPORT_SEN);
+    CHECK_EQ(o.value, 2);
+}
+
 int main(void) {
     test_bytes();
     test_login_run();
@@ -509,5 +836,9 @@ int main(void) {
     test_blocks();
     test_retransmit();
     test_full();
+    test_fw_bytes();
+    test_fw_from();
+    test_fw_timing();
+    test_sen();
     return TEST_REPORT("test_report");
 }
