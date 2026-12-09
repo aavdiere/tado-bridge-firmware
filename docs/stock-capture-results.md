@@ -161,4 +161,4 @@ Image of commit 2031f9c (application sha256 `d01591c3...`, 184012 B) on the benc
 - **Not checked separately:** WebSocket ping every 30 s, found report with the key.
 - **Lesson:** on this bench prefer the over-the-air path for application images; SWD only for what needs it (`hardware.md`, "Handling").
 
-Point for decision 2 (capture C, 2026-12-08): tanoclo's nightly "RF Key Broadcast" (03:15 UTC) sends `GET d/rfkey` to every connected bridge (`tanoclo/ws-server/lib/cron.js:449-481`; `tanoclo/docs/websocket.md:320`) [D]. Our firmware does not answer it, so that job fails against our bridge every night [I].
+Point for decision 2 (capture C, 2026-12-08): tanoclo's nightly "RF Key Broadcast" (03:15 UTC) sends `GET d/rfkey` to every connected bridge (`tanoclo/ws-server/lib/cron.js:449-481`; `tanoclo/docs/websocket.md:320`) [D]. Our firmware did not answer it before 9ef5d6e, so that job failed against our bridge every night [I]; since 9ef5d6e it answers 2.05 with the network key, bench-checked 2026-12-09 ("Step 7 (#59), bench check 2026-12-09" above) [V].
