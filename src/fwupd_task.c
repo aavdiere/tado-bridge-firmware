@@ -190,6 +190,24 @@ static void restart(void) {
     scb_reset_system(); /* SYSRESETREQ, rm0383.txt:4551-4559; does not return */
 }
 
+/* The slot headers for the fw/state report (#59, src/report.h), read
+ * again when they may have changed; one line when they were. */
+static void log_slots(void) {
+    if (!fwupd_slots_refresh()) {
+        return;
+    }
+    struct fwupd_info in;
+    fwupd_info(&in);
+    char c[17], p[17];
+    fwupd_hex(c, in.slot[FWUPD_SLOT_CAND].id, 8u);
+    fwupd_hex(p, in.slot[FWUPD_SLOT_PREV].id, 8u);
+    LOG("update: slot headers: cand %s fw %lu, prev %s fw %lu",
+        in.slot[FWUPD_SLOT_CAND].valid ? c : "(none)",
+        (unsigned long)in.slot[FWUPD_SLOT_CAND].fw_version,
+        in.slot[FWUPD_SLOT_PREV].valid ? p : "(none)",
+        (unsigned long)in.slot[FWUPD_SLOT_PREV].fw_version);
+}
+
 static void task(void *arg) {
     (void)arg;
     uint32_t t = ms();
@@ -211,6 +229,7 @@ static void task(void *arg) {
         prev,
         fwupd_why());
     uint32_t last_tick = t;
+    log_slots();
     for (;;) {
         if (restart_req) {
             LOG("update: restart asked for (server's d/reboot)");
@@ -244,6 +263,7 @@ static void task(void *arg) {
             if (e == FWUPD_EV_RESTART) {
                 restart();
             }
+            log_slots(); /* after a transfer, or a read that failed before */
         }
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(TICK_MS));
     }

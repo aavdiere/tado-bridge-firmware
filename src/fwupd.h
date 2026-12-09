@@ -170,9 +170,29 @@ enum fwupd_event {
  * boot, FWUPD_EV_RESTART (the image may be a candidate under test). */
 enum fwupd_event fwupd_tick(uint32_t now_ms, bool healthy);
 
+/* An update slot's header, as fwupd_slots_refresh() read it (#59: the
+ * fw/state report, src/report.h). Only the header (magic, CRC-32, fields):
+ * the image behind it is not hashed here. */
+struct fwupd_slot {
+    bool     valid; /* the header parses (fwimg_hdr_parse()) */
+    uint32_t fw_version;
+    uint8_t  id[FWIMG_ID_LEN]; /* the image's id: its SHA-256's first bytes */
+};
+#define FWUPD_SLOT_CAND 0u /* FLASH_SLOT_CAND */
+#define FWUPD_SLOT_PREV 1u /* FLASH_SLOT_PREV */
+
+/* Update task. Reads both slot headers (two reads of FWIMG_HDR_LEN bytes,
+ * no write) if they may have changed since the last read: at the boot and
+ * after every transfer that got past its checks. Not while a transfer
+ * runs (its slots are read again when it ends). True if it read them now;
+ * false if there was nothing to do or a read failed (tried again at the
+ * next call). */
+bool fwupd_slots_refresh(void);
+
 /* For GET b/fw and the log (any task, through fwupd_port_lock()). */
 struct fwupd_info {
     uint8_t           run_id[FWIMG_ID_LEN];
+    uint32_t          run_fw;     /* the running image's descriptor fw_version */
     struct fwimg_boot boot;       /* as last read or written; state NONE if none */
     bool              boot_read;  /* the boot state was read since the boot */
     bool              testing;    /* waiting to confirm the running image */
@@ -181,6 +201,8 @@ struct fwupd_info {
     uint32_t          next;       /* the block expected next */
     uint32_t          blocks;     /* the transfer's last block number */
     uint32_t          healthy_ms; /* towards FWUPD_CONFIRM_MS */
+    bool              slots_read; /* slot[] holds a read made since the boot */
+    struct fwupd_slot slot[2];    /* FWUPD_SLOT_CAND, FWUPD_SLOT_PREV */
 };
 void fwupd_info(struct fwupd_info *out);
 

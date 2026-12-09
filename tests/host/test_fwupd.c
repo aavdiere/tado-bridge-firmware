@@ -1159,6 +1159,48 @@ static void test_status_text(void) {
     CHECK_EQ(strlen(s), 9);
 }
 
+/* The slot headers for the fw/state report (#59): read at the boot, not
+ * during a transfer, again after it; a failed read is tried again. */
+static void test_slots(void) {
+    reset_models();
+    make_image(img_a, SZ_A, 61);
+    make_image(img_b, SZ_B, 62);
+    install_int(img_a, SZ_A);
+    app_boot(0);
+    struct fwupd_info in;
+    fwupd_info(&in);
+    CHECK(!in.slots_read);
+    CHECK(fwupd_slots_refresh());
+    fwupd_info(&in);
+    CHECK(in.slots_read);
+    CHECK(!in.slot[FWUPD_SLOT_CAND].valid && !in.slot[FWUPD_SLOT_PREV].valid); /* stock data */
+    CHECK(!fwupd_slots_refresh());                                             /* nothing changed */
+    CHECK_EQ(send(img_b, SZ_B, 0, 0), FWUPD_CONTINUE);
+    CHECK(!fwupd_slots_refresh()); /* a transfer runs */
+    for (uint32_t n = 1; n <= nblocks(SZ_B); n++) {
+        CHECK_EQ(send(img_b, SZ_B, n, 0), n < nblocks(SZ_B) ? FWUPD_CONTINUE : FWUPD_DONE);
+    }
+    CHECK(fwupd_slots_refresh());
+    fwupd_info(&in);
+    uint8_t ida[FWIMG_ID_LEN], idb[FWIMG_ID_LEN];
+    id_of(img_a, SZ_A, ida);
+    id_of(img_b, SZ_B, idb);
+    CHECK(in.slot[FWUPD_SLOT_CAND].valid && in.slot[FWUPD_SLOT_PREV].valid);
+    CHECK_EQ(in.slot[FWUPD_SLOT_CAND].fw_version, 7); /* block0() */
+    CHECK_EQ(in.slot[FWUPD_SLOT_PREV].fw_version, 0); /* app_boot() */
+    CHECK_MEM(in.slot[FWUPD_SLOT_CAND].id, idb, FWIMG_ID_LEN);
+    CHECK_MEM(in.slot[FWUPD_SLOT_PREV].id, ida, FWIMG_ID_LEN);
+    CHECK_EQ(in.run_fw, 0);
+    /* A read that fails leaves it to the next call. */
+    app_boot(10);
+    m.ops_lost = true;
+    CHECK(!fwupd_slots_refresh());
+    m.ops_lost = false;
+    CHECK(fwupd_slots_refresh());
+    fwupd_info(&in);
+    CHECK(in.slot[FWUPD_SLOT_CAND].valid);
+}
+
 /* --- With the uploader (tests/host/test_upload_tool.sh) ---------------------------
  * --write-image FILE SEED SIZE: a synthetic application image for
  * tools/update/upload.py. --feed-frames IMAGE FRAMES IPV6HEX: the frames
@@ -1256,6 +1298,7 @@ int main(int argc, char **argv) {
     test_largest();
     test_prev_damaged();
     test_status_text();
+    test_slots();
     test_boot_state_unread();
     test_pending_readback();
     return TEST_REPORT("test_fwupd");

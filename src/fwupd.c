@@ -135,6 +135,9 @@ static struct {
     struct fwimg_hdr hdr;
     uint32_t         next, blocks, last_ms, done_ms;
     const char      *why;
+    /* The slot headers (fwupd_slots_refresh()). */
+    bool              slots_read, slots_stale;
+    struct fwupd_slot slot[2];
 } u;
 
 static uint8_t                rbuf[FWUPD_READ_MAX];
@@ -291,6 +294,7 @@ void fwupd_init(const uint8_t *image, uint32_t size, uint32_t fw_version, uint32
     u.img_fw       = fw_version;
     u.boot_ms      = now_ms;
     u.last_tick_ms = now_ms;
+    u.slots_stale  = true;
     mbedtls_sha256_init(&sha);
     if (mbedtls_sha256_starts(&sha, 0) != 0 || mbedtls_sha256_update(&sha, image, size) != 0
         || mbedtls_sha256_finish(&sha, u.run_sha) != 0) {
@@ -355,7 +359,8 @@ start(const uint8_t *data, size_t len, bool more, bool session_ok, uint32_t now_
     if (memcmp(h.sha256, u.run_sha, FWIMG_ID_LEN) == 0) {
         return fail(FWUPD_REFUSED, "this image is the one running");
     }
-    bool saved = false;
+    u.slots_stale = true; /* both slots may be written from here on */
+    bool saved    = false;
     if (!save_running(&saved)) {
         return fail(FWUPD_FAILED, "running image not saved to the previous slot");
     }
@@ -543,10 +548,38 @@ enum fwupd_event fwupd_tick(uint32_t now_ms, bool healthy) {
     return FWUPD_EV_NONE;
 }
 
+/* --- Slot headers (#59) ---------------------------------------------------------- */
+bool fwupd_slots_refresh(void) {
+    static const uint32_t base[2] = {FLASH_SLOT_CAND, FLASH_SLOT_PREV};
+    struct fwupd_slot     s[2];
+    if (!u.slots_stale || u.active) {
+        return false;
+    }
+    for (unsigned i = 0; i < 2u; i++) {
+        uint8_t          raw[FWIMG_HDR_LEN];
+        struct fwimg_hdr h;
+        if (!op_read(base[i], raw, sizeof raw)) {
+            return false;
+        }
+        memset(&s[i], 0, sizeof s[i]);
+        if (fwimg_hdr_parse(raw, &h)) {
+            s[i].valid      = true;
+            s[i].fw_version = h.fw_version;
+            memcpy(s[i].id, h.sha256, FWIMG_ID_LEN);
+        }
+    }
+    u.slots_stale = false;
+    LOCKED(memcpy(u.slot, s, sizeof u.slot); u.slots_read = true);
+    return true;
+}
+
 /* --- Status ------------------------------------------------------------------- */
 void fwupd_info(struct fwupd_info *out) {
     fwupd_port_lock();
     memcpy(out->run_id, u.run_sha, FWIMG_ID_LEN);
+    out->run_fw     = u.img_fw;
+    out->slots_read = u.slots_read;
+    memcpy(out->slot, u.slot, sizeof out->slot);
     out->boot       = u.boot;
     out->boot_read  = u.boot_read;
     out->testing    = u.testing;
