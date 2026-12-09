@@ -105,6 +105,26 @@ The spare paired to the stock bridge (pairing run by the main session; analysis 
 - **Wrap-up:** capture logging stopped 07:37:56, `log_level` back to `info`, node recreated with the P8.2 override 07:38:02; the bridge resumed on local tanoclo at 07:38:11 with the cloud-issued token [V] (C7).
 - **Rows 14 and 23** (`open-questions.md`): row 14 gets the cloud's CON retransmission schedule and MID preservation; row 23 not answered, no firmware traffic in 15 min [V] (C6).
 
+## Step 6 (#58): back to our firmware (2026-12-08/09)
+
+**Internal flash [V].** Bootloader `ed7fce09` + application `71c9d0cc` (#59 batch 1, `fw-reviewer` "safe to flash" 2026-12-07). Whole 128 KB sector writes over the bench SWD link failed in 4 sessions in a row, also after an ST-Link replug and a power cycle (the erase seems to complete, the link drops during the wait or the write). What worked: 4 KB pieces with `flash write_bank` plus an on-target CRC per piece, at 480 kHz; 3 of 28 pieces needed a retry; sector 5 was already blank, so no erase. 480 kHz holds only if the target's reset-start event is overridden (`stm32f4x.cpu configure -event reset-start {adapter speed 480}`); otherwise `reset halt` raises 2000 -> 1800 kHz. The procedure was reviewed by `fw-reviewer` (safe to run) with conditions M1 skip the erase if the sector is blank, L1 `verify_image_checksum` only, L2 check FLASH_CR/SR after an erase error, L3 reset-handler piece written last. Sector 6 keeps patched-stock leftovers (unused; the application ends at 0x0803BC84; it holds no network key). Scripts and logs: `~/ib01-backups/p82-after/`.
+
+**External flash [V].** Restore image = the external flash saved before P8.2, with 0x102000-0x105FFF blank (reviewer condition: no frame-counter reuse). tanoclo's `program_external_flash.tcl` and `dump_external_flash.tcl` abort on a single failed `read_memory` (after about 25 sectors or 166 chunks). A resumable `ext-resume.tcl` (work area 0x20010000, RAM buffer CRC, stub CRC, read-back CRC per 4 KB sector, then a second read-only pass; `fw-reviewer` safe to run) wrote all 2 MB with one retry. An independent two-reads-agree read-back matched the sha256 (24 single-read MISO mismatches in 347 chunks, all resolved by re-reads).
+
+**Server [V].** tanoclo is back on the normal bench configuration (P8.2 override removed, proxy off). Boot 2026-12-08 19:49 UTC: identity v2, no network record, DHCP, TLS 1070 ms, `auth/key` + `auth/token` + `GET time`, session ready after 1100 ms; tx 0.
+
+**Pairing, 2026-12-09 [V].** The owner held PC15 at 07:12:56.99 UTC (capture `~/ib01-captures/pair58b/`; baseline run without a press `~/ib01-captures/pair58/`: tx 0, nothing of ours anywhere).
+- Network seq 1 created on channel 16, PAN abcd; Enhanced Beacon 4056.3 us after the end of the spare's request (n=1; #28 range 2.4-7.4 ms); PAIRED 07:13:12; found 2.03 in 5 ms. Only 1 beacon, and it answered the spare (requests from others: 0).
+- Our ACK 225.9 us median (225.3-226.1, n=22). Bridge +5348 Hz = +6.17 ppm against the dongle, about +0.3 ppm against the stock coordinator.
+- Airtime peak 8869 of 30000 ms/h; acks failed 0; heap minimum 8560 B.
+- Channel 26 (view B, 15.5 % of the window, 142 s of run): 0 frames with our address. The wake-ups there are the stock coordinator's (3993 us step, -21 dBFS, against ours at 4051 us, +1 dBFS). The spare's 52 B broadcasts on 26 occur only before the button press (its own search).
+- Off channel 16: channel-12 copies of our frames are a dongle distortion artefact (coincident within 3 us, 42 dB weaker, 59 kHz deviation against 25.4 kHz). 978 channel-9 bursts while our tx counter was 0 belong to another user.
+- Recommendation **[I]**: lower the SDR gain by about 10 dB or move the dongle (wake-up trains clip it).
+
+**Left loaded on the bench PC (owner-managed, harmless):** nft table `p82_isolate` and the dnsmasq entry `p82-tanoclo.conf`; the owner may remove them.
+
+Step 6 closes #58.
+
 ## Step 7 (#59), first batch
 
 Commits 2a8b359, cd1c89c, e75a3de, 3cee8ac, dba21c2 bring the firmware closer to the stock bridge's observed behaviour (`server-api.md`, "Stock bridge behaviour", "Aligned by #59") **[I]**:
