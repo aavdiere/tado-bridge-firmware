@@ -3,7 +3,9 @@
 
 /* The bridge's own reports to the server (#59, owner decision 4,
  * 2026-12-08: the stock bridge's own uplinks, staged; act, neighbors and
- * err, then fw/state and sen, owner decisions 2026-12-09). Hardware
+ * err, then fw/state, sen and GET config, owner decisions 2026-12-09). The
+ * config request's bytes, its Block2 transfer and the text of its TLVs are
+ * src/config_get.h (log only: nothing acts on a config TLV). Hardware
  * independent: the neighbour table, when each
  * report is due, its bytes, the Block1 transfer and the reading of the
  * answers (tests/host/test_report.c); src/session.c feeds it and sends.
@@ -43,6 +45,9 @@
  *              session after the boot, then (900 + uptime mod 300) s after
  *              each send, at the next session if none is up [D, V 16.4
  *              min apart].
+ *   config     GET (src/config_get.h): right after fw/state in the start
+ *              burst; again while no config was processed since the boot,
+ *              after a failed transfer, and 3600 s after a good one [D].
  * Ours [I] where stock was not seen:
  *   - The token stays ours, 4 random bytes (stock: TKL 0; owner decision
  *     7), the same for every block of one transfer (tanoclo reassembles
@@ -76,8 +81,18 @@
  *     0x0210 our build id (src/build_id.h); 0x0180 from RCC_CSR as stock.
  *     Not sent before the update task has read the boot state and the
  *     slot headers (report_fw.known).
- *   - Order in a burst: neighbors, fw/state, sen, act, err (stock:
- *     neighbors, fw/state, GET config, sen, act, err).
+ *   - Order in a burst: neighbors, fw/state, GET config, sen, act, err, as
+ *     stock.
+ *   - GET config: not before the ETag is known (report_ctx.etag; the radio
+ *     task loads it from the flash at boot, src/etag.h). Due at the first
+ *     session after the boot, at a session start while no config was
+ *     processed since the boot or the last transfer failed, 3600 s after a
+ *     good one (2.03, or all blocks of a 2.05), and REPORT_CFG_RETRY_MIN_S
+ *     after a failed one, doubling up to REPORT_CFG_EVERY_S (stock's wait
+ *     after a failure is not known: its check runs when its timer is not
+ *     running [D]). Cut off by a session's end: again in the next session.
+ *     The answer's ETag goes back to the caller (report_out.etag_do), which
+ *     stores it; the TLVs only to the log.
  *   - One report in flight at a time, retransmitted as RFC 7252 4.2 (the
  *     joiner report's schedule, src/pair_found.h); any answer ends it, a
  *     refusal included (logged); after 5 unanswered sends it is given up.
@@ -103,6 +118,7 @@
  *              serial (telemetry-handlers.js:28-50). */
 
 #include "coap.h"
+#include "config_get.h"
 #include "pair_found.h"
 
 struct fwupd_info; /* src/fwupd.h */
@@ -148,6 +164,12 @@ struct fwupd_info; /* src/fwupd.h */
 #define REPORT_SEN_BASE_S   900u
 #define REPORT_SEN_SPREAD_S 300u
 
+/* GET config: again this long after a good transfer (stock's timer [D]),
+ * and after a failed one first REPORT_CFG_RETRY_MIN_S, doubling up to
+ * REPORT_CFG_EVERY_S [I]. */
+#define REPORT_CFG_EVERY_S     3600u
+#define REPORT_CFG_RETRY_MIN_S 60u
+
 #define REPORT_ERR_NO_DEVICE (1u << 1)
 #define REPORT_ERR_RECONNECT (1u << 21)
 #define REPORT_ERR_GRACE_MS  180000u
@@ -176,6 +198,14 @@ enum report_kind {
     REPORT_ERR,
     REPORT_FW,
     REPORT_SEN,
+    REPORT_CONFIG, /* GET d/<serial>/config */
+};
+
+/* What to do with the stored config ETag after a GET config (src/etag.h). */
+enum report_etag {
+    REPORT_ETAG_KEEP,
+    REPORT_ETAG_SET,   /* report_out.etag, etag_len (1..8 bytes) */
+    REPORT_ETAG_CLEAR, /* the server refused with a 4.xx other than 4.01 */
 };
 
 /* The fields of fw/state but 0x01a0 and 0x014c (report_fw_from()). */
@@ -218,6 +248,17 @@ struct report {
     uint32_t boot_ms, sen_at;
     bool     sen_due, sen_timer;
 
+    /* GET config: cfg_ok a config came since the boot (2.03 or a whole
+     * 2.05); cfg_failed the last transfer failed; due now (cfg_due) or at
+     * cfg_at (cfg_timer); cfg_retry_s the wait after the next failure. The
+     * ETag of the request in flight (block 0 carries it), and the
+     * transfer. */
+    bool              cfg_ok, cfg_failed, cfg_due, cfg_timer;
+    uint32_t          cfg_at, cfg_retry_s;
+    uint8_t           cfg_etag[CONFIG_GET_ETAG_MAX];
+    uint8_t           cfg_etag_len;
+    struct config_get cfg;
+
     /* The report in flight (or, for neighbors, the transfer). */
     enum report_kind     kind;
     struct pair_found_tx tx;
@@ -245,6 +286,17 @@ struct report_out {
     bool             done;     /* the report (all its blocks) is over */
     struct report_fw fw;       /* fw/state: what it said */
     bool             fw_first; /* fw/state: it carried 0x014c */
+    /* GET config: the answer (done), what to do with the stored ETag, the
+     * new one, the length of the one the request carried, the config's
+     * bytes and blocks taken (blocks above), and what was wrong
+     * (CONFIG_GET_BAD). */
+    enum config_get_rc cfg;
+    enum report_etag   etag_do;
+    uint8_t            etag[CONFIG_GET_ETAG_MAX];
+    uint8_t            etag_len, etag_sent;
+    size_t             cfg_len;
+    uint32_t           retry_s; /* GET config failed: again in this many seconds */
+    const char        *why;
 };
 
 /* Boot. now_ms: the millisecond clock (wrap-safe for spans under 24 days). */
@@ -269,6 +321,10 @@ struct report_ctx {
     uint16_t      *mid;     /* the next Message ID; advanced when one is used */
     uint32_t (*rnd)(void);  /* random numbers (a new token, the first timeout), only
                              * called when a request is built */
+    /* The stored config ETag (src/etag.h), only called when GET config is
+     * due: false while it is not known yet (no GET then); *len 0: none.
+     * NULL: no GET config at all. */
+    bool (*etag)(uint8_t tag[CONFIG_GET_ETAG_MAX], uint8_t *len);
 };
 
 enum report_do {

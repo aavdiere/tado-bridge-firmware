@@ -22,13 +22,18 @@
  * b/fw (#24), POST d/I/<serial>/pair (#40, src/pair_remote.h) and
  * d/identify, d/info, d/reboot, d/rfkey as stock (#59, src/bridge_cmd.h). Once
  * ready, it reports each device it paired with POST found (#41,
- * src/pair_found.h). */
+ * src/pair_found.h), and sends its own uplinks as stock, GET d/<IB>/config
+ * among them (#59, src/report.h, src/config_get.h). The config's TLVs are
+ * only logged: nothing here or below acts on them (owner decision
+ * 2026-12-09; never a channel from 0x016a). */
 #include "session.h"
 
 #include "board.h"
 #include "bridge_cmd.h"
 #include "build_id.h"
 #include "coap.h"
+#include "config_get.h"
+#include "etag.h"
 #include "fault_led.h"
 #include "fwupd_task.h"
 #include "identity.h"
@@ -182,8 +187,8 @@ static uint8_t  found_tok[PAIR_FOUND_TOKEN_LEN];
 static unsigned found_copy;
 static uint32_t found_again_ms;
 
-/* The bridge's own reports, PUT act, neighbors, err, fw/state and sen
- * (#59, src/report.h). Net task only. */
+/* The bridge's own reports, PUT act, neighbors, err, fw/state, sen and
+ * GET config (#59, src/report.h). Net task only. */
 static struct report rep;
 /* The fw/state fields are taken from the update task's status this often. */
 #define REPORT_FW_EVERY_MS 1000u
@@ -998,13 +1003,15 @@ static void reboot_poll(void) {
     fwupd_task_restart();
 }
 
-/* --- Own reports, PUT act, neighbors, err, fw/state, sen (#59, src/report.h) */
+/* --- Own reports, PUT act, neighbors, err, fw/state, sen, GET config (#59) --- */
+/* "PUT neighbors", ..., "GET config", for the log. */
 static const char *report_name(enum report_kind k) {
-    return k == REPORT_NEIGHBORS ? "neighbors"
-           : k == REPORT_ACT     ? "act"
-           : k == REPORT_FW      ? "fw/state"
-           : k == REPORT_SEN     ? "sen"
-                                 : "err";
+    return k == REPORT_NEIGHBORS ? "PUT neighbors"
+           : k == REPORT_ACT     ? "PUT act"
+           : k == REPORT_FW      ? "PUT fw/state"
+           : k == REPORT_SEN     ? "PUT sen"
+           : k == REPORT_CONFIG  ? "GET config"
+                                 : "PUT err";
 }
 
 /* What the report said, for its log line (no address, no serial). Versions
@@ -1038,6 +1045,17 @@ static void report_what(const struct report_out *o, char *b, size_t cap) {
         case REPORT_SEN:
             snprintf(b, cap, "0x0160 %lu", (unsigned long)o->value);
             break;
+        case REPORT_CONFIG:
+            /* Only the ETag's length, as the ETag record's log
+             * (docs/design.md "Implementation: config ETag record (#59)"). */
+            snprintf(b,
+                     cap,
+                     "ETag %u B sent, block %lu, %lu block(s) %u B taken",
+                     (unsigned)o->etag_sent,
+                     (unsigned long)o->block,
+                     (unsigned long)o->blocks,
+                     (unsigned)o->cfg_len);
+            break;
         default:
             snprintf(b, cap, "flags %08lx", (unsigned long)o->value);
             break;
@@ -1046,6 +1064,19 @@ static void report_what(const struct report_out *o, char *b, size_t cap) {
 
 static uint32_t report_rnd(void) {
     return rng_u32();
+}
+
+/* The stored config ETag for GET config (src/etag.h): not before the radio
+ * task has loaded it at boot. */
+_Static_assert(CONFIG_GET_ETAG_MAX == STORE_ETAG_MAX, "the ETag record holds any ETag");
+static bool report_etag(uint8_t tag[CONFIG_GET_ETAG_MAX], uint8_t *len) {
+    struct store_etag e;
+    if (!etag_get(&e)) {
+        return false;
+    }
+    *len = e.len;
+    memcpy(tag, e.tag, CONFIG_GET_ETAG_MAX);
+    return true;
 }
 
 static void report_poll_tx(void) {
@@ -1069,6 +1100,7 @@ static void report_poll_tx(void) {
         .session = have_token ? session_token : NULL,
         .mid     = &mid,
         .rnd     = report_rnd,
+        .etag    = report_etag,
     };
     struct report_out o;
     char              what[96];
@@ -1079,7 +1111,7 @@ static void report_poll_tx(void) {
             break;
         case REPORT_RESEND: {
             bool sent = send_coap(rep.msg, rep.msg_len);
-            LOG("session: PUT %s (mid %04x): no answer %lu ms after the first send: send %u of %u "
+            LOG("session: %s (mid %04x): no answer %lu ms after the first send: send %u of %u "
                 "%s",
                 report_name(o.kind),
                 (unsigned)o.mid,
@@ -1089,28 +1121,87 @@ static void report_poll_tx(void) {
                 sent ? "sent" : "not sent (send queue full)");
             break;
         }
-        case REPORT_GIVE_UP:
+        case REPORT_GIVE_UP: {
+            char again[40] = "";
+            if (o.kind == REPORT_CONFIG) {
+                snprintf(
+                    again, sizeof again, "; ETag kept, again in %lu s", (unsigned long)o.retry_s);
+            }
             report_what(&o, what, sizeof what);
-            LOG("session: PUT %s (mid %04x, %s): no answer after %u sends in %lu s: dropped",
+            LOG("session: %s (mid %04x, %s): no answer after %u sends in %lu s: dropped%s",
                 report_name(o.kind),
                 (unsigned)o.mid,
                 what,
                 o.sends,
-                (unsigned long)(o.ms / 1000u));
+                (unsigned long)(o.ms / 1000u),
+                again);
             break;
+        }
         default:
             break;
+    }
+}
+
+/* GET config is over (#59): the ETag stored or cleared as stock
+ * (src/etag.h; the radio task writes it to the flash later), one line, and
+ * the config's TLVs, one line each. LOG ONLY: the TLVs reach nothing but
+ * the log (src/config_get.h), never the radio or its channel. */
+static void on_config_answer(const struct report_out *o) {
+    char etag[32] = "ETag kept";
+    if (o->etag_do == REPORT_ETAG_SET) {
+        bool ok = etag_set(o->etag, o->etag_len);
+        snprintf(etag,
+                 sizeof etag,
+                 "ETag of %u B %s",
+                 (unsigned)o->etag_len,
+                 ok ? "stored" : "NOT stored");
+    } else if (o->etag_do == REPORT_ETAG_CLEAR) {
+        snprintf(etag, sizeof etag, "%s", etag_clear() ? "ETag cleared" : "ETag NOT cleared");
+    }
+    char what[96];
+    report_what(o, what, sizeof what);
+    const char *res       = o->cfg == CONFIG_GET_VALID     ? "config unchanged"
+                            : o->cfg == CONFIG_GET_CONTENT ? "config taken, log only"
+                            : o->cfg == CONFIG_GET_CLEAR   ? "REFUSED"
+                            : o->cfg == CONFIG_GET_IGNORED ? "REFUSED, ignored as stock"
+                                                           : "FAILED: ";
+    char        again[24] = "";
+    if (o->retry_s != 0u) {
+        snprintf(again, sizeof again, "; again in %lu s", (unsigned long)o->retry_s);
+    }
+    LOG("session: GET config (mid %04x, %s): %u.%02u after %lu ms (send %u): %s%s; %s%s",
+        (unsigned)o->mid,
+        what,
+        (unsigned)(o->code >> 5),
+        (unsigned)(o->code & 31u),
+        (unsigned long)o->ms,
+        o->sends,
+        res,
+        o->cfg == CONFIG_GET_BAD ? o->why : "",
+        etag,
+        again);
+    if (o->cfg != CONFIG_GET_CONTENT) {
+        return;
+    }
+    size_t pos = 0;
+    char   tlv_text[80];
+    while (config_get_tlv_line(&rep.cfg, &pos, tlv_text, sizeof tlv_text)) {
+        LOG("session: config TLV %s", tlv_text);
     }
 }
 
 /* The answer to the report in flight: one line when the report is over. */
 static void on_report_answer(const struct report_out *o) {
     if (!o->done) {
-        return; /* 2.31: the next block follows */
+        return; /* 2.31, or a Block2 block with more: the next block follows */
+    }
+    if (o->kind == REPORT_CONFIG) {
+        on_config_answer(o);
+        return;
     }
     char what[96];
     report_what(o, what, sizeof what);
-    LOG("session: PUT %s (mid %04x, %s): %u.%02u after %lu ms (send %u)%s",
+    LOG("session: %s (mid %04x, %s): %u.%02u after %lu ms (send %u)%s",
         report_name(o->kind),
         (unsigned)o->mid,
         what,

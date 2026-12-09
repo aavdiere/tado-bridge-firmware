@@ -12,6 +12,10 @@ _Static_assert(REPORT_FW_PAYLOAD_MAX <= REPORT_BLOCK, "fw/state: as large as a n
 _Static_assert(REPORT_FW_MAJOR <= 1023u && REPORT_FW_MAJOR != 60u && REPORT_FW_MAJOR != 92u,
                "a major of 10 bits that stock does not use");
 _Static_assert(FWUPD_SLOT_CAND == 0u && FWUPD_SLOT_PREV == 1u, "the slots' order");
+_Static_assert(CONFIG_GET_TOKEN_LEN == REPORT_TOKEN_LEN && CONFIG_GET_SESSION == REPORT_SESSION_LEN,
+               "GET config: the same token and session as the other reports");
+_Static_assert(CONFIG_GET_COAP_MAX <= REPORT_COAP_MAX, "GET config: the request buffer");
+_Static_assert(REPORT_CFG_RETRY_MIN_S <= REPORT_CFG_EVERY_S, "the retry's cap");
 
 const uint16_t report_run_s[REPORT_RUN_LEN] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 120};
 
@@ -24,6 +28,8 @@ void report_init(struct report *r, uint32_t now_ms) {
     r->empty_since_ms = now_ms;
     r->boot_ms        = now_ms;
     r->sen_due        = true; /* the first session after the boot */
+    r->cfg_due        = true; /* the first session after the boot */
+    r->cfg_retry_s    = REPORT_CFG_RETRY_MIN_S;
 }
 
 /* A device added or gone: a new neighbors run, its first report 10 s on. */
@@ -98,10 +104,16 @@ void report_session(struct report *r, bool ready, uint32_t now_ms) {
         r->err_not_before = now_ms;
         r->had_session    = true;
         r->fw_login       = !r->fw_acked;
+        if (!r->cfg_ok || r->cfg_failed) {
+            r->cfg_due = true; /* as stock: no config yet, or the last failed */
+        }
     } else if (!ready && r->ready) {
         r->ready = false;
         if (r->kind == REPORT_SEN) {
             r->sen_due = true; /* cut off: the next session sends it */
+        }
+        if (r->kind == REPORT_CONFIG) {
+            r->cfg_due = true; /* cut off: the next session sends it */
         }
         drop_in_flight(r);
     }
@@ -272,6 +284,44 @@ static void fill_out(const struct report *r, struct report_out *o, uint32_t now_
     o->blocks   = r->kind == REPORT_NEIGHBORS ? blocks_of(r->plen) : 1u;
     o->sends    = r->tx.sends;
     o->ms       = now_ms - r->tx.first_ms;
+    if (r->kind == REPORT_CONFIG) {
+        o->block     = r->cfg.num;
+        o->blocks    = r->cfg.blocks;
+        o->cfg_len   = r->cfg.len;
+        o->etag_sent = r->cfg_etag_len;
+        o->why       = "";
+    }
+}
+
+/* GET config is over: a config came (ok), or the transfer failed. */
+static void cfg_end(struct report *r, bool ok, uint32_t now_ms, struct report_out *out) {
+    r->cfg_failed = !ok;
+    r->cfg_timer  = true;
+    if (ok) {
+        r->cfg_ok      = true;
+        r->cfg_retry_s = REPORT_CFG_RETRY_MIN_S;
+        r->cfg_at      = now_ms + REPORT_CFG_EVERY_S * 1000u;
+        return;
+    }
+    out->retry_s = r->cfg_retry_s;
+    r->cfg_at    = now_ms + r->cfg_retry_s * 1000u;
+    r->cfg_retry_s =
+        r->cfg_retry_s >= REPORT_CFG_EVERY_S / 2u ? REPORT_CFG_EVERY_S : r->cfg_retry_s * 2u;
+}
+
+/* The report is over (answered or given up): what it said is now told. */
+static void settle(struct report *r, uint32_t now_ms) {
+    if (r->kind == REPORT_ACT) {
+        r->act_told = r->value != 0u;
+    } else if (r->kind == REPORT_ERR) {
+        r->err_told       = r->value;
+        r->err_not_before = now_ms + REPORT_ERR_GAP_MS;
+    } else if (r->kind == REPORT_FW) {
+        r->fw_told       = r->fw_sent;
+        r->fw_told_valid = true;
+        r->fw_login      = false; /* again at the next session start, unless acknowledged */
+    }
+    drop_in_flight(r);
 }
 
 /* Builds and starts the request of r->kind: the block r->block of a
@@ -291,22 +341,40 @@ start(struct report *r, const struct report_ctx *c, uint32_t now_ms, struct repo
         n    = r->plen - off < REPORT_BLOCK ? r->plen - off : REPORT_BLOCK;
         more = off + n < r->plen;
     }
-    r->msg_len = report_build(r->msg,
-                              sizeof r->msg,
-                              mid,
-                              r->token,
-                              c->serial,
-                              name,
-                              r->kind == REPORT_NEIGHBORS,
-                              r->block,
-                              more,
-                              c->session,
-                              r->payload + off,
-                              n);
+    if (r->kind == REPORT_CONFIG) {
+        /* The ETag with block 0 only (src/config_get.h). */
+        r->msg_len = config_get_build(r->msg,
+                                      sizeof r->msg,
+                                      mid,
+                                      r->token,
+                                      c->serial,
+                                      r->cfg_etag,
+                                      r->cfg.num == 0u ? r->cfg_etag_len : 0u,
+                                      r->cfg.num,
+                                      r->cfg.szx,
+                                      c->session);
+    } else {
+        r->msg_len = report_build(r->msg,
+                                  sizeof r->msg,
+                                  mid,
+                                  r->token,
+                                  c->serial,
+                                  name,
+                                  r->kind == REPORT_NEIGHBORS,
+                                  r->block,
+                                  more,
+                                  c->session,
+                                  r->payload + off,
+                                  n);
+    }
     pair_found_tx_start(&r->tx, mid, r->token, now_ms, c->rnd());
     fill_out(r, out, now_ms);
     if (r->msg_len == 0u) {
-        /* Never: REPORT_COAP_MAX holds the largest (host test). */
+        /* Never: REPORT_COAP_MAX holds the largest (host test). A GET
+         * config still counts as failed, so that it is asked again. */
+        if (r->kind == REPORT_CONFIG) {
+            cfg_end(r, false, now_ms, out);
+        }
         r->kind = REPORT_NONE;
         return REPORT_IDLE;
     }
@@ -320,19 +388,31 @@ static void new_token(struct report *r, uint32_t rnd) {
     r->token[3] = (uint8_t)(rnd >> 24);
 }
 
-/* The report is over (answered or given up): what it said is now told. */
-static void settle(struct report *r, uint32_t now_ms) {
-    if (r->kind == REPORT_ACT) {
-        r->act_told = r->value != 0u;
-    } else if (r->kind == REPORT_ERR) {
-        r->err_told       = r->value;
-        r->err_not_before = now_ms + REPORT_ERR_GAP_MS;
-    } else if (r->kind == REPORT_FW) {
-        r->fw_told       = r->fw_sent;
-        r->fw_told_valid = true;
-        r->fw_login      = false; /* again at the next session start, unless acknowledged */
+/* The answer to a GET config block (report_answer()). */
+static bool
+cfg_answer(struct report *r, const struct coap_msg *m, uint32_t now_ms, struct report_out *out) {
+    enum config_get_rc rc = config_get_answer(&r->cfg, m);
+    out->cfg              = rc;
+    out->blocks           = r->cfg.blocks;
+    out->cfg_len          = r->cfg.len;
+    out->why              = r->cfg.why;
+    if (rc == CONFIG_GET_NEXT) {
+        r->block      = r->cfg.num;
+        r->next_block = true; /* asked for on the next poll, with a new Message ID */
+        return true;
     }
+    out->done = true;
+    bool ok   = rc == CONFIG_GET_VALID || rc == CONFIG_GET_CONTENT;
+    if (rc == CONFIG_GET_CONTENT && r->cfg.etag_len != 0u) {
+        out->etag_do  = REPORT_ETAG_SET;
+        out->etag_len = r->cfg.etag_len;
+        memcpy(out->etag, r->cfg.etag, r->cfg.etag_len);
+    } else if (rc == CONFIG_GET_CLEAR) {
+        out->etag_do = REPORT_ETAG_CLEAR;
+    }
+    cfg_end(r, ok, now_ms, out);
     drop_in_flight(r);
+    return true;
 }
 
 /* fw/state is due: its fields are known, and no 2.xx came since the boot
@@ -351,6 +431,10 @@ report_poll(struct report *r, const struct report_ctx *c, uint32_t now_ms, struc
         r->sen_timer = false;
         r->sen_due   = true; /* sent now, or in the next session */
     }
+    if (r->cfg_timer && reached(now_ms, r->cfg_at)) {
+        r->cfg_timer = false;
+        r->cfg_due   = true; /* sent now, or in the next session */
+    }
     if (!r->ready) {
         return REPORT_IDLE;
     }
@@ -366,6 +450,11 @@ report_poll(struct report *r, const struct report_ctx *c, uint32_t now_ms, struc
             case PAIR_FOUND_GIVE_UP:
                 fill_out(r, out, now_ms);
                 out->done = true;
+                if (r->kind == REPORT_CONFIG) {
+                    out->cfg = CONFIG_GET_BAD;
+                    out->why = "no answer";
+                    cfg_end(r, false, now_ms, out);
+                }
                 settle(r, now_ms);
                 return REPORT_GIVE_UP;
             default:
@@ -394,6 +483,21 @@ report_poll(struct report *r, const struct report_ctx *c, uint32_t now_ms, struc
         r->value    = 0;
         r->block    = 0;
         r->nbrs     = 0;
+        new_token(r, c->rnd());
+        return start(r, c, now_ms, out);
+    }
+    if (r->cfg_due && c->etag && c->etag(r->cfg_etag, &r->cfg_etag_len)) {
+        if (r->cfg_etag_len > CONFIG_GET_ETAG_MAX) {
+            r->cfg_etag_len = 0; /* never (src/etag.h): sent without one */
+        }
+        r->cfg_due   = false;
+        r->cfg_timer = false;
+        r->kind      = REPORT_CONFIG;
+        r->value     = 0;
+        r->block     = 0;
+        r->nbrs      = 0;
+        r->plen      = 0;
+        config_get_begin(&r->cfg);
         new_token(r, c->rnd());
         return start(r, c, now_ms, out);
     }
@@ -460,7 +564,10 @@ bool report_answer(struct report         *r,
     fill_out(r, out, now_ms);
     out->code    = m->code;
     r->tx.active = false;
-    bool more    = r->kind == REPORT_NEIGHBORS && (size_t)(r->block + 1u) * REPORT_BLOCK < r->plen;
+    if (r->kind == REPORT_CONFIG) {
+        return cfg_answer(r, m, now_ms, out);
+    }
+    bool more = r->kind == REPORT_NEIGHBORS && (size_t)(r->block + 1u) * REPORT_BLOCK < r->plen;
     if (more && m->type == COAP_ACK && m->code == COAP_CONTINUE) {
         r->block++;
         r->next_block = true; /* sent on the next poll, with a new Message ID */

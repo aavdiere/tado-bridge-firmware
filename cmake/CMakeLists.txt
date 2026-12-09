@@ -334,6 +334,7 @@ add_executable(${BINARY}
     ../src/pair_remote.c
     ../src/pair_found.c
     ../src/report.c
+    ../src/config_get.c
     ../src/image_desc.c
     ../src/build_id.c
     ../src/fwimg.c

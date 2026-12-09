@@ -22,7 +22,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_airtime test_cc110l test_cc110l_off test_store test_identity test_pair test_coap \
          test_mx25r test_button test_pair_led test_boot test_fwupd test_handoff test_pair_remote \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
-         test_relay_ch26 test_session_req test_ws_ping test_report test_etag
+         test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -49,7 +49,11 @@ test_session_req_SRCS := session_req.c coap.c store.c
 test_ws_ping_SRCS := ws_ping.c
 # The bridge's own reports (#59): neighbors, act, err, fw/state, sen; bytes against
 # tanoclo's codec, their schedule, Block1, retransmission.
-test_report_SRCS := report.c pair_found.c pair_remote.c coap.c
+test_report_SRCS := report.c config_get.c pair_found.c pair_remote.c coap.c
+# GET d/<IB>/config (#59): request bytes and Block2 answers against tanoclo's
+# codec, the edge cases of the transfer, the TLV text (log only), and its
+# schedule among the own reports (ETag per answer code, the hourly timer).
+test_config_get_SRCS := report.c config_get.c pair_found.c pair_remote.c coap.c
 # Network record and counter log against a flash model with power cuts (#37).
 test_store_SRCS := store.c
 # Identity record (#21), as the provisioning tool writes it and the boot loads it.
@@ -135,6 +139,7 @@ run: $(addprefix $(OUT)/,$(TESTS)) identity-tool
 	./test_identity_tool.sh $(IDENTITY_TOOL) $(OUT)/identity-tool || fail=1; \
 	./test_upload_tool.sh $(OUT)/test_fwupd $(OUT)/upload-tool || fail=1; \
 	./test_channel_build.sh $(OUT)/channel-build || fail=1; \
+	./test_config_isolation.sh $(OUT)/config-isolation || fail=1; \
 	if [ $$fail = 0 ]; then echo "host tests: all passed"; else echo "host tests: FAILED"; exit 1; fi
 
 .PHONY: identity-tool
