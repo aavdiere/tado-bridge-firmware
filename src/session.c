@@ -1313,8 +1313,8 @@ static void on_message(const uint8_t *d, size_t n) {
             }
 #endif
             down_not_ours++;
-            LOG("session: downlink for a device (mid %04x, /%s): not a device of our network (no "
-                "frame under our key, no pairing, in this boot): not relayed, nothing sent",
+            LOG("session: downlink for a device (mid %04x, /%s): not a device of our network "
+                "(nothing heard from it in this boot): not relayed, nothing sent",
                 (unsigned)m.mid,
                 path);
             return;
