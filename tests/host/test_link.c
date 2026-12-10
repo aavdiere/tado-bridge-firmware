@@ -23,8 +23,7 @@ static unsigned dl_calls;
 static uint8_t  dl_ipv6[16];
 static bool     dl_paired;
 
-void devlist_heard(const uint8_t ipv6[16], bool paired, uint32_t now_ms) {
-    (void)now_ms;
+void devlist_heard(const uint8_t ipv6[16], bool paired) {
     dl_calls++;
     memcpy(dl_ipv6, ipv6, 16);
     dl_paired = paired;

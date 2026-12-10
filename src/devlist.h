@@ -104,12 +104,17 @@ void devlist_publish(void);
  * store_devlist_entry_ok()). No flash access: called by src/link.c,
  * possibly from inside flash work (src/mx25r.h serves the radio between
  * status polls). */
-void devlist_heard(const uint8_t ipv6[16], bool paired, uint32_t now_ms);
+void devlist_heard(const uint8_t ipv6[16], bool paired);
 
 /* A write is wanted and may start now (see "Writes and wear" above). No
  * flash access. While true, the radio task holds the coordinator for the
- * write, as for its other flash work. */
-bool devlist_due(uint32_t now_ms);
+ * write, as for its other flash work. pairing: an exchange with a joiner
+ * goes on (link_pair_engaged()); then only a paired device's write is
+ * due, and the one waiting for DEVLIST_GAP_MS (a device first heard by an
+ * uplink) waits until the exchange is over, so that its sector erase
+ * (up to 240 ms with the coordinator held) never delays the exchange's
+ * advertisement pair or d/pair (fw-reviewer L1 of #61). */
+bool devlist_due(uint32_t now_ms, bool pairing);
 
 enum devlist_run_rc {
     DEVLIST_RUN_IDLE,    /* nothing due */
@@ -117,11 +122,11 @@ enum devlist_run_rc {
     DEVLIST_RUN_WRITTEN, /* written and read back as a boot would read it */
     DEVLIST_RUN_FAILED,  /* the write failed; tried again after DEVLIST_GAP_MS */
 };
-/* At a quiet moment, if devlist_due(): writes the list as it is (devices
+/* At a quiet moment, if devlist_due(now_ms, pairing): writes the list as it is (devices
  * added during the write go in a later one), in the device list area
  * (selected for the write only, the records again after). *n: the devices
  * written, *seq: the record's seq (WRITTEN). */
-enum devlist_run_rc devlist_run(uint32_t now_ms, unsigned *n, uint32_t *seq);
+enum devlist_run_rc devlist_run(uint32_t now_ms, bool pairing, unsigned *n, uint32_t *seq);
 
 /* Factory reset (src/network.c network_factory_reset()): nothing is added
  * or written from now on, and both slots are erased in the device list

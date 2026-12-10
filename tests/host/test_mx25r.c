@@ -768,9 +768,9 @@ static void test_guard(void) {
     uint8_t id[STORE_DEVLIST_ID] = {9, 8, 7, 6, 5, 4, 3, 2};
     CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
     static const uint8_t dev[16] = {0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0x1B, 0xC5, 1, 2, 3, 4, 5};
-    devlist_heard(dev, true, 2000u);
+    devlist_heard(dev, true);
     unsigned n = 0;
-    PANICS(CHECK_EQ(devlist_run(2000u, &n, &seq), DEVLIST_RUN_WRITTEN), p);
+    PANICS(CHECK_EQ(devlist_run(2000u, false, &n, &seq), DEVLIST_RUN_WRITTEN), p);
     CHECK(!p);
     CHECK(n == 1 && seq == 1);
     CHECK_EQ(mx25r_area(MX25R_AREA_RECORDS), MX25R_AREA_RECORDS);

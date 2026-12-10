@@ -244,10 +244,10 @@ void devlist_flash_publish(uint32_t now_ms) {
         s.bound ? "" : "; no network active: nothing is added");
 }
 
-void devlist_flash_run(uint32_t now_ms) {
+void devlist_flash_run(uint32_t now_ms, bool pairing) {
     unsigned            n   = 0;
     uint32_t            seq = 0;
-    enum devlist_run_rc rc  = devlist_run(now_ms, &n, &seq);
+    enum devlist_run_rc rc  = devlist_run(now_ms, pairing, &n, &seq);
     if (rc == DEVLIST_RUN_WRITTEN) {
         LOG("devlist: record seq %lu written: %u devices", (unsigned long)seq, n);
     } else if (rc == DEVLIST_RUN_FAILED) {

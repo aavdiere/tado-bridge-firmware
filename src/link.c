@@ -344,7 +344,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                     (void)pair_found_post(up.ipv6, hk ? k : NULL);
                     mbedtls_platform_zeroize(k, sizeof k);
                     members_heard(&members, up.ipv6, now_ms);
-                    devlist_heard(up.ipv6, true, now_ms); /* written at once (#61) */
+                    devlist_heard(up.ipv6, true); /* written at once (#61) */
                     return LINK_RX_PAIRED;
                 }
                 case PAIR_REPLY_OTHER:
@@ -359,7 +359,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                 return LINK_RX_DROPPED;
             }
             members_heard(&members, up.ipv6, now_ms);
-            devlist_heard(up.ipv6, false, now_ms); /* written within DEVLIST_GAP_MS (#61) */
+            devlist_heard(up.ipv6, false); /* written within DEVLIST_GAP_MS (#61) */
             return LINK_RX_FORWARDED;
         }
         case RELAY_UP_HELD:

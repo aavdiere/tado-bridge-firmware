@@ -227,7 +227,7 @@ void etag_flash_run(uint32_t now_ms);
  * line, only when the list was full for a device. */
 void devlist_flash_boot(bool flash_ok, uint32_t now_ms);
 void devlist_flash_publish(uint32_t now_ms);
-void devlist_flash_run(uint32_t now_ms);
+void devlist_flash_run(uint32_t now_ms, bool pairing);
 void devlist_flash_minute(void);
 
 #endif

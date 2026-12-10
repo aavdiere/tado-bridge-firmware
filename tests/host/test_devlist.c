@@ -86,7 +86,7 @@ bool store_port_program(uint32_t addr, const uint8_t *src, size_t n) {
     if (fm.heard_in_write) {
         const uint8_t *a  = fm.heard_in_write;
         fm.heard_in_write = NULL;
-        devlist_heard(a, false, 0);
+        devlist_heard(a, false);
     }
     for (size_t i = 0; i < n; i++) {
         CHECK_EQ(mem[addr + i], 0xFF); /* never programmed twice without an erase */
@@ -707,9 +707,9 @@ static void test_module_before_boot(void) {
     CHECK_EQ(devlist_count(), 0);
     CHECK(!devlist_entry(0, iid));
     ip(a, 1, 1);
-    devlist_heard(a, true, 0); /* not bound: ignored */
-    CHECK(!devlist_due(0) && !devlist_due(DEVLIST_GAP_MS));
-    CHECK_EQ(devlist_run(DEVLIST_GAP_MS, &n, &seq), DEVLIST_RUN_IDLE);
+    devlist_heard(a, true); /* not bound: ignored */
+    CHECK(!devlist_due(0, false) && !devlist_due(DEVLIST_GAP_MS, false));
+    CHECK_EQ(devlist_run(DEVLIST_GAP_MS, false, &n, &seq), DEVLIST_RUN_IDLE);
 }
 
 /* The list the net task sees equals want (count, entries in order). */
@@ -754,50 +754,58 @@ static void test_module(void) {
     devlist_publish();
     memset(&want, 0, sizeof want);
     check_net_view(&want);
-    CHECK(!devlist_due(t + DEVLIST_GAP_MS));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS, false));
 
     /* A device pairs: written at the next quiet moment. */
     ip(a, 1, 0);
-    devlist_heard(a, true, t);
+    devlist_heard(a, true);
     want.n = 1;
     memcpy(want.iid[0], a + 8, 8);
     check_net_view(&want);
-    CHECK(devlist_due(t));
+    CHECK(devlist_due(t, false));
     unsigned ops = fm.programs + fm.erases;
-    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(devlist_run(t, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK(n == 1 && seq == 1);
     CHECK_EQ(fm.programs + fm.erases - ops, 11);
     CHECK(!fm.area);
-    CHECK(!devlist_due(t + DEVLIST_GAP_MS));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS, false));
     got = boot_load(&found, &seq);
     memcpy(want.net_id, ida, 8);
     CHECK(found && same(&got, &want));
     /* Heard again (paired or not): nothing new. */
-    devlist_heard(a, false, t);
-    devlist_heard(a, true, t);
+    devlist_heard(a, false);
+    devlist_heard(a, true);
     CHECK_EQ(devlist_count(), 1);
-    CHECK(!devlist_due(t + DEVLIST_GAP_MS));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS, false));
 
     /* A device first heard by an uplink waits for the gap after the last
      * write. */
     ip(a, 1, 1);
-    devlist_heard(a, false, t + 10u);
+    devlist_heard(a, false);
     CHECK_EQ(devlist_count(), 2);
-    CHECK(!devlist_due(t + 10u));
-    CHECK(!devlist_due(t + DEVLIST_GAP_MS - 1u));
-    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS - 1u, &n, &seq), DEVLIST_RUN_IDLE);
+    CHECK(!devlist_due(t + 10u, false));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS - 1u, false));
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS - 1u, false, &n, &seq), DEVLIST_RUN_IDLE);
     /* ... and a second one in the gap goes into the same write. */
     ip(a, 1, 2);
-    devlist_heard(a, false, t + 20u);
-    CHECK(devlist_due(t + DEVLIST_GAP_MS));
+    devlist_heard(a, false);
+    CHECK(devlist_due(t + DEVLIST_GAP_MS, false));
+    /* While a pairing exchange goes on, the gap's write waits until it is
+     * over (fw-reviewer L1 of #61): not due, and a run writes nothing. */
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS, true));
+    CHECK(!devlist_due(t + 3u * DEVLIST_GAP_MS, true));
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, true, &n, &seq), DEVLIST_RUN_IDLE);
+    CHECK(n == 0 && seq == 0);
     t += DEVLIST_GAP_MS;
-    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(devlist_run(t, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK(n == 3 && seq == 2);
-    /* A pairing within the gap after that write: at once all the same. */
+    /* A pairing within the gap after that write: at once all the same,
+     * also while (another) exchange goes on. */
     ip(a, 1, 3);
-    devlist_heard(a, true, t + 5u);
-    CHECK(devlist_due(t + 5u));
-    CHECK_EQ(devlist_run(t + 5u, &n, &seq), DEVLIST_RUN_WRITTEN);
+    devlist_heard(a, true);
+    CHECK(devlist_due(t + 5u, false));
+    CHECK(devlist_due(t + 5u, true));
+    CHECK_EQ(devlist_run(t + 5u, true, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK(n == 4 && seq == 3);
     got = boot_load(&found, &seq);
     CHECK(found && got.n == 4 && memcmp(got.net_id, ida, 8) == 0);
@@ -806,10 +814,10 @@ static void test_module(void) {
     uint8_t g[16];
     ip(g, 1, 9);
     g[7] = 1; /* fe80:0:0:1::/64 */
-    devlist_heard(g, true, t);
+    devlist_heard(g, true);
     ip(g, 1, 9);
     g[8] = 0x00; /* U/L bit not flipped: not an EUI-64-derived tado identifier */
-    devlist_heard(g, true, t);
+    devlist_heard(g, true);
     CHECK_EQ(devlist_count(), 4);
 
     /* Reboot: the same network takes the record's devices, in order. */
@@ -817,21 +825,21 @@ static void test_module(void) {
     boot(true, t, &info);
     CHECK(info.found && info.n == 4 && info.seq == 3);
     ip(a, 1, 50);
-    devlist_heard(a, true, t); /* before the bind: ignored */
+    devlist_heard(a, true); /* before the bind: ignored */
     CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_LOADED);
     check_net_view(&want);
     devlist_state(&st);
     CHECK(st.bound && st.n == 4 && st.saved == 4 && st.refused == 0);
-    CHECK(!devlist_due(t + DEVLIST_GAP_MS)); /* the flash holds it */
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS, false)); /* the flash holds it */
     /* The first device heard after the boot waits for the gap from the
      * boot, across the clock's wrap. */
     boot(true, UINT32_MAX - 100u, &info);
     CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_LOADED);
     ip(a, 1, 4);
-    devlist_heard(a, false, 50u);
-    CHECK(!devlist_due(DEVLIST_GAP_MS - 102u));
-    CHECK(devlist_due(DEVLIST_GAP_MS - 101u));
-    CHECK_EQ(devlist_run(DEVLIST_GAP_MS - 101u, &n, &seq), DEVLIST_RUN_WRITTEN);
+    devlist_heard(a, false);
+    CHECK(!devlist_due(DEVLIST_GAP_MS - 102u, false));
+    CHECK(devlist_due(DEVLIST_GAP_MS - 101u, false));
+    CHECK_EQ(devlist_run(DEVLIST_GAP_MS - 101u, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK(n == 5 && seq == 4);
 
     /* Another network (another key): the record is not used, the list is
@@ -842,10 +850,10 @@ static void test_module(void) {
     CHECK_EQ(devlist_bind(idb), DEVLIST_BIND_OTHER);
     memset(&want, 0, sizeof want);
     check_net_view(&want);
-    CHECK(!devlist_due(t + DEVLIST_GAP_MS));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS, false));
     ip(a, 2, 0);
-    devlist_heard(a, true, t);
-    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    devlist_heard(a, true);
+    CHECK_EQ(devlist_run(t, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK(n == 1 && seq == 5);
     got = boot_load(&found, &seq);
     CHECK(found && got.n == 1 && memcmp(got.net_id, idb, 8) == 0);
@@ -875,10 +883,10 @@ static void test_module(void) {
     CHECK(!info.flash && !info.found);
     CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_NONE);
     ip(a, 3, 0);
-    devlist_heard(a, true, t);
+    devlist_heard(a, true);
     CHECK_EQ(devlist_count(), 1);
-    CHECK(!devlist_due(t) && !devlist_due(t + DEVLIST_GAP_MS));
-    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, &n, &seq), DEVLIST_RUN_IDLE);
+    CHECK(!devlist_due(t, false) && !devlist_due(t + DEVLIST_GAP_MS, false));
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, false, &n, &seq), DEVLIST_RUN_IDLE);
     CHECK_EQ(fm.programs + fm.erases, ops);
     CHECK_EQ(outside_sum(), sum);
     CHECK(!fm.area);
@@ -901,19 +909,19 @@ static void test_module_full(void) {
     devlist_publish();
     for (unsigned i = 0; i < STORE_DEVLIST_MAX; i++) {
         ip(a, 4, i);
-        devlist_heard(a, false, t);
+        devlist_heard(a, false);
     }
     CHECK_EQ(devlist_count(), 64);
     ip(a, 4, 64);
-    devlist_heard(a, true, t);
-    devlist_heard(a, false, t);
+    devlist_heard(a, true);
+    devlist_heard(a, false);
     ip(a, 4, 3);
-    devlist_heard(a, false, t); /* listed: not refused */
+    devlist_heard(a, false); /* listed: not refused */
     devlist_state(&st);
     CHECK(st.n == 64 && st.refused == 2);
     CHECK_EQ(devlist_count(), 64);
-    CHECK(!devlist_due(t + 1u)); /* the 65th paired, but is not listed: no write at once */
-    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK(!devlist_due(t + 1u, false)); /* the 65th paired, but is not listed: no write at once */
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK_EQ(n, 64);
     struct store_devlist got = boot_load(&found, &seq);
     CHECK(found && got.n == 64);
@@ -943,56 +951,56 @@ static void test_module_writes(void) {
 
     /* A failing write: FAILED; even a paired device waits for the gap. */
     ip(a, 5, 0);
-    devlist_heard(a, true, t);
+    devlist_heard(a, true);
     fm.prog_fail = FAIL_PARTIAL;
-    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_FAILED);
+    CHECK_EQ(devlist_run(t, false, &n, &seq), DEVLIST_RUN_FAILED);
     CHECK(!fm.area);
     fm.prog_fail = FAIL_NONE;
     ip(b, 5, 1);
-    devlist_heard(b, true, t + 1u);
-    CHECK(!devlist_due(t + 1u));
-    CHECK(!devlist_due(t + DEVLIST_GAP_MS - 1u));
-    CHECK(devlist_due(t + DEVLIST_GAP_MS));
+    devlist_heard(b, true);
+    CHECK(!devlist_due(t + 1u, false));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS - 1u, false));
+    CHECK(devlist_due(t + DEVLIST_GAP_MS, false));
     t += DEVLIST_GAP_MS;
-    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(devlist_run(t, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK_EQ(n, 2);
     /* After a success, a pairing is written at once again. */
     ip(a, 5, 2);
-    devlist_heard(a, true, t + 1u);
-    CHECK(devlist_due(t + 1u));
-    CHECK_EQ(devlist_run(t + 1u, &n, &seq), DEVLIST_RUN_WRITTEN);
+    devlist_heard(a, true);
+    CHECK(devlist_due(t + 1u, false));
+    CHECK_EQ(devlist_run(t + 1u, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK_EQ(n, 3);
 
     /* A device heard during a write (a frame handled inside flash work):
      * the write finishes with the list as it was; the new device is
      * written later, after the gap, not lost. */
     ip(a, 5, 3);
-    devlist_heard(a, true, t + 2u);
+    devlist_heard(a, true);
     ip(b, 5, 4);
     fm.heard_in_write = b;
-    CHECK_EQ(devlist_run(t + 2u, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(devlist_run(t + 2u, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK(fm.heard_in_write == NULL);
     CHECK_EQ(n, 4);
     CHECK_EQ(devlist_count(), 5);
     struct store_devlist got = boot_load(&found, &seq);
     CHECK(found && got.n == 4);
-    CHECK(!devlist_due(t + 3u));
-    CHECK(devlist_due(t + 2u + DEVLIST_GAP_MS));
+    CHECK(!devlist_due(t + 3u, false));
+    CHECK(devlist_due(t + 2u + DEVLIST_GAP_MS, false));
     t += 2u + DEVLIST_GAP_MS;
-    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(devlist_run(t, false, &n, &seq), DEVLIST_RUN_WRITTEN);
     CHECK_EQ(n, 5);
     got = boot_load(&found, &seq);
     CHECK(found && got.n == 5);
     CHECK_MEM(got.iid[4], b + 8, 8);
     /* ... and a pairing heard during a write is written at once after it. */
     ip(a, 5, 5);
-    devlist_heard(a, false, t);
+    devlist_heard(a, false);
     ip(b, 5, 6);
     t += DEVLIST_GAP_MS;
     fm.heard_in_write = NULL;
-    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
-    devlist_heard(b, true, t);
-    CHECK(devlist_due(t + 1u));
+    CHECK_EQ(devlist_run(t, false, &n, &seq), DEVLIST_RUN_WRITTEN);
+    devlist_heard(b, true);
+    CHECK(devlist_due(t + 1u, false));
 
     /* A device not yet written is lost by a reboot; the next boot loads
      * the record as written, and the device comes back by its uplink. */
@@ -1009,12 +1017,12 @@ static void test_module_writes(void) {
         CHECK_EQ(mem[FLASH_DEVLIST_A + i], 0xFF);
     }
     ip(a, 5, 7);
-    devlist_heard(a, true, t);
-    CHECK(!devlist_due(t) && !devlist_due(t + DEVLIST_GAP_MS));
-    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, &n, &seq), DEVLIST_RUN_IDLE);
+    devlist_heard(a, true);
+    CHECK(!devlist_due(t, false) && !devlist_due(t + DEVLIST_GAP_MS, false));
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, false, &n, &seq), DEVLIST_RUN_IDLE);
     CHECK_EQ(devlist_bind(id), DEVLIST_BIND_OTHER); /* even a bind does not bring it back */
-    devlist_heard(a, true, t);
-    CHECK(!devlist_due(t));
+    devlist_heard(a, true);
+    CHECK(!devlist_due(t, false));
     CHECK_EQ(outside_sum(), sum);
     /* The next boot: no record. */
     boot(true, t, &info);

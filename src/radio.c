@@ -469,9 +469,12 @@ void radio_task_run(void) {
         flash_due |= (bits & NOTE_FLASH) != 0;
         pair_due |= (bits & NOTE_PAIR) != 0;
         reset_due |= (bits & NOTE_RESET) != 0;
+        /* While a pairing exchange goes on, only a paired device's list
+         * write is due (src/devlist.h, fw-reviewer L1 of #61). */
+        bool pairing = link_pair_engaged((uint32_t)now);
         csl_hold(reset_due || pair_due || pair_remote_pending()
                  || network_service_due((uint32_t)now) || handoff_pending()
-                 || etag_due((uint32_t)now) || devlist_due((uint32_t)now));
+                 || etag_due((uint32_t)now) || devlist_due((uint32_t)now, pairing));
         if (flash_due && flash_quiet()) {
             flash_due = false;
             flash_check();
@@ -497,12 +500,12 @@ void radio_task_run(void) {
         if (etag_due((uint32_t)now) && flash_quiet()) {
             etag_flash_run((uint32_t)now);
         }
-        if (devlist_due((uint32_t)now) && flash_quiet()) {
-            devlist_flash_run((uint32_t)now);
+        if (devlist_due((uint32_t)now, pairing) && flash_quiet()) {
+            devlist_flash_run((uint32_t)now, pairing);
         }
         csl_hold(reset_due || pair_due || pair_remote_pending()
                  || network_service_due((uint32_t)now) || handoff_pending()
-                 || etag_due((uint32_t)now) || devlist_due((uint32_t)now));
+                 || etag_due((uint32_t)now) || devlist_due((uint32_t)now, pairing));
         if (quiet()) {
             if ((int32_t)(now - next_health) >= 0) {
                 next_health = now + pdMS_TO_TICKS(HEALTH_PERIOD_MS);

@@ -123,10 +123,9 @@ static bool listed(const uint8_t iid[8]) {
     return false;
 }
 
-void devlist_heard(const uint8_t ipv6[16], bool paired, uint32_t now_ms) {
+void devlist_heard(const uint8_t ipv6[16], bool paired) {
     static const uint8_t ll[8] = {0xFE, 0x80, 0, 0, 0, 0, 0, 0};
-    (void)now_ms;
-    const uint8_t *iid = ipv6 + 8;
+    const uint8_t       *iid   = ipv6 + 8;
     if (!bound || memcmp(ipv6, ll, sizeof ll) != 0 || !store_devlist_entry_ok(iid) || listed(iid)) {
         return;
     }
@@ -143,15 +142,15 @@ void devlist_heard(const uint8_t ipv6[16], bool paired, uint32_t now_ms) {
     }
 }
 
-bool devlist_due(uint32_t now_ms) {
+bool devlist_due(uint32_t now_ms, bool pairing) {
     return flash && bound && list.n != saved
-           && ((paired_hi > saved && !failed) || now_ms - last_ms >= DEVLIST_GAP_MS);
+           && ((paired_hi > saved && !failed) || (!pairing && now_ms - last_ms >= DEVLIST_GAP_MS));
 }
 
-enum devlist_run_rc devlist_run(uint32_t now_ms, unsigned *n, uint32_t *seq) {
+enum devlist_run_rc devlist_run(uint32_t now_ms, bool pairing, unsigned *n, uint32_t *seq) {
     *n   = 0;
     *seq = 0;
-    if (!devlist_due(now_ms)) {
+    if (!devlist_due(now_ms, pairing)) {
         return DEVLIST_RUN_IDLE;
     }
     /* Entries below k never change while the list is bound, and
