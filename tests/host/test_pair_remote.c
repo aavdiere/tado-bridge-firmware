@@ -30,7 +30,6 @@ static const uint8_t ack_205[] = {0x63, 0x45, 0x7a, 0xbc, 0xa1, 0xb2, 0xc3, 0xc1
 static enum pair_remote_rc check_bytes(const uint8_t *b,
                                        size_t         n,
                                        const char    *serial,
-                                       bool           target,
                                        bool           tx,
                                        bool          *open,
                                        uint32_t      *dur) {
@@ -38,7 +37,7 @@ static enum pair_remote_rc check_bytes(const uint8_t *b,
     if (!coap_parse(b, n, &m) || !pair_remote_path(&m)) {
         return PAIR_REMOTE_RC_COUNT;
     }
-    return pair_remote_check(&m, serial, target, tx, open, dur);
+    return pair_remote_check(&m, serial, tx, open, dur);
 }
 
 /* A POST on path segs (joined by '/') with the given payload. */
@@ -62,19 +61,19 @@ build(uint8_t *b, size_t cap, uint8_t code, const char *path, const uint8_t *p, 
 static void test_tanoclo_bytes(void) {
     bool     open = true;
     uint32_t dur  = 1;
-    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, true, true, &open, &dur),
+    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, true, &open, &dur),
              PAIR_REMOTE_FORWARD);
     CHECK(open);
     CHECK_EQ(dur, 300);
     CHECK_EQ(pair_remote_window_ms(dur), 300000);
 
-    CHECK_EQ(check_bytes(req_0, sizeof req_0, SERIAL, true, true, &open, &dur),
+    CHECK_EQ(check_bytes(req_0, sizeof req_0, SERIAL, true, &open, &dur),
              PAIR_REMOTE_FORWARD);
     CHECK(!open);
     CHECK_EQ(dur, 0);
 
     /* 65535 s: capped at the button's 10 minutes. */
-    CHECK_EQ(check_bytes(req_65535, sizeof req_65535, SERIAL, true, true, &open, &dur),
+    CHECK_EQ(check_bytes(req_65535, sizeof req_65535, SERIAL, true, &open, &dur),
              PAIR_REMOTE_FORWARD);
     CHECK(open);
     CHECK_EQ(dur, 65535);
@@ -104,7 +103,7 @@ static void test_paths(void) {
 
     n = build(b, sizeof b, COAP_POST, "d/I/IB0000FT01001234567890/pair", pl, sizeof pl);
     CHECK(n && coap_parse(b, n, &m) && pair_remote_path(&m));
-    CHECK_EQ(pair_remote_check(&m, SERIAL, true, true, &open, &dur), PAIR_REMOTE_FORWARD);
+    CHECK_EQ(pair_remote_check(&m, SERIAL, true, &open, &dur), PAIR_REMOTE_FORWARD);
 
     /* Not the pair path at all. */
     static const char *const not_path[] = {
@@ -138,7 +137,7 @@ static void test_paths(void) {
         n = build(b, sizeof b, COAP_POST, other[i], pl, sizeof pl);
         CHECK(n && coap_parse(b, n, &m) && pair_remote_path(&m));
         open = true;
-        CHECK_EQ(pair_remote_check(&m, SERIAL, true, true, &open, &dur), PAIR_REMOTE_NOT_OURS);
+        CHECK_EQ(pair_remote_check(&m, SERIAL, true, &open, &dur), PAIR_REMOTE_NOT_OURS);
         CHECK(!open);
     }
     CHECK_EQ(pair_remote_code(PAIR_REMOTE_NOT_OURS), COAP_NOT_FOUND);
@@ -146,25 +145,25 @@ static void test_paths(void) {
     /* Our path against another identity, and without one. */
     n = build(b, sizeof b, COAP_POST, "d/I/IB0000FT01001234567890/pair", pl, sizeof pl);
     CHECK(n && coap_parse(b, n, &m));
-    CHECK_EQ(pair_remote_check(&m, "IB1234567891", true, true, &open, &dur), PAIR_REMOTE_NOT_OURS);
-    CHECK_EQ(pair_remote_check(&m, "", true, true, &open, &dur), PAIR_REMOTE_NOT_OURS);
-    CHECK_EQ(pair_remote_check(&m, NULL, true, true, &open, &dur), PAIR_REMOTE_NOT_OURS);
+    CHECK_EQ(pair_remote_check(&m, "IB1234567891", true, &open, &dur), PAIR_REMOTE_NOT_OURS);
+    CHECK_EQ(pair_remote_check(&m, "", true, &open, &dur), PAIR_REMOTE_NOT_OURS);
+    CHECK_EQ(pair_remote_check(&m, NULL, true, &open, &dur), PAIR_REMOTE_NOT_OURS);
     /* A serial without "IB" goes in whole, as tanoclo's replace(/^IB/, '') does. */
     n = build(b, sizeof b, COAP_POST, "d/I/IB0000FT0100XY12/pair", pl, sizeof pl);
     CHECK(n && coap_parse(b, n, &m));
-    CHECK_EQ(pair_remote_check(&m, "XY12", true, true, &open, &dur), PAIR_REMOTE_FORWARD);
+    CHECK_EQ(pair_remote_check(&m, "XY12", true, &open, &dur), PAIR_REMOTE_FORWARD);
 
     /* Wrong serial goes before the method and the payload. */
     n = build(b, sizeof b, COAP_GET, "d/I/IB0000FT01001234567891/pair", NULL, 0);
     CHECK(n && coap_parse(b, n, &m));
-    CHECK_EQ(pair_remote_check(&m, SERIAL, true, true, &open, &dur), PAIR_REMOTE_NOT_OURS);
+    CHECK_EQ(pair_remote_check(&m, SERIAL, true, &open, &dur), PAIR_REMOTE_NOT_OURS);
 
     /* Not a POST: 4.05. */
     static const uint8_t methods[] = {COAP_GET, COAP_PUT, COAP_CODE(0, 4)};
     for (unsigned i = 0; i < sizeof methods; i++) {
         n = build(b, sizeof b, methods[i], "d/I/IB0000FT01001234567890/pair", pl, sizeof pl);
         CHECK(n && coap_parse(b, n, &m));
-        CHECK_EQ(pair_remote_check(&m, SERIAL, true, true, &open, &dur), PAIR_REMOTE_METHOD);
+        CHECK_EQ(pair_remote_check(&m, SERIAL, true, &open, &dur), PAIR_REMOTE_METHOD);
     }
     CHECK_EQ(pair_remote_code(PAIR_REMOTE_METHOD), COAP_CODE(4, 5));
 }
@@ -176,7 +175,7 @@ static enum pair_remote_rc check_payload(const uint8_t *p, size_t pn, bool *open
     if (!n || !coap_parse(b, n, &m)) {
         return PAIR_REMOTE_RC_COUNT;
     }
-    return pair_remote_check(&m, SERIAL, true, true, open, dur);
+    return pair_remote_check(&m, SERIAL, true, open, dur);
 }
 
 static void test_payloads(void) {
@@ -231,32 +230,31 @@ static void test_payloads(void) {
     CHECK_EQ(pair_remote_code(PAIR_REMOTE_MALFORMED), COAP_BAD_REQUEST);
 }
 
-/* The build's guards: no target, receive-only. A close needs neither. */
+/* The build's guard: receive-only. A close does not need it. Since #62
+ * there is no "no target" guard: every transmitting image can pair. */
 static void test_build_guards(void) {
     bool     open;
     uint32_t dur;
-    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, false, true, &open, &dur),
-             PAIR_REMOTE_NO_TARGET);
-    CHECK(!open);
+    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, true, &open, &dur), PAIR_REMOTE_FORWARD);
+    CHECK(open);
     CHECK_EQ(dur, 300);
-    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, true, false, &open, &dur),
+    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, false, &open, &dur),
              PAIR_REMOTE_RX_ONLY);
     CHECK(!open);
-    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, false, false, &open, &dur),
-             PAIR_REMOTE_NO_TARGET);
-    CHECK_EQ(pair_remote_code(PAIR_REMOTE_NO_TARGET), COAP_CODE(5, 1));
+    CHECK_EQ(dur, 300);
     CHECK_EQ(pair_remote_code(PAIR_REMOTE_RX_ONLY), COAP_CODE(5, 1));
+    CHECK_EQ(pair_remote_code(PAIR_REMOTE_SELF_TARGET), COAP_CODE(5, 1));
     /* Wrong serial and malformed still win over the build's guards. */
-    CHECK_EQ(check_bytes(req_300, sizeof req_300, "IB1234567891", false, false, &open, &dur),
+    CHECK_EQ(check_bytes(req_300, sizeof req_300, "IB1234567891", false, &open, &dur),
              PAIR_REMOTE_NOT_OURS);
     static const uint8_t cut[] = {0x01, 0x04, 0x00};
     uint8_t              b[96];
     struct coap_msg      m;
     size_t n = build(b, sizeof b, COAP_POST, "d/I/IB0000FT01001234567890/pair", cut, sizeof cut);
     CHECK(n && coap_parse(b, n, &m));
-    CHECK_EQ(pair_remote_check(&m, SERIAL, false, false, &open, &dur), PAIR_REMOTE_MALFORMED);
+    CHECK_EQ(pair_remote_check(&m, SERIAL, false, &open, &dur), PAIR_REMOTE_MALFORMED);
     /* Duration 0 goes to the radio task, which closes a window if one is open. */
-    CHECK_EQ(check_bytes(req_0, sizeof req_0, SERIAL, false, false, &open, &dur),
+    CHECK_EQ(check_bytes(req_0, sizeof req_0, SERIAL, false, &open, &dur),
              PAIR_REMOTE_FORWARD);
     CHECK(!open);
 }
@@ -309,7 +307,7 @@ static void test_key(void) {
     bool                   open;
     uint32_t               dur;
     CHECK(coap_parse(req_300, sizeof req_300, &m));
-    CHECK_EQ(pair_remote_check(&m, SERIAL, true, true, &open, &dur), PAIR_REMOTE_FORWARD);
+    CHECK_EQ(pair_remote_check(&m, SERIAL, true, &open, &dur), PAIR_REMOTE_FORWARD);
     pair_remote_key_of(&m, dur, &a);
     CHECK_EQ(a.mid, 0x7abc);
     CHECK_EQ(a.tkl, 3);
@@ -320,7 +318,7 @@ static void test_key(void) {
     CHECK(pair_remote_same(&a, &b));
     /* The close with the same Message ID and token is another request. */
     CHECK(coap_parse(req_0, sizeof req_0, &m));
-    CHECK_EQ(pair_remote_check(&m, SERIAL, true, true, &open, &dur), PAIR_REMOTE_FORWARD);
+    CHECK_EQ(pair_remote_check(&m, SERIAL, true, &open, &dur), PAIR_REMOTE_FORWARD);
     pair_remote_key_of(&m, dur, &b);
     CHECK(!pair_remote_same(&a, &b));
 

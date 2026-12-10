@@ -38,8 +38,9 @@ void radio_request_flash_check(void);
 /* Wake the radio task after link_downlink_put() (src/link.h). Any task. */
 void radio_notify_link(void);
 
-/* The pair button was held (src/app.c): open a pairing window for the
- * device named in the build, or close the open one (#19, src/pair.h). The
+/* The pair button was held (src/app.c): open a pairing window (any tado
+ * device, #62; a channel-26 build's named device only), or close the open
+ * one (#19, src/pair.h). The
  * radio task does it at its next quiet moment and logs the outcome. Any
  * task. */
 void radio_request_pairing(void);
@@ -50,9 +51,11 @@ void radio_request_pairing(void);
  * leaves the outcome for pair_remote_result(). Any task. */
 void radio_request_remote_pairing(void);
 
-/* The build names a pairing target (PAIR_TARGET_EUI64 in
- * config/local.cmake): without one no window ever opens. Any task. */
-bool radio_pair_target_named(void);
+/* Who a window of this image pairs, for log lines (#62): "any tado
+ * device" in a channel-16 build, "the device named in the build only
+ * (PAIR_TARGET_EUI64, channel-26 build)" in a channel-26 build, which
+ * pairs only its named device (src/txgate.h rule 6). Any task. */
+const char *radio_pair_scope(void);
 
 /* A pairing window is open, as the radio task saw it on its last loop pass
  * (at most about 100 ms old). For the act report (#59). Any task. */

@@ -688,12 +688,12 @@ static void pair_log(uint16_t            mid,
     uint8_t c = pair_remote_code(rc);
     switch (rc) {
         case PAIR_REMOTE_OPENED:
-            snprintf(
-                what,
-                sizeof what,
-                "window opened for %lu s on channel %u, for the device named in the build only",
-                (unsigned long)secs,
-                RADIO_CHANNEL);
+            snprintf(what,
+                     sizeof what,
+                     "window opened for %lu s on channel %u, for %s",
+                     (unsigned long)secs,
+                     RADIO_CHANNEL,
+                     radio_pair_scope());
             break;
         case PAIR_REMOTE_WAS_OPEN:
             snprintf(what,
@@ -730,8 +730,7 @@ static void on_pair(const struct coap_msg *m) {
     bool                   open;
     uint32_t               dur;
     struct pair_remote_key k;
-    rc = pair_remote_check(
-        m, serial(), radio_pair_target_named(), RADIO_TX_ALLOWED != 0, &open, &dur);
+    rc = pair_remote_check(m, serial(), RADIO_TX_ALLOWED != 0, &open, &dur);
     if (rc == PAIR_REMOTE_FORWARD) {
         pair_remote_key_of(m, dur, &k);
         enum pair_remote_sort how =

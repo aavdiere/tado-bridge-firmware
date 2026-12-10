@@ -1,5 +1,5 @@
-/* Radio task, pairing (#19, #40): the Enhanced Beacon that answers the
- * target's Beacon Request, and opening and closing a pairing window for the
+/* Radio task, pairing (#19, #40, #62): the Enhanced Beacon that answers a
+ * joiner's Beacon Request, and opening and closing a pairing window for the
  * pair button and the server's request. Part of the radio task: how pairing
  * runs, at the top of src/radio.c; the state it shares, src/radio_internal.h. */
 #include "radio.h"
@@ -19,6 +19,7 @@
 #include "provision.h"
 #include "rng.h"
 #include "timebase.h"
+#include "txgate.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -34,8 +35,10 @@
 #include "board.h"
 
 /* --- Pairing: the beacon answer (#19) -------------------------------------------
- * The target's Beacon Request has just been taken (frame_done()) and its
- * Enhanced Beacon built (link_beacon()). Deadline: the beacon's preamble
+ * A joiner's Beacon Request has just been taken (frame_done()) and its
+ * Enhanced Beacon built (link_beacon()); any tado device's inside a window
+ * since #62, which changes nothing below: the path, the waits and the
+ * deadline are those of the one named device before. Deadline: the beacon's preamble
  * starts 2.4-7.4 ms after the request ended (pair.h). The request's end is
  * gdo0_fall_us, stamped by the GDO0 interrupt within microseconds of the
  * edge, later by at most one SPI1 critical section (about 0.1 ms), which
@@ -113,7 +116,7 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
     uint8_t seq = b[2];
     link_beacon_done(ok, (uint32_t)xTaskGetTickCount());
     if (ok) {
-        LOG("pair: beacon seq %02x to the target sent: STX %lu us after the request ended "
+        LOG("pair: beacon seq %02x to a joiner sent: STX %lu us after the request ended "
             "(preamble about %lu us; window %u-%u us)",
             seq,
             (unsigned long)(stx - fall_us),
@@ -121,7 +124,7 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
             PAIR_BEACON_START_MIN_US,
             PAIR_BEACON_START_MAX_US);
     } else {
-        LOG("pair: beacon seq %02x to the target NOT sent: %s (%lu us after the request ended)",
+        LOG("pair: beacon seq %02x to a joiner NOT sent: %s (%lu us after the request ended)",
             seq,
             !own_end                        ? "request end not seen live"
             : busy                          ? "channel busy"
@@ -132,31 +135,43 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
 }
 
 /* Opening a pairing window (#19), for the pair button and for the
- * server's remote trigger (#40) alike: for the device named in the build,
- * for window_ms (at most PAIR_WINDOW_MS, src/pair.h). Runs at
+ * server's remote trigger (#40) alike, for window_ms (at most
+ * PAIR_WINDOW_MS, src/pair.h): for any tado device (#62, owner decision
+ * 2026-12-10), or in a channel-26 build for its named device only. Runs at
  * flash_quiet() (no packet arriving, no transaction set up), never inside
  * a window: creating a network blocks this task for up to about 0.8 s
- * (fw-reviewer items 1-3 of #19). A window therefore needs, all of them: a
- * target named in config/local.cmake (PAIR_TARGET_EUI64), the transmitter
- * built in (RADIO_TX_ALLOWED, the CMake option), the flash read at boot,
- * an identity, the radio up with PLL lock, no frame of the last window
- * still queued, and the owner's hand on the button or the server's
- * request. Without a target the code below is not even compiled: the build
- * then holds no path to network_create() or link_pair_open(). Returns
- * PAIR_REMOTE_OPENED or why not (src/pair_remote.h); logs only the
- * creation of a network. */
+ * (fw-reviewer items 1-3 of #19). A window therefore needs, all of them:
+ * the transmitter built in (RADIO_TX_ALLOWED, the CMake option), the flash
+ * read at boot, an identity, the radio up with PLL lock, no frame of the
+ * last window still queued, and the owner's hand on the button or the
+ * server's request. A receive-only build does not even compile the code
+ * below: it holds no path to network_create() or link_pair_open(). Until
+ * #62 a channel-16 build needed a device named in config/local.cmake
+ * (PAIR_TARGET_EUI64) as well, and without one compiled nothing here;
+ * since #62 CMake passes the name to channel-26 builds only, which cannot
+ * be built without it (txgate.h rule 6). Returns PAIR_REMOTE_OPENED or why
+ * not (src/pair_remote.h); logs only the creation of a network. */
 
-/* The one test for a target named in the build: radio_pair_target_named()
- * for the boot banner (src/main.c) and the session (src/session.c), and
- * the compile-time switch of pairing_open(). */
+/* The one test for a device named in the build: radio_pair_scope() for
+ * the boot banner (src/main.c) and the log lines, and the compile-time
+ * switch of pairing_open(). Named means a channel-26 build, and a
+ * channel-26 build is named (cmake/CMakeLists.txt "Pairing"). */
 #ifdef PROVISION_PAIR_EUI64
 #define PAIR_TARGET_NAMED 1
 #else
 #define PAIR_TARGET_NAMED 0
 #endif
+#if TXGATE_NET_ON_PROTECTED && !PAIR_TARGET_NAMED
+#error "a channel-26 build pairs its named device only: PAIR_TARGET_EUI64 in config/local.cmake"
+#endif
+#if !TXGATE_NET_ON_PROTECTED && PAIR_TARGET_NAMED
+#error "PROVISION_PAIR_EUI64 is for channel-26 builds only: channel-16 builds pair any device (#62)"
+#endif
 
-bool radio_pair_target_named(void) {
-    return PAIR_TARGET_NAMED;
+const char *radio_pair_scope(void) {
+    return PAIR_TARGET_NAMED ? "the device named in the build only (PAIR_TARGET_EUI64, channel-26 "
+                               "build)"
+                             : "any tado device";
 }
 
 /* The window's state as the radio task last saw it (link_pair_active()),
@@ -173,24 +188,25 @@ bool radio_pairing_open(void) {
 }
 
 static enum pair_remote_rc pairing_open(uint32_t window_ms) {
-#if !PAIR_TARGET_NAMED
+#if !RADIO_TX_ALLOWED
     (void)window_ms;
-    return PAIR_REMOTE_NO_TARGET;
+    return PAIR_REMOTE_RX_ONLY;
 #else
+    const uint8_t *only = NULL;
+#if PAIR_TARGET_NAMED
     static const uint8_t eui[MAC_EUI_LEN] = PROVISION_PAIR_EUI64;
     uint8_t              target[MAC_EUI_LEN];
     for (unsigned i = 0; i < MAC_EUI_LEN; i++) {
         target[i] = eui[MAC_EUI_LEN - 1u - i]; /* wire order, as link_start() */
     }
-    if (!RADIO_TX_ALLOWED) {
-        return PAIR_REMOTE_RX_ONLY;
-    }
+    only = target;
+#endif
     if (!flash_ready || !link_own()) {
         return !flash_ready ? PAIR_REMOTE_NO_FLASH : PAIR_REMOTE_NO_IDENTITY;
     }
-    /* The target must not be the bridge itself (its EUI-64 from the
+    /* A named device must not be the bridge itself (its EUI-64 from the
      * identity record, #21); checked before any network is created. */
-    if (memcmp(target, link_own(), MAC_EUI_LEN) == 0) {
+    if (only && memcmp(only, link_own(), MAC_EUI_LEN) == 0) {
         return PAIR_REMOTE_SELF_TARGET;
     }
     if (!gdo_irq_on || !cc110l_cal_ok()) {
@@ -218,7 +234,7 @@ static enum pair_remote_rc pairing_open(uint32_t window_ms) {
         return PAIR_REMOTE_NETWORK;
     }
     ok = ok && rng_random(NULL, rnd, sizeof rnd) == 0
-         && link_pair_open(target, key, rnd, (uint32_t)xTaskGetTickCount(), window_ms);
+         && link_pair_open(only, key, rnd, (uint32_t)xTaskGetTickCount(), window_ms);
     mbedtls_platform_zeroize(key, sizeof key);
     mbedtls_platform_zeroize(rnd, sizeof rnd);
     return ok ? PAIR_REMOTE_OPENED : PAIR_REMOTE_OPEN_FAILED;
@@ -235,10 +251,11 @@ void pairing_trigger(uint32_t now_ms) {
     }
     enum pair_remote_rc rc = pairing_open(PAIR_WINDOW_MS);
     if (rc == PAIR_REMOTE_OPENED) {
-        LOG("pair: window open for %u s on channel %u, for the device named in the build only; "
-            "LED flashing until it is found",
+        LOG("pair: window open for %u s on channel %u, for %s; LED flashing until a joiner is "
+            "found",
             PAIR_WINDOW_MS / 1000u,
-            RADIO_CHANNEL);
+            RADIO_CHANNEL,
+            radio_pair_scope());
     } else if (rc == PAIR_REMOTE_QUEUED) {
         LOG("pair: frames of the last window still queued: no window; hold the button again in "
             "a few seconds");

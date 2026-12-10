@@ -55,18 +55,19 @@
  * when idle, with no other radio access in between) after the access that
  * caused it.
  *
- * PAIRING (#19, src/pair.h). The pair button (held 1 s, src/app.c), or the
- * server's POST d/I/<serial>/pair (#40, src/pair_remote.h, from the net
- * task), asks this task to open a window for the device named in the build
- * (PAIR_TARGET_EUI64 in config/local.cmake): at a quiet moment it creates
- * the network first if there has never been one, then opens the window
- * (10 minutes from the button, the server's duration up to 10 minutes).
- * The Enhanced Beacon that answers the target's Beacon Request is built
+ * PAIRING (#19, #62, src/pair.h). The pair button (held 1 s, src/app.c),
+ * or the server's POST d/I/<serial>/pair (#40, src/pair_remote.h, from the
+ * net task), asks this task to open a window for any tado device (a
+ * channel-26 build: for its named device only, PAIR_TARGET_EUI64): at a
+ * quiet moment it creates the network first if there has never been one,
+ * then opens the window (10 minutes from the button, the server's duration
+ * up to 10 minutes). Devices pair one exchange at a time.
+ * The Enhanced Beacon that answers a joiner's Beacon Request is built
  * while the request is taken (link_on_frame()) and sent from frame_done(),
  * before anything logs, PAIR_BEACON_TX_AT_US after the request's end edge
  * (see beacon_answer()). The pairing LED (PB8, owner spec 2026-11-17)
- * flashes while a window is open and waits for the target, is lit while an
- * exchange with the target goes on (from a beacon sent to it until its
+ * flashes while a window is open and waits for a joiner, flashes quickly
+ * while an exchange with a joiner goes on (from a beacon sent to it until its
  * 2.04, a failure or no progress, src/pair.h), and is off once the window
  * has closed. It is also the scope marker of the beacon's STX strobe: off
  * while the beacon waits for its moment, on right after the strobe.
@@ -263,15 +264,19 @@ static void log_minute(void) {
     const struct pair_stats *ps = pair_stats();
     if (ps->windows) {
         LOG("pair: 60 s: beacons sent %lu, not sent: end not live %lu, busy %lu, late %lu, failed "
-            "%lu; totals: requests answered %lu, from others %lu",
+            "%lu; totals: requests answered %lu, not answered: another exchange on %lu, device "
+            "list full %lu, beacons of the exchange used %lu, not the named device %lu",
             (unsigned long)radio_minute.beacon_sent,
             (unsigned long)radio_minute.beacon_no_stamp,
             (unsigned long)radio_minute.beacon_busy,
             (unsigned long)radio_minute.beacon_late,
             (unsigned long)radio_minute.beacon_fail,
             (unsigned long)ps->req[PAIR_REQ_OK],
+            (unsigned long)ps->req[PAIR_REQ_BUSY],
+            (unsigned long)ps->req[PAIR_REQ_FULL],
+            (unsigned long)ps->req[PAIR_REQ_LIMIT],
             (unsigned long)ps->req[PAIR_REQ_NOT_TARGET]);
-        LOG("pair: totals: windows %lu, paired %lu, target frames %lu, RA pairs %lu, d/pair sent "
+        LOG("pair: totals: windows %lu, paired %lu, joiner frames %lu, RA pairs %lu, d/pair sent "
             "%lu delivered %lu failed %lu",
             (unsigned long)ps->windows,
             (unsigned long)ps->paired,
@@ -381,6 +386,7 @@ void radio_task_run(void) {
     bool            reset_due       = false;
     bool            window_was_open = false;
     bool            was_engaged     = false;
+    uint32_t        exchanges_seen  = pair_stats()->exchanges;
     struct pair_led pled;
     pair_led_init(&pled, pair_stats()->paired);
     for (;;) {
@@ -534,20 +540,26 @@ void radio_task_run(void) {
         pairing_publish(open); /* the net task's act report (#59) */
         board_led(LED_PAIRING, pair_led_level(&pled, open, engaged, pair_stats()->paired, t));
         /* Their log lines wait for a quiet moment, as everything that logs
-         * in this loop: an exchange starts on a frame of the target, and the
+         * in this loop: an exchange starts on a frame of a joiner, and the
          * next frame's Enhanced ACK must not wait behind the log mutex. */
         if (!packet_arriving() && !csl_busy()) {
             const struct pair_stats *ps = pair_stats();
-            if (engaged && !was_engaged) {
-                LOG("pair: target found: pairing (LED lit)");
-            } else if (!engaged && was_engaged) {
+            /* One exchange may end and the next start between two passes
+             * (#62: any device, one after another): the count tells. */
+            bool started = ps->exchanges != exchanges_seen;
+            if (was_engaged && (!engaged || started)) {
                 LOG("pair: exchange over%s; exchanges %lu: paired %lu, failed %lu, no progress %lu",
-                    open ? ", window still open (LED flashing)" : "",
-                    (unsigned long)ps->exchanges,
+                    open ? ", window still open" : "",
+                    (unsigned long)(started ? ps->exchanges - 1u : ps->exchanges),
                     (unsigned long)ps->paired,
                     (unsigned long)ps->ex_failed,
                     (unsigned long)ps->ex_idle);
             }
+            if (engaged && started) {
+                LOG("pair: joiner found: exchange %lu of this boot, pairing (LED quick flash)",
+                    (unsigned long)ps->exchanges);
+            }
+            exchanges_seen = ps->exchanges;
             if (window_was_open && !open) {
                 LOG("pair: window closed; paired so far %lu, d/pair sent %lu delivered %lu",
                     (unsigned long)ps->paired,

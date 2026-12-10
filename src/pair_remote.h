@@ -9,8 +9,8 @@
  * duplicate cache and the hand-over from the net task to the radio task
  * (tests/host/test_pair_remote.c). src/session.c answers the request,
  * src/radio_pair.c opens or closes the window, with every guard of the button
- * (test channel only, the target named in the build only, airtime budget,
- * identity).
+ * (test channel only, any tado device or a channel-26 build's named device
+ * only, airtime budget, identity).
  *
  * The request, from tanoclo's pushDevicePair() (tanoclo/ws-server/lib/
  * commands/device.js:341-388), sent through internalPushViabridge() to the
@@ -63,9 +63,8 @@ enum pair_remote_rc {
     PAIR_REMOTE_NOT_OURS,    /* 4.04: the path names another serial */
     PAIR_REMOTE_METHOD,      /* 4.05: not a POST */
     PAIR_REMOTE_MALFORMED,   /* 4.00: no well-formed duration */
-    PAIR_REMOTE_NO_TARGET,   /* 5.01: no PAIR_TARGET_EUI64 in the build */
     PAIR_REMOTE_RX_ONLY,     /* 5.01: receive-only image (RADIO_TX_ALLOWED 0) */
-    PAIR_REMOTE_SELF_TARGET, /* 5.01: the build's target is the bridge's own EUI-64 */
+    PAIR_REMOTE_SELF_TARGET, /* 5.01: a channel-26 build's named device is the bridge itself */
     PAIR_REMOTE_NO_FLASH,    /* 5.03: flash not ready at boot */
     PAIR_REMOTE_NO_IDENTITY, /* 5.03 */
     PAIR_REMOTE_RADIO,       /* 5.03: radio not ready to transmit */
@@ -85,16 +84,13 @@ bool pair_remote_path(const struct coap_msg *m);
  * is NOT_OURS; a method other than POST is METHOD; a payload that is not a
  * list of one-byte tag, one-byte length, value, with exactly one tag 0x01
  * of four bytes, is MALFORMED (other tags are skipped); a duration above 0
- * with no target in the build is NO_TARGET, in a receive-only image
- * RX_ONLY. Otherwise FORWARD, *open = duration above 0, *dur_s = the
- * duration. *dur_s is set whenever the duration was read (also on
- * NO_TARGET and RX_ONLY), else 0. */
-enum pair_remote_rc pair_remote_check(const struct coap_msg *m,
-                                      const char            *serial,
-                                      bool                   have_target,
-                                      bool                   tx_allowed,
-                                      bool                  *open,
-                                      uint32_t              *dur_s);
+ * in a receive-only image is RX_ONLY. Otherwise FORWARD, *open = duration
+ * above 0, *dur_s = the duration. *dur_s is set whenever the duration was
+ * read (also on RX_ONLY), else 0. Until #62 a build without a named
+ * device answered NO_TARGET (5.01); every transmitting image can pair
+ * now. */
+enum pair_remote_rc pair_remote_check(
+    const struct coap_msg *m, const char *serial, bool tx_allowed, bool *open, uint32_t *dur_s);
 
 /* The window length for a duration above 0: dur_s seconds, at most
  * PAIR_WINDOW_MS (src/pair.h). */

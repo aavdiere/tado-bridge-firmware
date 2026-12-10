@@ -48,7 +48,8 @@ int main(void) {
     log_init();
     /* One log line holds 191 characters (src/log.c). The variant comes from
      * the build's switches themselves (RADIO_TX_ALLOWED, the CMake option;
-     * radio_pair_target_named() for PAIR_TARGET_EUI64 in config/local.cmake),
+     * radio_pair_scope(): a device named by PAIR_TARGET_EUI64 in a channel-26
+     * build only, #62),
      * not from this text; "fw" is the image descriptor's fw_version (the
      * FW_VERSION build option, src/image_desc.c). */
     LOG("tado-bridge fw %lu: %s image (RADIO_TX_ALLOWED %d): radio link on channel %u, "
@@ -62,11 +63,10 @@ int main(void) {
     LOG("tado-bridge: CHANNEL 26 IMAGE (RADIO_NET_CHANNEL 26, RADIO_ALLOW_CH26 1): the protected "
         "channel, next to the stock network (stage P7.1)");
 #endif
-    LOG("tado-bridge: pairing %s",
+    LOG("tado-bridge: pairing %s%s",
         !RADIO_TX_ALLOWED ? "off (receive-only image): the pair button opens no window"
-        : radio_pair_target_named()
-            ? "for the device named in the build only (PAIR_TARGET_EUI64)"
-            : "off (no PAIR_TARGET_EUI64 in the build): the pair button opens no window");
+                          : "in a window the owner opens (button, server), for ",
+        !RADIO_TX_ALLOWED ? "" : radio_pair_scope());
     LOG("tado-bridge: build %s%s (commit from %s)",
         build_id,
         build_id_dirty ? ", tree dirty" : "",

@@ -83,12 +83,8 @@ static bool duration(const uint8_t *p, size_t n, uint32_t *dur_s) {
     return have;
 }
 
-enum pair_remote_rc pair_remote_check(const struct coap_msg *m,
-                                      const char            *serial,
-                                      bool                   have_target,
-                                      bool                   tx_allowed,
-                                      bool                  *open,
-                                      uint32_t              *dur_s) {
+enum pair_remote_rc pair_remote_check(
+    const struct coap_msg *m, const char *serial, bool tx_allowed, bool *open, uint32_t *dur_s) {
     *open  = false;
     *dur_s = 0;
     if (!ours(m, serial)) {
@@ -102,9 +98,6 @@ enum pair_remote_rc pair_remote_check(const struct coap_msg *m,
         return PAIR_REMOTE_MALFORMED;
     }
     *dur_s = d;
-    if (d > 0u && !have_target) {
-        return PAIR_REMOTE_NO_TARGET;
-    }
     if (d > 0u && !tx_allowed) {
         return PAIR_REMOTE_RX_ONLY;
     }
@@ -129,10 +122,9 @@ static const struct {
     [PAIR_REMOTE_METHOD]     = {COAP_CODE(4, 5), "not a POST"},
     [PAIR_REMOTE_MALFORMED] = {COAP_BAD_REQUEST,
                                "malformed payload (one TLV 0x01 of 4 bytes, the duration, needed)"},
-    [PAIR_REMOTE_NO_TARGET] =
-        {COAP_CODE(5, 1), "no device named for pairing (PAIR_TARGET_EUI64 in config/local.cmake)"},
-    [PAIR_REMOTE_RX_ONLY]     = {COAP_CODE(5, 1), "receive-only image (RADIO_TX_ALLOWED 0)"},
-    [PAIR_REMOTE_SELF_TARGET] = {COAP_CODE(5, 1), "PAIR_TARGET_EUI64 is the bridge's own EUI-64"},
+    [PAIR_REMOTE_RX_ONLY]   = {COAP_CODE(5, 1), "receive-only image (RADIO_TX_ALLOWED 0)"},
+    [PAIR_REMOTE_SELF_TARGET] = {COAP_CODE(5, 1),
+                                 "PAIR_TARGET_EUI64 (channel-26 build) is the bridge's own EUI-64"},
     [PAIR_REMOTE_NO_FLASH]    = {COAP_UNAVAILABLE, "flash not ready at boot"},
     [PAIR_REMOTE_NO_IDENTITY] = {COAP_UNAVAILABLE, "no identity"},
     [PAIR_REMOTE_RADIO]       = {COAP_UNAVAILABLE,
@@ -143,7 +135,7 @@ static const struct {
                              "a network record exists but is not in use, no new network over it"},
     [PAIR_REMOTE_OPEN_FAILED] = {COAP_UNAVAILABLE,
                                  "window not opened (key not read back, no random numbers, or "
-                                 "target not a device)"},
+                                 "bad name)"},
     [PAIR_REMOTE_NO_RADIO]    = {COAP_UNAVAILABLE, "the radio task did not take it in time"},
 };
 
