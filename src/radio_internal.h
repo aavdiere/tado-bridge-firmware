@@ -53,9 +53,10 @@ struct counters {
     uint32_t ack_rearm;         /* the ACK interrupt failed and the task re-armed RX */
     uint32_t lbt_rssi_busy;     /* listens found busy by RSSI */
     /* Enhanced Beacons (#19): sent, and not sent because the request's end
-     * was not seen live, the channel was busy, it was too late, or the
-     * driver refused or failed. */
-    uint32_t beacon_sent, beacon_no_stamp, beacon_busy, beacon_late, beacon_fail;
+     * was not seen live, the channel was busy, it was too late, the window
+     * had closed since the beacon was built (#62 review N1), or the driver
+     * refused or failed. */
+    uint32_t beacon_sent, beacon_no_stamp, beacon_busy, beacon_late, beacon_closed, beacon_fail;
     /* Flash work while frames arrive (#22): radio services run from inside
      * a flash program or erase, and the frames and Enhanced ACKs done in
      * them. */

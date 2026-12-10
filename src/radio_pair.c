@@ -115,7 +115,7 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
     } else if (el > PAIR_BEACON_TX_LATEST_US) {
         COUNT(beacon_late);
     } else if ((closed = !link_pair_active((uint32_t)xTaskGetTickCount()))) {
-        COUNT(beacon_fail);
+        COUNT(beacon_closed);
     } else if ((ok = send_frame(b, len, answered, TXGATE_PAIRING, true, &stx))) {
         COUNT(beacon_sent);
     } else {

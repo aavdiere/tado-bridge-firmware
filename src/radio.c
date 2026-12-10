@@ -263,13 +263,15 @@ static void log_minute(void) {
         (unsigned long)ls->zone_acks_dropped);
     const struct pair_stats *ps = pair_stats();
     if (ps->windows) {
-        LOG("pair: 60 s: beacons sent %lu, not sent: end not live %lu, busy %lu, late %lu, failed "
-            "%lu; totals: requests answered %lu, not answered: another exchange on %lu, device "
-            "list full %lu, beacons of the exchange used %lu, not the named device %lu",
+        LOG("pair: 60 s: beacons sent %lu, not sent: end not live %lu, busy %lu, late %lu, window "
+            "closed %lu, failed %lu; totals: requests answered %lu, not answered: another exchange "
+            "on %lu, device list full %lu, beacons of the exchange used %lu, not the named device "
+            "%lu",
             (unsigned long)radio_minute.beacon_sent,
             (unsigned long)radio_minute.beacon_no_stamp,
             (unsigned long)radio_minute.beacon_busy,
             (unsigned long)radio_minute.beacon_late,
+            (unsigned long)radio_minute.beacon_closed,
             (unsigned long)radio_minute.beacon_fail,
             (unsigned long)ps->req[PAIR_REQ_OK],
             (unsigned long)ps->req[PAIR_REQ_BUSY],
