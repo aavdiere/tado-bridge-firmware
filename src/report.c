@@ -9,8 +9,10 @@ _Static_assert(REPORT_TOKEN_LEN == PAIR_FOUND_TOKEN_LEN, "the joiner report's re
 _Static_assert(REPORT_NBR_PAYLOAD_MAX <= 15u * REPORT_BLOCK, "a Block1 NUM in one byte");
 _Static_assert(REPORT_FW_PAYLOAD_MAX <= REPORT_NBR_PAYLOAD_MAX, "the payload buffer");
 _Static_assert(REPORT_FW_PAYLOAD_MAX <= REPORT_BLOCK, "fw/state: as large as a neighbors block");
-_Static_assert(REPORT_FW_MAJOR <= 1023u && REPORT_FW_MAJOR != 60u && REPORT_FW_MAJOR != 92u,
-               "a major of 10 bits that stock does not use");
+_Static_assert(REPORT_FW_MAJOR >= 40u && REPORT_FW_MAJOR <= 511u && REPORT_FW_MAJOR != 60u
+                   && REPORT_FW_MAJOR != 92u,
+               "a major stock does not use, at least 40 (stock formatter) and at most 511 (the "
+               "word stays positive as int16)");
 _Static_assert(FWUPD_SLOT_CAND == 0u && FWUPD_SLOT_PREV == 1u, "the slots' order");
 _Static_assert(CONFIG_GET_TOKEN_LEN == REPORT_TOKEN_LEN && CONFIG_GET_SESSION == REPORT_SESSION_LEN,
                "GET config: the same token and session as the other reports");
