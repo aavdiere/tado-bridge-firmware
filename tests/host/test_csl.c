@@ -30,6 +30,7 @@ static uint64_t    now_us;
 static struct sent sent[4096];
 static unsigned    n_sent;
 static bool        tx_fail, channel_busy;
+static bool        fail_frame; /* a Data frame or broadcast goes out, its send fails (#66 L2) */
 static unsigned    listens;
 static uint64_t    listen_at;
 static uint32_t    next_random;
@@ -180,7 +181,7 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     } else {
         train_seq = -1;
     }
-    return true;
+    return !(fail_frame && (c == MAC_DATA || c == MAC_DATA_PENDING || c == MAC_BROADCAST));
 }
 
 /* The Enhanced ACK of a device, handed to the state machine when the test
@@ -248,6 +249,7 @@ static void reset(void) {
     n_sent       = 0;
     n_reports    = 0;
     tx_fail      = false;
+    fail_frame   = false;
     channel_busy = false;
     listens      = 0;
     next_random  = 0;
@@ -1603,7 +1605,9 @@ static void test_seq_history_keeps(void) {
     CHECK_EQ(d.last_seq, 0x43);
     CHECK(csl_anchor_known(d.eui));
 
-    /* Lost: misses drop the anchor (two jobs of three attempts). */
+    /* Lost: misses drop the anchor (two jobs of three attempts). Their
+     * seqs, 44 and 45, enter the history too: unanswered, they may have
+     * been taken (#66 review L2; here they were not). */
     d.lost = true;
     CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
     CHECK(csl_enqueue_data(d.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
@@ -1613,7 +1617,7 @@ static void test_seq_history_keeps(void) {
     d.lost = false;
     seq_advance_to(0x40);
     seq_send(&d, 6);
-    CHECK_EQ(d.last_seq, 0x44);
+    CHECK_EQ(d.last_seq, 0x46);
     CHECK_EQ(d.bad_dups, 0);
 
     /* Eviction order, on the table alone. */
@@ -1637,6 +1641,97 @@ static void test_seq_history_keeps(void) {
     CHECK(!csl_anchor_known(eui[0]));
     CHECK(csl_anchor_known(eui[1]));
     CHECK(csl_anchor_known(eui[CSL_ANCHORS + 1]));
+}
+
+/* #66 review L2, N2: a seq that may have been taken without an ACK to
+ * show it is skipped as one that was ACKed: every ACK lost, a damaged ACK,
+ * a Data frame or broadcast whose send failed part way. Without it, each
+ * case below has the device drop a new frame (bad_dups). */
+static void test_seq_unconfirmed(void) {
+    /* A device not in the table takes the frame, its three ACKs are lost:
+     * it gets an entry (without an anchor) for the seq. */
+    reset();
+    struct device d, e;
+    add_device(&d, 0xA0, 250000, 0);
+    d.deaf = true;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 8000000);
+    CHECK(csl_idle());
+    CHECK_EQ(n_reports, CSL_ATTEMPTS);
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_NO_ACK);
+    CHECK(reports[n_reports - 1].final);
+    CHECK_EQ(d.took, 1);
+    CHECK_EQ(d.retry_dups, CSL_ATTEMPTS - 1u);
+    CHECK(!csl_anchor_known(d.eui));
+    d.deaf = false;
+    seq_advance_to(0x40);
+    seq_send(&d, 2);
+    CHECK_EQ(d.last_seq, 0x41);
+    CHECK_EQ(d.bad_dups, 0);
+    CHECK(csl_anchor_known(d.eui)); /* the entry took the anchor */
+
+    /* A device in the table, its ACKs damaged (CSL_BAD_ACK). */
+    d.bad_ack = true;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 8000000);
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_BAD_ACK);
+    CHECK(reports[n_reports - 1].final);
+    CHECK_EQ(d.last_seq, 0x42);
+    d.bad_ack = false;
+    seq_advance_to(0x42);
+    seq_send(&d, 4);
+    CHECK_EQ(d.last_seq, 0x43);
+    CHECK_EQ(d.bad_dups, 0);
+
+    /* The Data frame's send fails part way, every attempt. */
+    fail_frame = true;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 8000000);
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_TX_FAILED);
+    CHECK(reports[n_reports - 1].final);
+    CHECK_EQ(d.last_seq, 0x44);
+    fail_frame = false;
+    seq_advance_to(0x44);
+    seq_send(&d, 6);
+    CHECK_EQ(d.last_seq, 0x45);
+    CHECK_EQ(d.bad_dups, 0);
+
+    /* A broadcast's send fails part way, every attempt (N2): it enters the
+     * broadcast set, so a unicast to any device skips it. */
+    add_device(&e, 0xB0, 700000, 0);
+    fail_frame      = true;
+    uint8_t pkt[20] = {0x7B, 0x3B, 58, 1, 134};
+    CHECK(csl_enqueue_broadcast(pkt, sizeof pkt, 9, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 8000000);
+    CHECK(csl_idle());
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_TX_FAILED);
+    CHECK(reports[n_reports - 1].final);
+    uint8_t bseq = sent[n_sent - 1].frame[2];
+    CHECK_EQ(bseq, 0x46);
+    CHECK_EQ(e.hist[0], bseq);
+    fail_frame = false;
+    seq_advance_to(bseq);
+    seq_send(&e, 7);
+    CHECK_EQ(e.last_seq, 0x47);
+    CHECK_EQ(e.bad_dups, 0);
+
+    /* A full table: nothing is evicted for an unconfirmed seq. */
+    reset();
+    uint8_t eui[CSL_ANCHORS][8];
+    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+        uint8_t x[8] = {(uint8_t)i, 0x01, 0x77, 0x44, 0x55, 0xC5, 0x1B, 0x00};
+        memcpy(eui[i], x, 8);
+        now_us += 1000;
+        csl_anchor_store(eui[i], 0, now_us);
+    }
+    add_device(&d, 0xA0, 250000, 0);
+    d.deaf = true;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 8000000);
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_NO_ACK);
+    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+        CHECK(csl_anchor_known(eui[i]));
+    }
 }
 
 /* Many devices, broadcasts and beacons, the counter round many times, and
@@ -1728,6 +1823,7 @@ int main(void) {
     test_seq_skip_history();
     test_seq_retry();
     test_seq_history_keeps();
+    test_seq_unconfirmed();
     test_seq_many_devices();
     return TEST_REPORT("test_csl");
 }

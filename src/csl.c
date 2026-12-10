@@ -249,6 +249,36 @@ static void seq_record(uint8_t *set, unsigned n, uint8_t seq) {
     }
 }
 
+/* The Data frame of job j to n went on the air, or may have (its send
+ * failed part way), and no Enhanced ACK confirmed it: the seq may be held
+ * anyway (#66 review L2, N2). A broadcast's goes in the broadcast set; a
+ * unicast's in dst's history, as if ACKed (a lost ACK is the likely case,
+ * and a retry keeps its seq, so recording it at once equals recording it
+ * after the last attempt). A device without an entry gets a free one,
+ * without an anchor; with the table full nothing is evicted for a seq it
+ * may not hold. Not on the timing path: after the ACK window, or after a
+ * failed send. */
+static void seq_unconfirmed(const struct neighbor *n, const struct job *j) {
+    if (j->kind == KIND_BROADCAST) {
+        seq_record(g.bcast_seqs, CSL_SEQ_BCAST_HIST, j->seq);
+        return;
+    }
+    struct anchor *a = dev_find(n->dst);
+    for (unsigned i = 0; !a && i < CSL_ANCHORS; i++) {
+        if (!g.anchors[i].used) {
+            a = &g.anchors[i];
+            memset(a, 0, sizeof *a);
+            memcpy(a->dev, n->dst, MAC_EUI_LEN);
+            a->misses     = CSL_ANCHOR_MISSES; /* no anchor */
+            a->refresh_us = csl_port_now();
+            a->used       = true;
+        }
+    }
+    if (a) {
+        seq_record(a->seqs, CSL_SEQ_HIST, j->seq);
+    }
+}
+
 /* The random start. seq_seed_try(): from csl_port_seq_seed(), if it has a
  * byte now. seq_seed_backoff(): from csl_port_random(), the backoff source,
  * in constant time. Neither waits. */
@@ -732,13 +762,18 @@ static bool send_wake(const struct neighbor *n, const struct job *j, uint16_t re
 static void send_data(void) {
     struct neighbor *n = &g.nb[g.nb_idx];
     struct job      *j = &g.jobs[n->head];
-    if (g.sent == 0 || !send_wake(n, j, 0) || !csl_port_send(g.frame, g.frame_len, tx_flags(j))) {
+    if (g.sent == 0 || !send_wake(n, j, 0)) {
+        finish(CSL_TX_FAILED);
+        return;
+    }
+    if (!csl_port_send(g.frame, g.frame_len, tx_flags(j))) {
+        seq_unconfirmed(n, j); /* part of it may have gone out (#66 review L2, N2) */
         finish(CSL_TX_FAILED);
         return;
     }
     g.sent++;
     if (j->kind == KIND_BROADCAST) {
-        seq_record(g.bcast_seqs, CSL_SEQ_BCAST_HIST, j->seq); /* every device may take it */
+        seq_unconfirmed(n, j); /* every device may take it */
         finish(CSL_DELIVERED);
         return;
     }
@@ -818,6 +853,7 @@ uint32_t csl_step(void) {
                 return until(g.window_end_us, now);
             }
             anchor_miss(n->dst);
+            seq_unconfirmed(n, &g.jobs[n->head]); /* the ACK may be what was lost (#66 review L2) */
             finish(g.saw_invalid ? CSL_BAD_ACK : CSL_NO_ACK);
             return 0;
 

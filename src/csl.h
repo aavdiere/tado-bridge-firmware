@@ -47,7 +47,14 @@
 #define CSL_ATTEMPTS     3u
 #define CSL_RETRY_GAP_US 2000000u
 
-#define CSL_ANCHORS 64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
+#define CSL_ANCHORS  64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
+#define CSL_JOB_POOL 24u /* docs/design.md "RAM estimate" */
+/* Queues: one per device with frames queued, and one for broadcasts. A
+ * queue holds at least one job and is freed once empty (src/csl.c), so no
+ * more than CSL_JOB_POOL devices have one at a time: more queues than that
+ * would never be used (#61; up to 16 devices this was CSL_ANCHORS + 1). */
+#define CSL_NEIGHBORS (CSL_JOB_POOL + 1u)
+#define CSL_BODY_MAX  MAC_BCAST_MAX_PKT /* 103 >= MAC_DATA_MAX_DGRAM (97) */
 
 /* MAC sequence numbers (#66, docs/radio.md "Sequence numbers (#66)"). One global
  * counter for every frame we send, as stock: it starts at a random value
@@ -58,11 +65,12 @@
  * frames it took, very likely 6 deep with no age limit (the stock bridge's
  * own filter is exactly that), and ACKs it all the same. So the
  * coordinator keeps, for each device of the anchor table, the last
- * CSL_SEQ_HIST seqs it ACKed from us, and the last CSL_SEQ_BCAST_HIST
- * broadcast seqs, which enter every device's history; a new frame for a
- * device skips both sets. A new broadcast skips the broadcast set, and
- * prefers a seq that no device holds, looking at most
- * CSL_SEQ_BCAST_SEARCH seqs ahead.
+ * CSL_SEQ_HIST seqs it ACKed from us or may have taken unacknowledged (a
+ * Data frame whose ACK never came, or whose send failed part way), and the
+ * last CSL_SEQ_BCAST_HIST broadcast seqs (sent, or failed part way), which
+ * enter every device's history; a new frame for a device skips both sets.
+ * A new broadcast skips the broadcast set, and prefers a seq that no
+ * device holds, looking at most CSL_SEQ_BCAST_SEARCH seqs ahead.
  * The broadcast set is twice as deep as a device's history: a device that
  * missed one of our last 6 broadcasts can still hold an older one. With 12,
  * a broadcast seq leaves the set only after 12 more broadcasts, and the
@@ -75,13 +83,6 @@
  * csl_port_random(). The radio task never waits for it. */
 #define CSL_SEQ_SEED_WAIT_US  2000000u
 #define CSL_SEQ_SEED_RETRY_US 10000u
-#define CSL_JOB_POOL          24u /* docs/design.md "RAM estimate" */
-/* Queues: one per device with frames queued, and one for broadcasts. A
- * queue holds at least one job and is freed once empty (src/csl.c), so no
- * more than CSL_JOB_POOL devices have one at a time: more queues than that
- * would never be used (#61; up to 16 devices this was CSL_ANCHORS + 1). */
-#define CSL_NEIGHBORS (CSL_JOB_POOL + 1u)
-#define CSL_BODY_MAX  MAC_BCAST_MAX_PKT /* 103 >= MAC_DATA_MAX_DGRAM (97) */
 
 enum csl_key { CSL_KEY_NETWORK, CSL_KEY_PAIRING, CSL_KEY_COUNT };
 
