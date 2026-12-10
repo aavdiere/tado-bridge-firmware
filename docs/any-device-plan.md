@@ -63,7 +63,7 @@ Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and d
 
 ### Stage 2: pair any device (`fw-critical`; `fw-reviewer`)
 
-**Built and host-tested 2026-12-10 (#62), not reviewed or flashed:** `radio-runtime.md`, "Any device (#62)". Decisions taken in the build, for review: one exchange at a time (a second device waits for the first one's exchange; not decrypted meanwhile); limits per exchange (4 beacons, 2 advertisement pairs, 3 `d/pair`), the driver's 30 s/h airtime budget the bound over a window; `PAIR_TARGET_EUI64` kept for channel-26 builds only (required there), ignored with a CMake warning by channel-16 builds; a device the full device list (64) does not hold gets no beacon; the joiner report queue holds 8. Owner decisions asked: a per-window airtime cap, and whether parallel exchanges are wanted (`radio-runtime.md`, "Any device (#62)", "Owner decisions needed"; `open-questions.md` rows 41-42).
+**Built and host-tested 2026-12-10 (#62), not reviewed or flashed:** `radio-runtime.md`, "Any device (#62)". Decisions taken in the build, for review: one exchange at a time (a second device waits for the first one's exchange; not decrypted meanwhile); limits per exchange (4 beacons, 2 advertisement pairs, 3 `d/pair`), the driver's 30 s/h airtime budget the bound over a window; `PAIR_TARGET_EUI64` kept for channel-26 builds only (required there), ignored with a CMake warning by channel-16 builds; a device the full device list (64) does not hold gets no beacon; the joiner report queue holds 8. Owner decisions (2026-12-10): no airtime cap per window, as stock (only the 30 s/h budget bounds it); one exchange at a time stays, stock's behaviour with parallel joiners unknown (`radio-runtime.md`, "Any device (#62)", "Owner decisions"; `open-questions.md` rows 41-42).
 
 - Pairing answers any tado device's Beacon Request inside an open window on channel 16 (same beacon timing, 2400-7400 us after the request, as today; `docs/radio-runtime.md`, "Pairing (#19)"), with the mitigation chosen in stage 0.
 - `PAIR_TARGET_EUI64` is no longer required to pair on channel 16. Decide in review whether it stays as an optional "named only" build option for channel-26 builds only (`txgate.h` rule 6) or goes entirely.
@@ -79,7 +79,7 @@ Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and d
   2. Restart the bridge: a server command to the spare is delivered at once (no 12-minute gap).
   3. Owner moves one real device from the stock network (factory reset, pair with our bridge on channel 16). Check it works in the tado app, and that the stock network shows no problem with its other devices.
   4. Check nothing of ours on channel 26 in the SDR.
-- Then the owner moves further devices one by one, in their own time.
+- Then the owner moves further devices one by one, in their own time, a few at a time, and watches `airtime last hour` in the minute log while doing so (no cap per pairing window, owner decision 2026-12-10).
 - Airtime, as devices move: our transmit gate allows 30 s per hour (`src/airtime.h:38`, under the band's 1 % duty cycle, 36 s/h). Each downlink costs a wake-up train (about 0.1 s short, up to about 1 s full). Watch the minute log's `airtime last hour` as the device count grows; if it nears the budget, frames are delayed or refused, and the owner decides what to do.
 
 ### Stage 4: docs (`docs-keeper`)
