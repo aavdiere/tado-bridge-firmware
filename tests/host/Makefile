@@ -23,7 +23,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_mx25r test_button test_pair_led test_boot test_fwupd test_handoff test_pair_remote \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
-         test_cloud_guard
+         test_cloud_guard test_members test_members_tado
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -56,8 +56,16 @@ test_report_SRCS := report.c config_get.c pair_found.c pair_remote.c coap.c
 # schedule among the own reports (ETag per answer code, the hourly timer).
 test_config_get_SRCS := report.c config_get.c pair_found.c pair_remote.c coap.c
 # What tado mode refuses from the cloud (#46): firmware paths as tanoclo's
-# proxy filters them, the devices of our network, certificate expiry.
+# proxy filters them, certificate expiry.
 test_cloud_guard_SRCS := cloud_guard.c coap.c
+# The devices of our network and the downlink check (owner decision
+# 2026-12-10, relay filter), in both server modes: test_members as the
+# tanoclo (default) build compiles it, test_members_tado as the tado build
+# does (with the firmware rule of cloud_guard.c).
+test_members_SRCS := members.c coap.c
+test_members_tado_MAIN := test_members.c
+test_members_tado_SRCS := members.c cloud_guard.c coap.c
+test_members_tado_MODE := 1
 # Network record and counter log against a flash model with power cuts (#37).
 test_store_SRCS := store.c
 # Identity record (#21), as the provisioning tool writes it and the boot loads it.
@@ -105,6 +113,10 @@ test_cc110l_off_DEPS := $(SRC)/cc110l.c cc110l_model.h
 # ON): every program and the sources it links are compiled with the value
 # the variant it tests has, 1 unless test_<name>_TX says otherwise.
 test_cc110l_off_TX := 0
+
+# The server mode (cmake option SERVER_MODE, src/server_mode.h): every
+# program is compiled as the tanoclo (default) build, SERVER_MODE_TADO=0,
+# unless test_<name>_MODE says 1 (tado).
 
 # The network channel (cmake option RADIO_NET_CHANNEL, default 16; stage
 # P7.1, src/txgate.h): every program is compiled for channel 16 unless
@@ -166,6 +178,7 @@ $(OUT)/test_%: $$(or $$(test_$$*_MAIN),test_$$*.c) test.h vectors_freedo.h Makef
 	$(CC) $(CFLAGS) -DRADIO_TX_ALLOWED=$(if $(test_$*_TX),$(test_$*_TX),1) \
 	    -DRADIO_NET_CHANNEL=$(or $(test_$*_CH),16) \
 	    -DRADIO_ALLOW_CH26=$(if $(filter 26,$(test_$*_CH)),1,0) \
+	    -DSERVER_MODE_TADO=$(or $(test_$*_MODE),0) \
 	    $(if $(filter 26,$(test_$*_CH)),-I$(CH26_PROVISION)) \
 	    -DTEST_NAME='"test_$*"' \
 	    $< $(addprefix $(SRC)/,$(test_$*_SRCS)) $(AES_OBJS) -o $@

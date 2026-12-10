@@ -1,8 +1,8 @@
 /* Host tests for src/cloud_guard.c: what the bridge refuses from tado's
  * cloud in tado mode (#46): firmware paths as tanoclo's proxy filters them
- * (ws-server/lib/proxy-manager.js:274-306), the devices of our network, and
- * the certificate expiry test. Paths and addresses are made up; the
- * reference times are calendar.timegm() values. */
+ * (ws-server/lib/proxy-manager.js:274-306) and the certificate expiry
+ * test. The devices of our network: test_members.c. Paths are made up;
+ * the reference times are calendar.timegm() values. */
 #include "cloud_guard.h"
 
 #include "test.h"
@@ -100,82 +100,6 @@ static void test_fw_path(void) {
     }
 }
 
-static void addr(uint8_t a[16], uint8_t last) {
-    static const uint8_t base[16] = {
-        0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0x1b, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00};
-    memcpy(a, base, 16);
-    a[15] = last;
-}
-
-static void test_members(void) {
-    struct cloud_members s;
-    uint8_t              a[16], b[16], g[16];
-    cloud_members_init(&s);
-    addr(a, 1);
-    addr(b, 2);
-    CHECK(!cloud_members_has(&s, a));
-    cloud_members_heard(&s, a, 1000u);
-    CHECK(cloud_members_has(&s, a));
-    CHECK(!cloud_members_has(&s, b));
-
-    /* Only link-local addresses: a global one is ignored and never found,
-     * even with the identifier of a member. */
-    memcpy(g, a, 16);
-    g[0] = 0x20;
-    g[1] = 0x01;
-    CHECK(!cloud_members_has(&s, g));
-    addr(g, 3);
-    g[7] = 1; /* fe80:0:0:1::/64 is not fe80::/64 */
-    cloud_members_heard(&s, g, 1000u);
-    CHECK(!cloud_members_has(&s, g));
-    g[7] = 0;
-    CHECK(!cloud_members_has(&s, g));
-
-    /* Full: the 17th device takes the place of the one heard longest ago;
-     * hearing a member again keeps it. The clock wraps on the way. */
-    cloud_members_init(&s);
-    uint32_t t0 = 0xFFFFFF00u;
-    for (uint8_t i = 0; i < CLOUD_GUARD_MEMBERS; i++) {
-        addr(a, (uint8_t)(10u + i));
-        cloud_members_heard(&s, a, t0 + i * 100u); /* 10 oldest, 25 newest */
-    }
-    addr(a, 10);
-    cloud_members_heard(&s, a, t0 + 5000u); /* 10 heard again: 11 is the oldest now */
-    addr(b, 99);
-    cloud_members_heard(&s, b, t0 + 6000u);
-    CHECK(cloud_members_has(&s, b));
-    addr(a, 10);
-    CHECK(cloud_members_has(&s, a));
-    addr(a, 11);
-    CHECK(!cloud_members_has(&s, a));
-    for (uint8_t i = 2; i < CLOUD_GUARD_MEMBERS; i++) {
-        addr(a, (uint8_t)(10u + i));
-        CHECK(cloud_members_has(&s, a));
-    }
-}
-
-static void test_downlink(void) {
-    struct cloud_members s;
-    uint8_t              buf[256], ours[16], other[16];
-    cloud_members_init(&s);
-    addr(ours, 1);
-    addr(other, 2);
-    cloud_members_heard(&s, ours, 0);
-
-    struct coap_msg m = msg(buf, sizeof buf, COAP_PUT, "c/setpoint");
-    CHECK_EQ(cloud_guard_downlink(&s, ours, &m), CLOUD_DOWN_RELAY);
-    CHECK_EQ(cloud_guard_downlink(&s, other, &m), CLOUD_DOWN_NOT_OURS);
-    m = msg(buf, sizeof buf, COAP_PUT, "");
-    CHECK_EQ(cloud_guard_downlink(&s, ours, &m), CLOUD_DOWN_RELAY); /* an answer */
-    CHECK_EQ(cloud_guard_downlink(&s, other, &m), CLOUD_DOWN_NOT_OURS);
-    /* Firmware is refused for every device, ours too. */
-    m = msg(buf, sizeof buf, COAP_POST, "d/fw");
-    CHECK_EQ(cloud_guard_downlink(&s, ours, &m), CLOUD_DOWN_FIRMWARE);
-    CHECK_EQ(cloud_guard_downlink(&s, other, &m), CLOUD_DOWN_FIRMWARE);
-    m = msg(buf, sizeof buf, COAP_GET, "fw/rq");
-    CHECK_EQ(cloud_guard_downlink(&s, ours, &m), CLOUD_DOWN_FIRMWARE);
-}
-
 static void test_expired(void) {
     /* The cloud's leaf, notAfter 2027-03-05 (stage 0); 23:59:59 for the test. */
     const uint32_t leaf_end = 1804291199u;
@@ -219,8 +143,6 @@ static void test_expired(void) {
 
 int main(void) {
     test_fw_path();
-    test_members();
-    test_downlink();
     test_expired();
     return TEST_REPORT(TEST_NAME);
 }

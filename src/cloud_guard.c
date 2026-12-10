@@ -50,66 +50,6 @@ bool cloud_guard_fw_path(const struct coap_msg *m) {
            || contains(p, "/fw/") || contains(p, "fw/rq") || strncmp(p, "fw/", 3) == 0;
 }
 
-/* --- 2. Devices of our network ------------------------------------------------ */
-static bool link_local(const uint8_t ipv6[16]) {
-    static const uint8_t ll[8] = {0xFE, 0x80, 0, 0, 0, 0, 0, 0};
-    return memcmp(ipv6, ll, sizeof ll) == 0;
-}
-
-void cloud_members_init(struct cloud_members *s) {
-    memset(s, 0, sizeof *s);
-}
-
-static int find(const struct cloud_members *s, const uint8_t iid[8]) {
-    for (unsigned i = 0; i < CLOUD_GUARD_MEMBERS; i++) {
-        if (s->used[i] && memcmp(s->iid[i], iid, 8) == 0) {
-            return (int)i;
-        }
-    }
-    return -1;
-}
-
-void cloud_members_heard(struct cloud_members *s, const uint8_t ipv6[16], uint32_t now_ms) {
-    if (!link_local(ipv6)) {
-        return;
-    }
-    int i = find(s, ipv6 + 8);
-    if (i < 0) {
-        /* A free entry, else the one heard longest ago (ages, so that the
-         * millisecond clock's wrap does not matter). */
-        unsigned best = 0;
-        uint32_t age  = 0;
-        for (unsigned k = 0; k < CLOUD_GUARD_MEMBERS; k++) {
-            if (!s->used[k]) {
-                best = k;
-                break;
-            }
-            uint32_t a = now_ms - s->heard_ms[k];
-            if (k == 0u || a > age) {
-                best = k;
-                age  = a;
-            }
-        }
-        i             = (int)best;
-        s->used[best] = true;
-        memcpy(s->iid[best], ipv6 + 8, 8);
-    }
-    s->heard_ms[i] = now_ms;
-}
-
-bool cloud_members_has(const struct cloud_members *s, const uint8_t ipv6[16]) {
-    return link_local(ipv6) && find(s, ipv6 + 8) >= 0;
-}
-
-enum cloud_down cloud_guard_downlink(const struct cloud_members *s,
-                                     const uint8_t               ipv6[16],
-                                     const struct coap_msg      *m) {
-    if (cloud_guard_fw_path(m)) {
-        return CLOUD_DOWN_FIRMWARE;
-    }
-    return cloud_members_has(s, ipv6) ? CLOUD_DOWN_RELAY : CLOUD_DOWN_NOT_OURS;
-}
-
 /* --- 3. Certificate expiry ---------------------------------------------------- */
 /* Days from 1970-01-01 to a civil date (proleptic Gregorian), H. Hinnant's
  * days_from_civil; the inverse of civil() in src/session.c. */

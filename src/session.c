@@ -31,9 +31,13 @@
  * same session with tado's cloud, plus what tanoclo or its proxy did for
  * the bridge (src/cloud_guard.h): firmware messages get no action in either
  * direction and b/fw is not built in, so only OpenOCD or a tanoclo-mode
- * image updates the bridge; downlinks go only to devices of our network;
- * the login needs the identity record's credential. The texts that name
- * tanoclo say what the cloud's answer means instead. */
+ * image updates the bridge; the login needs the identity record's
+ * credential. The texts that name tanoclo say what the cloud's answer
+ * means instead.
+ *
+ * Both modes: downlinks go only to devices of our network (src/members.h;
+ * owner decision 2, 2026-12-10, for tado mode, and owner decision
+ * 2026-12-10 "relay filter" for tanoclo mode). */
 #include "session.h"
 
 #include "board.h"
@@ -47,6 +51,7 @@
 #include "identity.h"
 #include "link.h"
 #include "log.h"
+#include "members.h"
 #include "pair_found.h"
 #include "pair_remote.h"
 #include "radio.h"
@@ -147,12 +152,17 @@ static bool    have_token;
 static uint32_t up_relayed, up_dropped, down_relayed, down_dropped;
 static uint8_t  up_msg[RELAY_MSG_MAX];
 
+/* The devices of our network seen in this boot, and the downlinks refused
+ * for a device not of it in the last minute (src/members.h). Net task
+ * only. */
+_Static_assert(MEMBERS_MAX == RELAY_PEERS, "as many members as the relay's devices");
+static struct members members;
+static uint32_t       down_not_ours;
+
 #if SERVER_MODE_TADO
-/* The devices of our network seen in this boot, and what the cloud guard
- * refused in the last minute (src/cloud_guard.h). Net task only. */
-_Static_assert(CLOUD_GUARD_MEMBERS == RELAY_PEERS, "as many members as the relay's devices");
-static struct cloud_members members;
-static uint32_t             down_not_ours, down_fw, up_fw, own_fw;
+/* What the cloud guard refused in the last minute (src/cloud_guard.h). Net
+ * task only. */
+static uint32_t down_fw, up_fw, own_fw;
 #endif
 
 /* Texts that differ by mode: what a refused or unanswered login, and a
@@ -895,11 +905,9 @@ static bool found_poll(void) {
             found_key = r.has_key;
             if (found_copy == 0u) {
                 report_heard(&rep, r.ipv6, now_ms()); /* a neighbour from now on (#59) */
-#if SERVER_MODE_TADO
                 /* It paired with us: a device of our network
-                 * (src/cloud_guard.h rule 2). */
-                cloud_members_heard(&members, r.ipv6, now_ms());
-#endif
+                 * (src/members.h). */
+                members_heard(&members, r.ipv6, now_ms());
             }
             mbedtls_platform_zeroize(&r, sizeof r);
             if (found_len == 0u) {
@@ -1287,29 +1295,30 @@ static void on_message(const uint8_t *d, size_t n) {
          * src/link.h). The CoAP bytes go unchanged. Before everything the
          * bridge reads for itself below, so that no message for a device is
          * taken as the bridge's own reply or time. */
-#if SERVER_MODE_TADO
-        /* Tado mode: firmware for no device, and only devices of our
-         * network (src/cloud_guard.h). Refused here, before the radio
-         * task's queue: nothing is sent, no wake-up train. */
-        enum cloud_down v = cloud_guard_downlink(&members, d + 3, &m);
-        if (v != CLOUD_DOWN_RELAY) {
+        /* Only devices of our network, in both modes; in tado mode also
+         * firmware for no device (src/members.h). Refused here, before the
+         * radio task's queue: nothing is sent, no wake-up train. */
+        enum members_down v = members_downlink(&members, d + 3, &m);
+        if (v != MEMBERS_DOWN_RELAY) {
             char path[40];
             coap_path(&m, path, sizeof path);
-            if (v == CLOUD_DOWN_FIRMWARE) {
+#if SERVER_MODE_TADO
+            if (v == MEMBERS_DOWN_FIRMWARE) {
                 down_fw++;
-            } else {
-                down_not_ours++;
+                LOG("session: downlink for a device (mid %04x, /%s): firmware, refused in tado "
+                    "mode: not relayed, nothing sent",
+                    (unsigned)m.mid,
+                    path);
+                return;
             }
-            LOG("session: downlink for a device (mid %04x, /%s): %s: not relayed, nothing sent",
+#endif
+            down_not_ours++;
+            LOG("session: downlink for a device (mid %04x, /%s): not a device of our network (no "
+                "frame under our key, no pairing, in this boot): not relayed, nothing sent",
                 (unsigned)m.mid,
-                path,
-                v == CLOUD_DOWN_FIRMWARE
-                    ? "firmware, refused in tado mode"
-                    : "not a device of our network (no frame under our key, no pairing, in "
-                      "this boot)");
+                path);
             return;
         }
-#endif
         bool queued = link_downlink_put(d, FRAME_HDR + clen);
         radio_notify_link();
         down_relayed += queued;
@@ -1429,11 +1438,12 @@ static void relay_uplinks(void) {
     while ((n = link_uplink_peek(up_msg, sizeof up_msg)) != 0) {
         /* Its source, link-local, is a neighbour (#59, src/report.h). */
         report_heard(&rep, up_msg + 3, now_ms());
-#if SERVER_MODE_TADO
         /* It opened under our network key: a device of our network
-         * (src/cloud_guard.h rule 2). A firmware request from it does not
-         * go to the cloud (rule 1), as the proxy did not let it through. */
-        cloud_members_heard(&members, up_msg + 3, now_ms());
+         * (src/members.h). */
+        members_heard(&members, up_msg + 3, now_ms());
+#if SERVER_MODE_TADO
+        /* A firmware request from it does not go to the cloud
+         * (src/cloud_guard.h rule 1), as the proxy did not let it through. */
         struct coap_msg um;
         size_t          ul = (size_t)(up_msg[26] << 8 | up_msg[27]);
         if (n >= FRAME_HDR && ul <= n - FRAME_HDR && coap_parse(up_msg + FRAME_HDR, ul, &um)
@@ -1463,21 +1473,20 @@ static void relay_uplinks(void) {
 
 void session_log_minute(void) {
     LOG("session: 60 s: uplinks to server %lu, dropped without a session %lu; downlinks to the "
-        "radio %lu, dropped (queue full) %lu",
+        "radio %lu, dropped (queue full) %lu, refused (not a device of our network) %lu",
         (unsigned long)up_relayed,
         (unsigned long)up_dropped,
         (unsigned long)down_relayed,
-        (unsigned long)down_dropped);
-    up_relayed = up_dropped = down_relayed = down_dropped = 0;
+        (unsigned long)down_dropped,
+        (unsigned long)down_not_ours);
+    up_relayed = up_dropped = down_relayed = down_dropped = down_not_ours = 0;
 #if SERVER_MODE_TADO
-    LOG("session: 60 s, tado mode refused: downlinks for devices not of our network %lu, "
-        "firmware downlinks for devices %lu, firmware uplinks from devices %lu, firmware "
-        "requests for the bridge %lu",
-        (unsigned long)down_not_ours,
+    LOG("session: 60 s, tado mode refused: firmware downlinks for devices %lu, firmware uplinks "
+        "from devices %lu, firmware requests for the bridge %lu",
         (unsigned long)down_fw,
         (unsigned long)up_fw,
         (unsigned long)own_fw);
-    down_not_ours = down_fw = up_fw = own_fw = 0;
+    down_fw = up_fw = own_fw = 0;
 #endif
 }
 
