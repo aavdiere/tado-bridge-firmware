@@ -826,8 +826,8 @@ static void test_dpair_list_full(uint32_t *now_ms) {
     dl_take       = false;
     dl_take_calls = 0;
     uint32_t dq = link_stats()->dpair_queued, failed = pair_stats()->dpair_failed;
-    uint32_t ex_failed = pair_stats()->ex_failed;
-    unsigned nd        = n_data;
+    uint32_t ex_failed = pair_stats()->ex_failed, sent = pair_stats()->dpair_sent;
+    unsigned nd = n_data;
     for (unsigned k = 0; k < PAIR_EX_DPAIR_MAX; k++) {
         CHECK(link_pair_engaged(*now_ms));
         size_t n = mac_build_broadcast(
@@ -841,7 +841,8 @@ static void test_dpair_list_full(uint32_t *now_ms) {
     relay_ipv6_from_wire(joiner, ip_j);
     CHECK_MEM(dl_take_log[0], ip_j, 16);
     CHECK_EQ(link_stats()->dpair_queued, dq);
-    CHECK_EQ(n_data, nd); /* nothing sent to it */
+    CHECK_EQ(pair_stats()->dpair_sent, sent); /* none counted as sent (#62 review nit) */
+    CHECK_EQ(n_data, nd);                     /* nothing sent to it */
     CHECK_EQ(pair_stats()->ex_failed, ex_failed + 1u);
     CHECK(!link_pair_engaged(*now_ms));
     dl_take = true;

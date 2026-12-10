@@ -591,8 +591,9 @@ static void pair_downlink(uint32_t now_ms) {
     mbedtls_platform_zeroize(dg, sizeof dg);
     if (ok) {
         stats.dpair_queued++;
+        pair_dpair_sent();
     } else {
-        pair_dpair_done(target, false);
+        pair_dpair_done(target, false); /* failed, never counted as sent */
     }
 }
 

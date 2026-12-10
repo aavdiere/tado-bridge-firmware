@@ -290,6 +290,12 @@ size_t pair_build_coap(uint8_t      *out,
  * coap after queuing it: it holds the network key. */
 size_t pair_dpair_due(uint8_t *coap, size_t cap, uint32_t now_ms);
 
+/* The d/pair datagram pair_dpair_due() built is queued for the joiner
+ * (counted as sent, #62 review nit: not before the device list took the
+ * joiner, src/link.c pair_downlink()). One that is not queued is reported
+ * with pair_dpair_done(.., false) only, and counts as failed. */
+void pair_dpair_sent(void);
+
 /* The coordinator is done with the d/pair datagram to dst: its Enhanced
  * ACK came (delivered) or every attempt failed. Ignored unless a d/pair to
  * dst is in flight. Another datagram may follow on the joiner's next

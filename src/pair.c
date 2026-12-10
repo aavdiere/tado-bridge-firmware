@@ -426,9 +426,12 @@ size_t pair_dpair_due(uint8_t *coap, size_t cap, uint32_t now_ms) {
         w.progress_ms = now_ms;
         w.dpair_n++;
         w.ex_dpairs++;
-        stats.dpair_sent++;
     }
     return n;
+}
+
+void pair_dpair_sent(void) {
+    stats.dpair_sent++;
 }
 
 void pair_dpair_done(const uint8_t dst[MAC_EUI_LEN], bool delivered) {
