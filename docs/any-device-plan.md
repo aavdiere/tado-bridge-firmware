@@ -73,6 +73,8 @@ Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and d
 
 ### Stage 3: review and bench (`fw-reviewer`, `rf-bench`, owner)
 
+**Progress (2026-12-10, [V], #63):** `fw-reviewer` verdicts "safe to flash" given for the images flashed so far. Step 1: any-device pairing and the device list write verified (list record DVL1 seq 1 at 16:54:43, 1 device); the re-pair itself awaits the owner. Step 2 verified: after a restart the list loads and the spare's zone push is answered before any relayed uplink. Step 3 (a real device) not started. Step 4 so far clean: 0 frames of ours on channel 26, 16:44-18:44. Bug #66 found and fixed on the way (`radio.md`, "Sequence numbers (#66)"). Log: `test-bench-p10.md`.
+
 - `fw-reviewer` "safe to flash" for the default (tanoclo) and the tado image.
 - Bench, owner present, SDR on channels 16 and 26:
   1. Re-pair the spare without naming it in the build; found report, `act`, device list written.

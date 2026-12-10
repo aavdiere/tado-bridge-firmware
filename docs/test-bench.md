@@ -1225,3 +1225,5 @@ After a reset (OpenOCD reset run, 2026-12-10, [V]) lines are lost until OpenOCD 
 ## Bench lesson: a flash over SWD leaves a restart gap for zone pushes (2026-12-10) [V]
 
 After the SWD write of the #65 image (reset 14:39:41), the spare's first context-0 push (14:40:24) was not answered: the radio task's member set is empty after a restart and a device joins it only with its first relayed uplink (14:42:32). Before judging a zone-plane change by the sync icon, wait for the spare's first relayed uplink, or turn the wheel once and then push again. The gap goes away with the device list in flash (P10 stage 1) [I]. Details: `radio-runtime.md`, "Zone plane (#65)".
+
+P10 stage 3 bench log (2026-12-10): `test-bench-p10.md` (split off: this file is at the 256 KB size limit of `tools/check-no-firmware.sh`).
