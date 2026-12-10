@@ -30,8 +30,9 @@
  *      LINK_RX_FORWARDED), or it just paired with us (a joiner report,
  *      src/pair_found.h). Only a device given our key can do either. The
  *      bridge keeps no device list in flash, so after a restart a device
- *      is not ours again until its next uplink; the cloud resends a
- *      confirmable downlink for about 90 s (stage 0) [V].
+ *      is not ours again until its next uplink. The cloud resent its
+ *      confirmable d/rfkey for about 96 s (stage 0) [V]; a device's
+ *      downlink probably alike [I].
  *   3. Certificate expiry: cloud_guard_expired(), for src/tls.c. */
 
 #include "coap.h"
