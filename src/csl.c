@@ -252,7 +252,7 @@ unsigned csl_free_jobs(void) {
     return g.free_count > reserved() ? g.free_count - reserved() : 0u;
 }
 
-/* The queue of dst. Slot 0 is kept for broadcasts, so that 16 devices
+/* The queue of dst. Slot 0 is kept for broadcasts, so that devices
  * with queued frames cannot keep a Router Advertisement out. */
 static struct neighbor *nb_find(const uint8_t dst[MAC_EUI_LEN], bool create) {
     bool             bcast = memcmp(dst, bcast_dst, MAC_EUI_LEN) == 0;

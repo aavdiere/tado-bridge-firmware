@@ -627,11 +627,15 @@ static void test_limits(void) {
     CHECK(!csl_enqueue_data(ff, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
     CHECK(!csl_enqueue_broadcast(big, MAC_BCAST_MAX_PKT + 1, 1, 0, CSL_KEY_NETWORK));
 
-    /* One job each for 16 devices, then the 17th device is refused. */
-    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+    /* One job each for as many devices as there are jobs (more queues
+     * than jobs are never used, src/csl.h CSL_NEIGHBORS), then the next
+     * device is refused: the pool is full, with the broadcast's slot kept. */
+    CHECK_EQ(CSL_NEIGHBORS, CSL_JOB_POOL + 1u);
+    for (unsigned i = 0; i < CSL_JOB_POOL; i++) {
         dst[0] = (uint8_t)(i + 1);
         CHECK(csl_enqueue_data(dst, body, sizeof body, (uint16_t)i, 0, CSL_KEY_NETWORK));
     }
+    CHECK_EQ(csl_free_jobs(), 0);
     dst[0] = 99;
     CHECK(!csl_enqueue_data(dst, body, sizeof body, 99, 0, CSL_KEY_NETWORK));
     CHECK(csl_enqueue_broadcast(body, sizeof body, 100, 0, CSL_KEY_NETWORK));

@@ -64,13 +64,14 @@ static void test_members(void) {
     g[7] = 0;
     CHECK(!members_has(&s, g));
 
-    /* Full: the 17th device takes the place of the one heard longest ago;
-     * hearing a member again keeps it. The clock wraps on the way. */
+    /* Full: one device more than MEMBERS_MAX takes the place of the one
+     * heard longest ago; hearing a member again keeps it. The clock wraps
+     * on the way. */
     members_init(&s);
     uint32_t t0 = 0xFFFFFF00u;
     for (uint8_t i = 0; i < MEMBERS_MAX; i++) {
         addr(a, (uint8_t)(10u + i));
-        members_heard(&s, a, t0 + i * 100u); /* 10 oldest, 25 newest */
+        members_heard(&s, a, t0 + i * 10u); /* 10 oldest, 10 + MEMBERS_MAX - 1 newest */
     }
     addr(a, 10);
     members_heard(&s, a, t0 + 5000u); /* 10 heard again: 11 is the oldest now */

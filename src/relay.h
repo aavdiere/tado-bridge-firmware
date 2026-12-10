@@ -71,7 +71,8 @@ bool relay_wire_from_ipv6(const uint8_t ipv6[16], uint8_t wire[MAC_EUI_LEN]);
  * layer's own (Router Advertisements, d/pair, #19). */
 #define RELAY_ID_LAST 0xFFEFu
 
-#define RELAY_PEERS         16u    /* owner decision: 16 devices (docs/design.md) */
+/* Owner decision 2026-12-10: 64 devices (docs/any-device-plan.md, #61). */
+#define RELAY_PEERS         64u
 #define RELAY_DUP_WINDOW_MS 10000u /* freedo tado/mac_duplicate.go:13 */
 
 struct relay_peer {

@@ -108,21 +108,52 @@ static void test_bytes(void) {
     CHECK_EQ(k, 1);
     CHECK_MEM(p, req_nbrs + sizeof req_nbrs - 41u, 41);
 
-    /* The largest request: a 16-character serial and a full block. */
-    uint8_t full[REPORT_BLOCK] = {0};
-    n                          = report_build(b,
-                                              sizeof b,
-                                              0xffff,
-                                              tok,
-                                              "XX12345678901234",
-                                              "neighbors",
-                                              true,
-                                              5,
-                                              true,
-                                              session,
-                                              full,
-                                              sizeof full);
+    /* The last block of 64 devices' report (#61): NUM 22, a two-byte
+     * Block1 value 01 62. Bytes from tanoclo's buildRequest() with
+     * extraOptions Block1 = encodeBlock2(22, 0, 2) and option 2048; its
+     * decodeBlock() reads {num 22, more 0, szx 2}. The payload is the
+     * last 19 bytes of the 1427: 0x01d2 of the 64th device,
+     * fe80::21b:c500:102:33f. */
+    static const uint8_t req_last[] = {
+        HEAD, 0x09, 0x6e, 0x65,    0x69, 0x67, 0x68, 0x62, 0x6f, 0x72, 0x73, /* neighbors */
+        0x11, 0x2a,                                                          /* 12 = 42 */
+        0xd2, 0x02, 0x01, 0x62,                                              /* Block1 0x0162 */
+        0xe8, 0x06, 0xd8, SESSION, 0xff, 0x01, 0xd2, 0x10, 0xfe, 0x80, 0,    0,
+        0,    0,    0,    0,       0x02, 0x1b, 0xc5, 0x00, 0x01, 0x02, 0x03, 0x3f};
+    n = report_build(b,
+                     sizeof b,
+                     0x1234,
+                     tok,
+                     SERIAL,
+                     "neighbors",
+                     true,
+                     22,
+                     false,
+                     session,
+                     req_last + sizeof req_last - 19u,
+                     19);
+    CHECK_EQ(n, sizeof req_last);
+    CHECK_MEM(b, req_last, sizeof req_last);
+
+    /* The largest request: a 16-character serial and a full block with a
+     * two-byte Block1 (the highest NUM of 64 devices, more set). */
+    uint8_t  full[REPORT_BLOCK] = {0};
+    uint32_t last_num           = (REPORT_NBR_PAYLOAD_MAX + REPORT_BLOCK - 1u) / REPORT_BLOCK - 1u;
+    CHECK_EQ(last_num, 22);
+    n = report_build(b,
+                     sizeof b,
+                     0xffff,
+                     tok,
+                     "XX12345678901234",
+                     "neighbors",
+                     true,
+                     last_num,
+                     true,
+                     session,
+                     full,
+                     sizeof full);
     CHECK(n > 0u && n <= REPORT_COAP_MAX);
+    CHECK_EQ(n, REPORT_COAP_MAX); /* exactly: REPORT_COAP_MAX counts the two-byte Block1 */
     CHECK_EQ(report_build(b,
                           n - 1u,
                           0xffff,
@@ -130,7 +161,7 @@ static void test_bytes(void) {
                           "XX12345678901234",
                           "neighbors",
                           true,
-                          5,
+                          last_num,
                           true,
                           session,
                           full,
@@ -425,6 +456,63 @@ static void test_blocks(void) {
     CHECK_EQ(report_poll(&r, &ctx, 400, &o), REPORT_SEND);
     CHECK(answer(&r, COAP_CHANGED, 410, &o));
     CHECK(o.done);
+}
+
+/* 64 devices (#61, owner decision 2026-12-10): 1427 bytes in 23 blocks,
+ * NUM 0-22, two-byte Block1 values from NUM 16 on; the blocks put
+ * together are the payload, as tanoclo reassembles them by address and
+ * token (ws-server/lib/message-router/index.js:576-631). */
+static void test_blocks_64(void) {
+    struct report r;
+    report_init(&r, 0);
+    for (unsigned i = 0; i < REPORT_NBR_MAX; i++) {
+        uint8_t a[16];
+        memcpy(a, dev, 16);
+        a[15] = (uint8_t)i;
+        report_heard(&r, a, 0);
+    }
+    CHECK_EQ(r.nbr_n, 64);
+    uint8_t  want[REPORT_NBR_PAYLOAD_MAX], got[REPORT_NBR_PAYLOAD_MAX];
+    unsigned k;
+    size_t   wl = report_neighbors_payload(&r, own, want, &k), gl = 0;
+    CHECK_EQ(wl, 1427);
+    CHECK_EQ(k, 64);
+    report_session(&r, true, 100);
+    uint32_t          now = 100;
+    struct report_out o;
+    struct sent       s;
+    uint8_t           token[4];
+    for (uint32_t num = 0; num < 23u; num++, now += 20u) {
+        CHECK_EQ(report_poll(&r, &ctx, now, &o), REPORT_SEND);
+        CHECK_EQ(o.kind, REPORT_NEIGHBORS);
+        CHECK_EQ(o.blocks, 23);
+        CHECK(r.msg_len <= REPORT_COAP_MAX);
+        parse_sent(&r, &s);
+        CHECK(s.has_block && s.num == num && s.more == (num < 22u));
+        CHECK_EQ(strcmp(s.name, "neighbors"), 0);
+        if (num == 0u) {
+            memcpy(token, r.token, 4);
+        }
+        CHECK_MEM(r.token, token, 4); /* one transfer, one token */
+        /* The Block1 option's value: one byte up to NUM 15, two after. */
+        struct coap_msg m;
+        size_t          pos = 0, vl = 0;
+        unsigned        opt = 0;
+        const uint8_t  *v;
+        CHECK(coap_parse(r.msg, r.msg_len, &m));
+        while (coap_next_option(&m, &pos, &opt, &v, &vl) && opt != COAP_OPT_BLOCK1) {
+        }
+        CHECK_EQ(opt, COAP_OPT_BLOCK1);
+        CHECK_EQ(vl, num < 16u ? 1u : 2u);
+        CHECK(gl + s.plen <= sizeof got);
+        memcpy(got + gl, s.payload, s.plen);
+        gl += s.plen;
+        CHECK(answer(&r, num < 22u ? COAP_CONTINUE : COAP_CHANGED, now + 10u, &o));
+        CHECK_EQ(o.done, num == 22u);
+    }
+    CHECK_EQ(gl, wl);
+    CHECK_MEM(got, want, wl);
+    CHECK(o.kind == REPORT_NEIGHBORS && o.done && o.block == 22u);
 }
 
 static void test_retransmit(void) {
@@ -835,6 +923,7 @@ int main(void) {
     test_login_run();
     test_act_and_reconnect();
     test_blocks();
+    test_blocks_64();
     test_retransmit();
     test_full();
     test_fw_bytes();

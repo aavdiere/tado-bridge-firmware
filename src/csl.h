@@ -47,10 +47,14 @@
 #define CSL_ATTEMPTS     3u
 #define CSL_RETRY_GAP_US 2000000u
 
-#define CSL_ANCHORS   16u                /* owner decision: 16 devices (docs/design.md) */
-#define CSL_NEIGHBORS (CSL_ANCHORS + 1u) /* and one queue for broadcasts */
-#define CSL_JOB_POOL  24u                /* docs/design.md "RAM estimate" */
-#define CSL_BODY_MAX  MAC_BCAST_MAX_PKT  /* 103 >= MAC_DATA_MAX_DGRAM (97) */
+#define CSL_ANCHORS  64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
+#define CSL_JOB_POOL 24u /* docs/design.md "RAM estimate" */
+/* Queues: one per device with frames queued, and one for broadcasts. A
+ * queue holds at least one job and is freed once empty (src/csl.c), so no
+ * more than CSL_JOB_POOL devices have one at a time: more queues than that
+ * would never be used (#61; up to 16 devices this was CSL_ANCHORS + 1). */
+#define CSL_NEIGHBORS (CSL_JOB_POOL + 1u)
+#define CSL_BODY_MAX  MAC_BCAST_MAX_PKT /* 103 >= MAC_DATA_MAX_DGRAM (97) */
 
 enum csl_key { CSL_KEY_NETWORK, CSL_KEY_PAIRING, CSL_KEY_COUNT };
 

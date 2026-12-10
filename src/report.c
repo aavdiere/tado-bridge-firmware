@@ -6,7 +6,11 @@
 #include <string.h>
 
 _Static_assert(REPORT_TOKEN_LEN == PAIR_FOUND_TOKEN_LEN, "the joiner report's retransmission");
-_Static_assert(REPORT_NBR_PAYLOAD_MAX <= 15u * REPORT_BLOCK, "a Block1 NUM in one byte");
+/* Block1 (RFC 7959 2.2): NUM << 4 | M << 3 | SZX in a uint of 0-3 bytes.
+ * REPORT_COAP_MAX counts a two-byte value, NUM up to 4095 (#61: 64
+ * devices take 23 blocks, NUM 0-22, two bytes from NUM 16 on). */
+_Static_assert((REPORT_NBR_PAYLOAD_MAX + REPORT_BLOCK - 1u) / REPORT_BLOCK - 1u <= 0xFFFu,
+               "a Block1 value in two bytes");
 _Static_assert(REPORT_FW_PAYLOAD_MAX <= REPORT_NBR_PAYLOAD_MAX, "the payload buffer");
 _Static_assert(REPORT_FW_PAYLOAD_MAX <= REPORT_BLOCK, "fw/state: as large as a neighbors block");
 _Static_assert(REPORT_FW_MAJOR >= 40u && REPORT_FW_MAJOR <= 511u && REPORT_FW_MAJOR != 60u

@@ -127,7 +127,7 @@ struct fwupd_info; /* src/fwupd.h */
 #include <stddef.h>
 #include <stdint.h>
 
-#define REPORT_NBR_MAX       16u
+#define REPORT_NBR_MAX       64u      /* owner decision 2026-12-10: 64 devices (#61) */
 #define REPORT_NBR_EXPIRE_MS 3600000u /* 1 h; the spare reports about every 12 min [I] */
 
 #define REPORT_FID_SELF    0x01d0u
@@ -190,7 +190,9 @@ struct fwupd_info; /* src/fwupd.h */
 /* 0x01d0 and REPORT_NBR_MAX of 0x01d1. */
 #define REPORT_NBR_PAYLOAD_MAX (19u + 22u * REPORT_NBR_MAX)
 /* Header 4, token 4, Uri-Path "d" 2, the serial 2 + 16, "neighbors" 10,
- * option 12 2, Block1 3, option 2048 11, marker 1, a block of 64: 119. */
+ * option 12 2, Block1 4 (delta 15: one extended delta byte, a value of up
+ * to two bytes, NUM up to 4095), option 2048 11, marker 1, a block of 64:
+ * 120. */
 #define REPORT_COAP_MAX 120u
 
 enum report_kind {

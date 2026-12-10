@@ -30,9 +30,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* As many as the relay keeps (RELAY_PEERS, the owner's 16 devices,
- * docs/design.md); src/session.c checks they agree. */
-#define MEMBERS_MAX 16u
+/* As many as the relay keeps (RELAY_PEERS, the owner's 64 devices,
+ * docs/any-device-plan.md); src/session.c checks they agree. */
+#define MEMBERS_MAX 64u
 
 struct members {
     bool     used[MEMBERS_MAX];
@@ -44,7 +44,7 @@ void members_init(struct members *s);
 
 /* ipv6 (a link-local address, fe80::/64) opened under our key or paired
  * with us: a member from now on. When the set is full, the member heard
- * longest ago leaves it (never with 16 devices or fewer). Any other
+ * longest ago leaves it (never with MEMBERS_MAX devices or fewer). Any other
  * address is ignored. */
 void members_heard(struct members *s, const uint8_t ipv6[16], uint32_t now_ms);
 
