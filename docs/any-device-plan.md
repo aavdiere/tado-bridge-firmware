@@ -45,7 +45,7 @@ Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and d
 - Record the decisions of 2026-12-10 in `docs/README.md` ("Project decisions") and this plan in the docs index.
 - Window behaviour decided (owner, 2026-12-10): as stock, 600 s, any number of devices; the risk above is accepted.
 - Update the rule text in `CLAUDE.md` ("Hard rules", channel paragraph) and `docs/test-bench.md` to the new pairing rule; owner confirms the wording.
-- Capacity: more than 16 devices (owner, 2026-12-10; exact number to come from the owner). Today 16 everywhere (`RELAY_PEERS` 16, owner decision, `src/relay.h:74`; `REPORT_NBR_MAX` 16, `src/report.h:130`; `MEMBERS_MAX` 16), so stage 1 raises the limits and checks RAM (88.4 KB bss of 128 KB, heap fixed at 32 KB; the tado image's lowest free heap is 6.3 KB).
+- Capacity: **64 devices** (owner, 2026-12-10). Today 16 everywhere (`RELAY_PEERS` 16, owner decision, `src/relay.h:74`; `REPORT_NBR_MAX` 16, `src/report.h:130`; `MEMBERS_MAX` 16), so stage 1 raises the limits and checks RAM (88.4 KB bss of 128 KB, heap fixed at 32 KB; the tado image's lowest free heap is 6.3 KB).
 
 ### Stage 1: persistent device list (`fw-driver`; `fw-reviewer` for the storage format)
 
@@ -53,7 +53,10 @@ Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and d
 - Bound to the network: a list stored for one network key is not used with another (store a network id or the record sequence with it).
 - At boot, `members` (`src/members.c`) starts from the list, so server commands reach paired devices right after a restart. The uplink rule stays as a second source.
 - Removal: a device leaves the list on a factory reset of the bridge. Whether the server can remove one device (a stock "unpair" command) is unknown; record it as an open question, not built.
-- Capacity: the record and the tables (`RELAY_PEERS`, `REPORT_NBR_MAX`, `MEMBERS_MAX`, CSL anchors) hold the owner's number (more than 16); measure the RAM cost per device and report it before choosing the final number. A neighbours report with many devices takes more Block1 blocks (`src/report.h`).
+- Capacity: **64 devices** (owner, 2026-12-10). The record and the tables (`RELAY_PEERS`, `REPORT_NBR_MAX`, `MEMBERS_MAX`, CSL anchors) hold 64.
+  - RAM estimate [I]: about 180 B per device (relay peer ~128 B incl. the last frame, `src/relay.h:77-90`; neighbour 24 B, `src/report.h:222`; member 13 B; CSL state), so 16 -> 64 adds about 9 KB; the image uses about 88.5 KB of 128 KB today. Measure in the build and record it.
+  - The `neighbors` report for 64 devices is about 1.4 KB, about 23 Block1 blocks of 64 B; today `REPORT_NBR_PAYLOAD_MAX <= 15 * REPORT_BLOCK` (`src/report.c:9`, Block1 NUM in a one-byte option) caps it: use a two-byte Block1 option (RFC 7959) and test it against tanoclo's reassembly.
+  - The device-list record for 64 devices is about 0.5 KB (one sector).
 - Host tests as for the ETag record: power cuts at every step, bit flips, wear, wrong network.
 
 ### Stage 2: pair any device (`fw-critical`; `fw-reviewer`)
@@ -73,6 +76,7 @@ Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and d
   3. Owner moves one real device from the stock network (factory reset, pair with our bridge on channel 16). Check it works in the tado app, and that the stock network shows no problem with its other devices.
   4. Check nothing of ours on channel 26 in the SDR.
 - Then the owner moves further devices one by one, in their own time.
+- Airtime, as devices move: our transmit gate allows 30 s per hour (`src/airtime.h:38`, under the band's 1 % duty cycle, 36 s/h). Each downlink costs a wake-up train (about 0.1 s short, up to about 1 s full). Watch the minute log's `airtime last hour` as the device count grows; if it nears the budget, frames are delayed or refused, and the owner decides what to do.
 
 ### Stage 4: docs (`docs-keeper`)
 
