@@ -60,8 +60,8 @@
  * net task), asks this task to open a window for any tado device (a
  * channel-26 build: for its named device only, PAIR_TARGET_EUI64): at a
  * quiet moment it creates the network first if there has never been one,
- * then opens the window (10 minutes from the button, the server's duration
- * up to 10 minutes). Devices pair one exchange at a time.
+ * then opens the window (PAIR_WINDOW_MS, 120 s, from the button; the
+ * server's duration up to 120 s). Devices pair one exchange at a time.
  * The Enhanced Beacon that answers a joiner's Beacon Request is built
  * while the request is taken (link_on_frame()) and sent from frame_done(),
  * before anything logs, PAIR_BEACON_TX_AT_US after the request's end edge

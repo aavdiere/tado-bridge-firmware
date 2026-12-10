@@ -27,12 +27,8 @@ static const uint8_t req_65535[] = {REQ_HEAD, 0x01, 0x04, 0x00, 0x00, 0xff, 0xff
  * 12 = 42 and no payload (P8.2 capture B, #55). */
 static const uint8_t ack_205[] = {0x63, 0x45, 0x7a, 0xbc, 0xa1, 0xb2, 0xc3, 0xc1, 0x2a};
 
-static enum pair_remote_rc check_bytes(const uint8_t *b,
-                                       size_t         n,
-                                       const char    *serial,
-                                       bool           tx,
-                                       bool          *open,
-                                       uint32_t      *dur) {
+static enum pair_remote_rc
+check_bytes(const uint8_t *b, size_t n, const char *serial, bool tx, bool *open, uint32_t *dur) {
     struct coap_msg m;
     if (!coap_parse(b, n, &m) || !pair_remote_path(&m)) {
         return PAIR_REMOTE_RC_COUNT;
@@ -61,25 +57,27 @@ build(uint8_t *b, size_t cap, uint8_t code, const char *path, const uint8_t *p, 
 static void test_tanoclo_bytes(void) {
     bool     open = true;
     uint32_t dur  = 1;
-    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, true, &open, &dur),
-             PAIR_REMOTE_FORWARD);
+    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, true, &open, &dur), PAIR_REMOTE_FORWARD);
     CHECK(open);
     CHECK_EQ(dur, 300);
-    CHECK_EQ(pair_remote_window_ms(dur), 300000);
+    CHECK_EQ(pair_remote_window_ms(dur), PAIR_WINDOW_MS); /* tanoclo's 300 s: 120 s (#62) */
 
-    CHECK_EQ(check_bytes(req_0, sizeof req_0, SERIAL, true, &open, &dur),
-             PAIR_REMOTE_FORWARD);
+    CHECK_EQ(check_bytes(req_0, sizeof req_0, SERIAL, true, &open, &dur), PAIR_REMOTE_FORWARD);
     CHECK(!open);
     CHECK_EQ(dur, 0);
 
-    /* 65535 s: capped at the button's 10 minutes. */
+    /* 65535 s: capped at the button's 120 s (#62; 10 minutes before). */
     CHECK_EQ(check_bytes(req_65535, sizeof req_65535, SERIAL, true, &open, &dur),
              PAIR_REMOTE_FORWARD);
     CHECK(open);
     CHECK_EQ(dur, 65535);
     CHECK_EQ(pair_remote_window_ms(dur), PAIR_WINDOW_MS);
     CHECK_EQ(pair_remote_window_ms(1), 1000);
-    CHECK_EQ(pair_remote_window_ms(599), 599000);
+    CHECK_EQ(PAIR_WINDOW_MS, 120000u);
+    CHECK_EQ(pair_remote_window_ms(119), 119000);
+    CHECK_EQ(pair_remote_window_ms(120), PAIR_WINDOW_MS);
+    CHECK_EQ(pair_remote_window_ms(121), PAIR_WINDOW_MS);
+    CHECK_EQ(pair_remote_window_ms(300), PAIR_WINDOW_MS); /* tanoclo's duration */
     CHECK_EQ(pair_remote_window_ms(600), PAIR_WINDOW_MS);
     CHECK_EQ(pair_remote_window_ms(UINT32_MAX), PAIR_WINDOW_MS);
 
@@ -238,8 +236,7 @@ static void test_build_guards(void) {
     CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, true, &open, &dur), PAIR_REMOTE_FORWARD);
     CHECK(open);
     CHECK_EQ(dur, 300);
-    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, false, &open, &dur),
-             PAIR_REMOTE_RX_ONLY);
+    CHECK_EQ(check_bytes(req_300, sizeof req_300, SERIAL, false, &open, &dur), PAIR_REMOTE_RX_ONLY);
     CHECK(!open);
     CHECK_EQ(dur, 300);
     CHECK_EQ(pair_remote_code(PAIR_REMOTE_RX_ONLY), COAP_CODE(5, 1));
@@ -254,8 +251,7 @@ static void test_build_guards(void) {
     CHECK(n && coap_parse(b, n, &m));
     CHECK_EQ(pair_remote_check(&m, SERIAL, false, &open, &dur), PAIR_REMOTE_MALFORMED);
     /* Duration 0 goes to the radio task, which closes a window if one is open. */
-    CHECK_EQ(check_bytes(req_0, sizeof req_0, SERIAL, false, &open, &dur),
-             PAIR_REMOTE_FORWARD);
+    CHECK_EQ(check_bytes(req_0, sizeof req_0, SERIAL, false, &open, &dur), PAIR_REMOTE_FORWARD);
     CHECK(!open);
 }
 

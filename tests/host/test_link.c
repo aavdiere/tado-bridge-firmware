@@ -495,9 +495,11 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     link_pair_close();
 
-    /* Between exchanges the periodic advertisement goes as outside a
-     * window, once, under the network key, to the network's devices.
-     * During an exchange the joiner's solicitation gets a pair again. */
+    /* Between exchanges no pair goes. The periodic advertisement is due
+     * 200-600 s after the window's first pair, so a 120 s window (#62)
+     * closes before it; a network device's solicitation between exchanges
+     * is answered as outside a window (above). During an exchange the
+     * joiner's solicitation gets a pair again. */
     n = mac_build_broadcast(&key, f, sizeof f, false, 0x51, dev, 0x5001, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST); /* a device heard */
     run_ms(now_ms, 12000);
@@ -506,14 +508,12 @@ static void test_pairing(uint32_t *now_ms) {
     pairs           = link_stats()->ra_pairs_queued;
     ras             = link_stats()->ra_queued;
     unsigned before = n_bcast;
-    run_ms(now_ms, 250000); /* one periodic advertisement, 212 s later */
+    run_ms(now_ms, PAIR_WINDOW_MS - 10000u); /* no periodic one in the window */
     CHECK(link_pair_active(*now_ms));
     CHECK(!link_pair_engaged(*now_ms));
-    CHECK_EQ(link_stats()->ra_queued, ras + 1u);
+    CHECK_EQ(link_stats()->ra_queued, ras);
     CHECK_EQ(link_stats()->ra_pairs_queued, pairs);
-    CHECK_EQ(n_bcast - before, 1);
-    CHECK_EQ(last_bcast[0], 0x49);
-    CHECK_EQ(mac_open(&key, last_bcast, last_bcast_len, body, sizeof body, &b0), MAC_OPEN_OK);
+    CHECK_EQ(n_bcast - before, 0);
     CHECK(!pair_ra_pair_wanted(*now_ms));
     beacon_to(joiner, 0x40, *now_ms);
     CHECK(pair_ra_pair_wanted(*now_ms));
@@ -522,7 +522,7 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK(link_pair_engaged(*now_ms));
     run_ms(now_ms, 3000);
     CHECK_EQ(link_stats()->ra_pairs_queued, pairs + 1u);
-    CHECK_EQ(n_bcast - before, 3);
+    CHECK_EQ(n_bcast - before, 2);
     link_pair_close();
     run_ms(now_ms, 12000);
 

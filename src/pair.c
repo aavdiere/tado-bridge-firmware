@@ -18,8 +18,9 @@
  *   request, and always under the pairing key.
  * - Each exchange counts what it sends (beacons, advertisement pairs,
  *   d/pair datagrams) and stops at fixed limits (pair.h).
- * - The window lasts 10 minutes and holds any number of exchanges; a 2.04
- *   ends an exchange, not the window (owner spec 2026-11-17).
+ * - The window lasts 120 s (owner decision 2026-12-10, #62; 10 minutes
+ *   before) and holds any number of exchanges; a 2.04 ends an exchange,
+ *   not the window (owner spec 2026-11-17).
  * - d/pair's session values are derived from a random seed per window
  *   (SHA-256), not drawn one by one.
  * - The beacon carries the network record's PAN (#43), not freedo's

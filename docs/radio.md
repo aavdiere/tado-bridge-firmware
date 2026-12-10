@@ -109,7 +109,7 @@ Follow freedo and tanoclo (project decision).
 - **Factory key:** per device, held only by the cloud. Not available and not needed.
 
 **Pairing flow** (`tanoclo/docs/pairing.md:9-17`, `freedo/docs/PROTOCOL.md:623-739`)
-1. Server opens the window with `POST .../pair` (ours since #40, `server-api.md`, "Remote pairing trigger"; or the bridge's pair button, #19). Freedo caps windows at 10 minutes (`:700`); so do we (`PAIR_WINDOW_MS`).
+1. Server opens the window with `POST .../pair` (ours since #40, `server-api.md`, "Remote pairing trigger"; or the bridge's pair button, #19). Freedo caps windows at 10 minutes (`:700`); so did we until 2026-12-10; since then at 120 s (`PAIR_WINDOW_MS`, owner decision, `README.md` "Project decisions").
 2. Joiner broadcasts Enhanced Beacon Requests and Router Solicitations under the pairing key (`:641-643`).
 3. During the window, a frame failing the network key is retried under the pairing key, and that sender is tagged to use it (`:692-705`).
 4. **Beacon answer must come from the bridge firmware**, 2.4-7.4 ms after the request, with no wake-up train (`:657-658`, `:721-724`). Layout `:651-656`.

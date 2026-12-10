@@ -72,14 +72,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Owner spec 2026-11-17: the window lasts 10 minutes, then closes by
- * itself; a pairing does not close it. It is also the longest window: a
- * window the server opens (#40, src/pair_remote.h) lasts the duration it
- * asks for, at most this. freedo caps a bridge window at 10
- * minutes too; the valve's own commissioning window lasts two (freedo
+/* Owner decision 2026-12-10 (#62; replaces the 10 minutes of the owner
+ * spec 2026-11-17): the window lasts 120 s, then closes by itself; a
+ * pairing does not close it. It is also the longest window: a window the
+ * server opens (#40, src/pair_remote.h; tanoclo, the tado app) lasts the
+ * duration it asks for, at most this. freedo caps a bridge window at 10
+ * minutes; the valve's own commissioning window lasts two (freedo
  * tado/pair_window.go:31-33), so the device has to be put into pairing
- * mode while the bridge's window is open. */
-#define PAIR_WINDOW_MS 600000u
+ * mode while the bridge's window is open. An exchange fits in it: a
+ * typical one takes a few seconds (beacon, Router Solicitation, d/pair
+ * PAIR_DPAIR_DELAY_MS later, 2.04); one with the PAIR_DPAIR_FALLBACK_MS
+ * d/pair and all PAIR_EX_DPAIR_MAX transactions of about 7 s each about
+ * 40 s; PAIR_EXCHANGE_IDLE_MS ends one without progress [I]. */
+#define PAIR_WINDOW_MS 120000u
 
 /* An exchange with the joiner ends after this long without progress (a
  * beacon sent to it, a pairing-key frame of it, a d/pair queued or in
@@ -261,7 +266,7 @@ bool pair_note_joiner(uint32_t now_ms);
 /* The next Router Advertisement should go as a pair: during an exchange
  * while it has one of its PAIR_EX_RA_PAIRS_MAX left, or as the window's
  * first. Between exchanges the periodic advertisements go as outside a
- * window, so that a 10-minute window spends no pairs while nobody joins. */
+ * window, so that a window spends no pairs while nobody joins. */
 bool pair_ra_pair_wanted(uint32_t now_ms);
 
 /* Counts one Router Advertisement pair (the exchange's, or the window's

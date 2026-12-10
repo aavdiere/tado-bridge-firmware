@@ -71,7 +71,7 @@ TLV payloads: FID u16be, length u8, value (`docs/coap_tlv.md:183-197`). FID dict
 | Not POST | Nothing | 4.05 |
 | Payload not a list of tag, length, value with exactly one tag `0x01` of 4 bytes (other tags skipped) | Nothing | 4.00 |
 | `dur` > 0 in a receive-only image (until #62 also: no `PAIR_TARGET_EUI64` in the build; since #62 every transmitting image opens a window for any tado device, `radio-runtime.md`, "Any device (#62)") | Nothing | 5.01 |
-| `dur` > 0, no window open | Opens the pair button's window through the same code and guards (`radio-runtime.md`, "Pairing (#19)"), for `min(dur, 600)` s: tanoclo's 300 s gives 300 s | 2.05, or 5.03 if a runtime guard refuses (flash, identity, radio, queued frames of the last window, network record) |
+| `dur` > 0, no window open | Opens the pair button's window through the same code and guards (`radio-runtime.md`, "Pairing (#19)"), for `min(dur, 120)` s (`PAIR_WINDOW_MS`, owner decision 2026-12-10; 600 s before): tanoclo's 300 s gives 120 s, and tanoclo's own 300 s timer later sends duration 0, answered 2.05 `no window was open` | 2.05, or 5.03 if a runtime guard refuses (flash, identity, radio, queued frames of the last window, network record) |
 | `dur` > 0, a window open (button or server) | Nothing: its length, counters and any exchange stay as they are | 2.05 |
 | `dur` 0 | Closes the open window, whoever opened it | 2.05 (also if none was open) |
 | Another request while one is in work (a close sent while an open is in work, say) | Nothing yet | **None**: no ACK, so tanoclo sends it again after its retry interval and the copy is acted on once the first is done (below) |
@@ -314,7 +314,7 @@ Full account in `direct-cloud-plan.md`, "Stage 0 result, rerun with the stock lo
 Full account in `direct-cloud-plan.md`, "Stage 4 result"; private logs in `~/ib01-captures/p81/`. Our tado image against `ingress.tado.com:443`, all **[V]**:
 - TLS 1.2 ECDHE-ECDSA-AES128-GCM-SHA256; handshake 1508 ms (TCP 38 ms), longest step 731 ms, lowest free heap 6328 B. WebSocket upgrade on `/hw/v2` accepted directly (no proxy). `auth/token` 2.05 in 40 ms, `GET time` 2.05.
 - Burst after login: `neighbors`, `fw/state` and `err` 2.04, `sen` 2.04; `GET config` with the stored 8 B ETag gets 2.03 (unchanged).
-- `GET d/rfkey`: answered 2.05 with the key (also a second `GET` later); the cloud did not resend after the answer. The cloud's `POST pair` with duration 43200 s opens our 600 s window; `POST pair` with duration 0 closes it (2.05 from us; `act` 2.04). Found reports 2.05 from the cloud in 39-116 ms (tanoclo answers 2.03). Without a network, `GET d/rfkey` gets 4.04 from us.
+- `GET d/rfkey`: answered 2.05 with the key (also a second `GET` later); the cloud did not resend after the answer. The cloud's `POST pair` with duration 43200 s opened our 600 s window (120 s since the owner decision of 2026-12-10, `PAIR_WINDOW_MS`); `POST pair` with duration 0 closes it (2.05 from us; `act` 2.04). Found reports 2.05 from the cloud in 39-116 ms (tanoclo answers 2.03). Without a network, `GET d/rfkey` gets 4.04 from us.
 - About 17 cloud downlinks to the spare followed its join and were delivered.
 - A reconnect in the same boot (outage 110 s) logs in again with the same answers. The session held 30 min with no drop.
 - The tado app shows the firmware version we report in `fw/state` as a signed 16-bit value: 1000.0 showed as -1536 (0xFA00). The cloud itself pushed nothing for 1000.x. Owner chose major 256 (`ff1d583`); the reaction to 256.x is untested.
