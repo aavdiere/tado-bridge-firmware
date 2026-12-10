@@ -1174,7 +1174,7 @@ int main(void) {
     run_ms(&now_ms, 200);
     CHECK(n_wake > 20);
     /* More than the job pool holds: the rest waits in the queue, in order. */
-    for (unsigned i = 0; i < 2 * CSL_JOB_POOL; i++) {
+    for (unsigned i = 0; i < CSL_JOB_POOL + 8u; i++) {
         CHECK(link_downlink_put(msg, m));
     }
     link_poll(now_ms, 0);

@@ -241,8 +241,9 @@ enum relay_down relay_downlink(struct relay *r, const uint8_t *msg, size_t len) 
         size_t  bl = lowpan_frag_body(down_pkt, n, tag, i, body);
         if (!csl_enqueue_data(
                 dst, body, bl, id, i + 1u < count ? CSL_JOB_MORE : 0u, CSL_KEY_NETWORK)) {
-            /* Only the first can fail (no queue for a 17th device): the
-             * free jobs were counted above, and the queue exists after it. */
+            /* Only the first can fail (no queue free: never, as there are
+             * more queues than jobs, src/csl.h CSL_NEIGHBORS): the free
+             * jobs were counted above, and the queue exists after it. */
             return RELAY_DOWN_QUEUE_FULL;
         }
     }

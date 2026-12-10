@@ -362,14 +362,21 @@ static void test_downlink(void) {
     CHECK_EQ(n_data, 2);
     check_received(coap, LOWPAN_FRAME_MAX - LOWPAN_LL_HDR_LEN + 1, RELAY_PORT_BRIDGE, 5683);
 
-    /* The largest message there is: 15 frames. */
+    /* The largest message there is: 15 frames. As many as the pool holds
+     * are queued whole; the next does not fit: nothing of it is queued. */
     reset(own);
     n = make_downlink(msg, dev, 5683, coap, RELAY_COAP_MAX);
-    CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUED);
-    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 15);
-    /* A second one does not fit the pool: nothing of it is queued. */
+    unsigned fit = CSL_JOB_POOL / 15u;
+    CHECK(fit >= 1u);
+    for (unsigned i = 0; i < fit; i++) {
+        CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUED);
+        CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 15u * (i + 1u));
+    }
     CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUE_FULL);
-    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 15);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 15u * fit);
+    /* One of them on the air, as the device reads it. */
+    reset(own);
+    CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUED);
     drain();
     CHECK_EQ(n_data, 15);
     check_received(coap, RELAY_COAP_MAX, RELAY_PORT_BRIDGE, 5683);

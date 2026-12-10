@@ -48,6 +48,8 @@
 #define JOB_NONE   0xFFu
 #define POOL_SLOTS (CSL_JOB_POOL + 1u)
 _Static_assert(POOL_SLOTS < JOB_NONE, "job index fits");
+/* Queue indexes (cursor, nb_idx) and a queue's job count are bytes too. */
+_Static_assert(CSL_NEIGHBORS <= 255u, "queue index fits");
 _Static_assert(CSL_BODY_MAX >= MAC_DATA_MAX_DGRAM, "a job holds a full datagram");
 
 enum { KIND_DATA, KIND_BROADCAST };

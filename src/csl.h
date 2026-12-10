@@ -47,8 +47,11 @@
 #define CSL_ATTEMPTS     3u
 #define CSL_RETRY_GAP_US 2000000u
 
-#define CSL_ANCHORS  64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
-#define CSL_JOB_POOL 24u /* docs/design.md "RAM estimate" */
+#define CSL_ANCHORS 64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
+/* Downlink frames that can wait at once, over all devices (owner decision
+ * 2026-12-11: 64, was 24; docs/design.md "Capacity 64"). Job and queue
+ * indexes are bytes (src/csl.c, JOB_NONE 0xFF): at most 254. */
+#define CSL_JOB_POOL 64u
 /* Queues: one per device with frames queued, and one for broadcasts. A
  * queue holds at least one job and is freed once empty (src/csl.c), so no
  * more than CSL_JOB_POOL devices have one at a time: more queues than that
