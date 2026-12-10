@@ -59,10 +59,12 @@
  *      cc1101_bridge.ino:228-230).
  *   3. Too late (past PAIR_BEACON_TX_LATEST_US, e.g. this task was blocked
  *      by a flash program): no beacon.
- *   4. cc110l_tx_answer(): channel read-back, transmit gate (pairing flag,
- *      test channel, answers this request), airtime, SIDLE/SFRX/SFTX, 33
- *      FIFO bytes, STX: about 0.15 ms [I]. Then IDLE to TX 75.2 us
- *      (docs/datasheets/cc110l.txt:2542) to the first preamble bit.
+ *   4. The window still open (link_pair_active(): a flag and a time
+ *      compare, #62 review N1), then cc110l_tx_answer(): channel
+ *      read-back, transmit gate (pairing flag, test channel, answers this
+ *      request), airtime, SIDLE/SFRX/SFTX, 33 FIFO bytes, STX: about
+ *      0.15 ms [I]. Then IDLE to TX 75.2 us (docs/datasheets/
+ *      cc110l.txt:2542) to the first preamble bit.
  * So the preamble starts about 3.9-4.0 ms after the request ended, 1.5 ms
  * after the earliest and 3.4 ms before the latest the device expects [I].
  * The device asks again 8 s later when no beacon comes. Logged after the
@@ -102,12 +104,18 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
     }
     uint32_t stx = 0;
     bool     ok  = false;
+    /* The window may have reached its end since the beacon was built (#62
+     * review N1): checked last before STX, a few comparisons (pair.h
+     * pair_active()), well under a microsecond [I]. */
+    bool closed = false;
     if (!own_end) {
         COUNT(beacon_no_stamp);
     } else if (busy) {
         COUNT(beacon_busy);
     } else if (el > PAIR_BEACON_TX_LATEST_US) {
         COUNT(beacon_late);
+    } else if ((closed = !link_pair_active((uint32_t)xTaskGetTickCount()))) {
+        COUNT(beacon_fail);
     } else if ((ok = send_frame(b, len, answered, TXGATE_PAIRING, true, &stx))) {
         COUNT(beacon_sent);
     } else {
@@ -129,6 +137,7 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
             !own_end                        ? "request end not seen live"
             : busy                          ? "channel busy"
             : el > PAIR_BEACON_TX_LATEST_US ? "too late"
+            : closed                        ? "the window closed"
                                             : "refused or failed",
             (unsigned long)el);
     }
