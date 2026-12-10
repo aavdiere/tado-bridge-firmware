@@ -47,12 +47,34 @@ struct device {
     int      ppm;      /* clock error: its period is 1 s x (1 + ppm / 1e6) */
     bool     deaf;     /* does not answer */
     bool     bad_ack;  /* answers with a wrong FCS */
+    bool     lost;     /* hears nothing: Data frames and broadcasts */
     unsigned heard;    /* Data frames taken */
     uint8_t  last_seq;
     uint32_t last_counter;
     bool     last_pending;
+    /* The duplicate filter of the stock stack (#66, docs/radio.md "Sequence
+     * numbers"): the last 6 seqs taken from us, broadcasts included, no age
+     * limit; a duplicate is ACKed and dropped. A dropped retry of a frame it
+     * took is expected; a dropped new frame (bad_dups) is the bug. */
+    uint8_t  hist[6];
+    unsigned hist_n;
+    int      prev_seq; /* seq of the last Data frame heard, -1: none */
+    unsigned took, retry_dups, bad_dups;
 };
-static struct device *devices[4];
+static struct device *devices[CSL_ANCHORS + 2];
+
+/* True if seq is in d's history; otherwise it goes in, newest first. */
+static bool dev_filter(struct device *d, uint8_t seq) {
+    for (unsigned i = 0; i < d->hist_n; i++) {
+        if (d->hist[i] == seq) {
+            return true;
+        }
+    }
+    memmove(d->hist + 1, d->hist, sizeof d->hist - 1);
+    d->hist[0] = seq;
+    d->hist_n += d->hist_n < 6;
+    return false;
+}
 static unsigned       n_devices;
 
 static uint64_t dev_period(const struct device *d) {
@@ -79,6 +101,19 @@ uint64_t csl_port_now(void) {
 
 uint32_t csl_port_random(void) {
     return next_random;
+}
+
+/* The DSN's random start (#66): port_seed while seed_ready. */
+static uint8_t  port_seed;
+static bool     seed_ready;
+static unsigned seed_asks;
+
+bool csl_port_seq_seed(uint8_t *seed) {
+    seed_asks++;
+    if (seed_ready) {
+        *seed = port_seed;
+    }
+    return seed_ready;
 }
 
 void csl_port_listen_begin(void) {
@@ -129,9 +164,16 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
             struct device *d = devices[i];
             /* A device takes the Data frame if one of its samples fell
              * inside the train that announced it. */
-            if (memcmp(frame + 3, d->eui, 8) == 0 && train_seq == frame[2]
+            if (!d->lost && memcmp(frame + 3, d->eui, 8) == 0 && train_seq == frame[2]
                 && dev_sampled(d, train_start, s->start_us)) {
                 deliver_ack(d, frame, len, s->end_us);
+            }
+        }
+        train_seq = -1;
+    } else if (c == MAC_BROADCAST) {
+        for (unsigned i = 0; i < n_devices; i++) {
+            if (!devices[i]->lost && train_seq == frame[2]) {
+                (void)dev_filter(devices[i], frame[2]);
             }
         }
         train_seq = -1;
@@ -154,6 +196,14 @@ static void deliver_ack(struct device *d, const uint8_t *data, size_t len, uint6
     struct mac_data m;
     CHECK_EQ(mac_open_data(&key, data, len, pt, sizeof pt, &m), MAC_OPEN_OK);
     d->heard++;
+    if (!dev_filter(d, m.seq)) {
+        d->took++;
+    } else if ((int)m.seq == d->prev_seq) {
+        d->retry_dups++;
+    } else {
+        d->bad_dups++;
+    }
+    d->prev_seq     = m.seq;
     d->last_seq     = m.seq;
     d->last_counter = m.counter;
     d->last_pending = m.pending;
@@ -188,10 +238,13 @@ static void run_until(uint64_t until_us) {
 }
 
 static void reset(void) {
-    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, NULL}, .counter = 1000, .counter_limit = UINT32_MAX, .seq = 0x40};
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, NULL}, .counter = 1000, .counter_limit = UINT32_MAX};
     memcpy(cfg.own, own, 8);
-    csl_init(&cfg);
     now_us       = 5000000;
+    port_seed    = 0x40;
+    seed_ready   = true;
+    seed_asks    = 0;
+    csl_init(&cfg);
     n_sent       = 0;
     n_reports    = 0;
     tx_fail      = false;
@@ -213,6 +266,7 @@ static struct device *add_device(struct device *d, uint8_t tag, uint64_t first_s
     memcpy(d->eui + 5, mac_eui_suffix, 3);
     d->first_sample_us    = first_sample;
     d->ppm                = ppm;
+    d->prev_seq           = -1;
     devices[n_devices++] = d;
     return d;
 }
@@ -713,7 +767,8 @@ static void test_pairing_flag(void) {
     add_device(&d, 0xA0, 250000, 0);
     static struct ccm_key pair;
     ccm_set_key(&pair, v_key2.p);
-    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, &pair}, .counter = 5, .counter_limit = UINT32_MAX, .seq = 1};
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, &pair}, .counter = 5, .counter_limit = UINT32_MAX};
+    port_seed = 1;
     memcpy(cfg.own, own, 8);
     csl_init(&cfg);
     CHECK(csl_enqueue_broadcast(body, sizeof body, 1, CSL_JOB_PAIRING, CSL_KEY_PAIRING));
@@ -734,7 +789,8 @@ static void test_pairing_flag(void) {
  * only moves up. */
 static void test_counter_limit(void) {
     reset();
-    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, NULL}, .counter = 1000, .counter_limit = 1000, .seq = 1};
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, NULL}, .counter = 1000, .counter_limit = 1000};
+    port_seed = 1;
     memcpy(cfg.own, own, 8);
     csl_init(&cfg);
     uint8_t pkt[20] = {0x7B, 0x3B, 58, 1, 134};
@@ -773,7 +829,8 @@ static void test_ra_pair(void) {
     reset();
     static struct ccm_key pair;
     ccm_set_key(&pair, v_key2.p);
-    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, &pair}, .counter = 70, .counter_limit = UINT32_MAX, .seq = 9};
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, &pair}, .counter = 70, .counter_limit = UINT32_MAX};
+    port_seed = 9;
     memcpy(cfg.own, own, 8);
     csl_init(&cfg);
     uint8_t pkt[84] = {0x7B, 0x3B, 58, 1, 134};
@@ -825,9 +882,11 @@ static void test_ra_pair(void) {
  * is taken at the reservation limit. */
 static void test_take_seq_counter(void) {
     reset();
-    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, NULL}, .counter = 300, .counter_limit = 303, .seq = 0x20};
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, NULL}, .counter = 300, .counter_limit = 303};
+    port_seed = 0x20;
     memcpy(cfg.own, own, 8);
     csl_init(&cfg);
+    CHECK_EQ(csl_step(), UINT32_MAX); /* the radio task's idle pass seeds */
     uint8_t  seq = 0;
     uint32_t ctr = 0;
     CHECK(csl_take_seq_counter(&seq, &ctr));
@@ -1162,8 +1221,8 @@ static void test_counter_reservation_under_traffic(void) {
         struct csl_config cfg = {.pan           = TEST_PAN,
                                  .key           = {&key, NULL},
                                  .counter       = 1000,
-                                 .counter_limit = 1000 + CTR_AHEAD,
-                                 .seq           = 1};
+                                 .counter_limit = 1000 + CTR_AHEAD};
+        port_seed               = 1;
         memcpy(cfg.own, own, 8);
         csl_init(&cfg);
         traffic_dev[0]    = add_device(&a, 0xA0, 100000, 0);
@@ -1270,6 +1329,377 @@ static void test_update_windows_under_traffic(void) {
     }
 }
 
+/* --- MAC sequence numbers (#66) ---------------------------------------------- */
+/* Take seqs as beacons do until the next one is target (0 is skipped). */
+static void seq_advance_to(uint8_t target) {
+    uint8_t  before = target == 1 ? 0xFF : (uint8_t)(target - 1u), seq = 0;
+    uint32_t ctr    = 0;
+    for (unsigned i = 0; i < 300 && seq != before; i++) {
+        CHECK(csl_take_seq_counter(&seq, &ctr));
+    }
+    CHECK_EQ(seq, before);
+}
+
+/* Queue one frame for d and run until it is done. */
+static void seq_send(struct device *d, uint16_t id) {
+    CHECK(csl_enqueue_data(d->eui, body, sizeof body, id, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 2500000);
+    CHECK(csl_idle());
+}
+
+static uint8_t seq_broadcast(void) {
+    uint8_t pkt[20] = {0x7B, 0x3B, 58, 1, 134};
+    CHECK(csl_enqueue_broadcast(pkt, sizeof pkt, 9, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 1500000);
+    CHECK(csl_idle());
+    const struct sent *b = &sent[n_sent - 1];
+    CHECK_EQ(mac_classify(b->frame, b->len), MAC_BROADCAST);
+    return b->frame[2];
+}
+
+/* Every wake-up frame of the last train carries the seq of its frame. */
+static void check_train_seq(unsigned from) {
+    const struct sent *last = &sent[n_sent - 1];
+    for (unsigned i = from; i + 1u < n_sent; i++) {
+        if (mac_classify(sent[i].frame, sent[i].len) == MAC_WAKEUP) {
+            CHECK_EQ(sent[i].frame[1], last->frame[2]);
+        }
+    }
+}
+
+/* Re-key or reboot with the given random start, as the radio task does
+ * it: an idle csl_step() follows csl_init() before any frame. */
+static void csl_restart_seed(uint8_t seed) {
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, NULL}, .counter = csl_counter(), .counter_limit = UINT32_MAX};
+    memcpy(cfg.own, own, 8);
+    port_seed = seed;
+    csl_init(&cfg);
+    if (seed_ready) {
+        CHECK_EQ(csl_step(), UINT32_MAX);
+    }
+}
+
+/* R1: a random start after every csl_init() (boot and re-key), never 0,
+ * and never a wait in the caller. */
+static void test_seq_start(void) {
+    reset();
+    uint8_t  seq = 0;
+    uint32_t ctr = 0;
+    CHECK_EQ(seed_asks, 0); /* asked by an idle csl_step(), not at init */
+    CHECK_EQ(csl_step(), UINT32_MAX);
+    CHECK_EQ(seed_asks, 1);
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 0x40);
+    CHECK_EQ(seed_asks, 1);
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 0x41);
+    CHECK_EQ(seed_asks, 1);
+
+    /* Re-key: a new start, not the old counter and not 0. */
+    csl_restart_seed(0x9C);
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 0x9C);
+    csl_restart_seed(0x9C + 0x31);
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 0xCD);
+
+    /* A start of 0 is 1; 0xFF is followed by 1. */
+    csl_restart_seed(0);
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 1);
+    csl_restart_seed(0xFF);
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 0xFF);
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 1);
+    /* Over many wraps, 0 never goes out. */
+    for (unsigned i = 0; i < 1000; i++) {
+        CHECK(csl_take_seq_counter(&seq, &ctr));
+        CHECK(seq != 0);
+    }
+
+    /* No seed yet: the beacon's take never asks the port (the DRBG), it
+     * seeds from the backoff source at once. */
+    seed_ready = false;
+    csl_restart_seed(0x10);
+    unsigned asks = seed_asks;
+    next_random   = 0x12345678u;
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 0x12 ^ 0x34 ^ 0x56 ^ 0x78);
+    CHECK_EQ(seed_asks, asks);
+    seed_ready = true;
+    CHECK_EQ(csl_step(), UINT32_MAX);
+    CHECK_EQ(seed_asks, asks); /* seeded: not asked again */
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, (0x12 ^ 0x34 ^ 0x56 ^ 0x78) + 1);
+
+    /* A transaction waits for the seed, which arrives. */
+    seed_ready = false;
+    csl_restart_seed(0x77);
+    asks       = seed_asks;
+    n_sent     = 0;
+    uint64_t t0 = now_us;
+    uint8_t  pkt[20] = {0x7B, 0x3B, 58, 1, 134};
+    CHECK(csl_enqueue_broadcast(pkt, sizeof pkt, 9, 0, CSL_KEY_NETWORK));
+    run_until(t0 + 500000);
+    CHECK_EQ(n_sent, 0);
+    CHECK(csl_idle());
+    CHECK(seed_asks > asks + 10u); /* asked again every CSL_SEQ_SEED_RETRY_US */
+    seed_ready = true;
+    run_until(t0 + 2000000);
+    CHECK(n_sent > 0);
+    CHECK(sent[0].start_us < t0 + 500000 + CSL_SEQ_SEED_RETRY_US + CSL_LBT_MAX_US + 1000u);
+    CHECK_EQ(sent[n_sent - 1].frame[2], 0x77);
+
+    /* The seed never comes: after CSL_SEQ_SEED_WAIT_US the backoff source. */
+    seed_ready = false;
+    csl_restart_seed(0x10);
+    n_sent      = 0;
+    next_random = 0x01020304u;
+    t0          = now_us;
+    CHECK(csl_enqueue_broadcast(pkt, sizeof pkt, 9, 0, CSL_KEY_NETWORK));
+    run_until(t0 + CSL_SEQ_SEED_WAIT_US + 1500000);
+    CHECK(n_sent > 0);
+    CHECK(sent[0].start_us >= t0 + CSL_SEQ_SEED_WAIT_US);
+    CHECK_EQ(sent[n_sent - 1].frame[2], 0x01 ^ 0x02 ^ 0x03 ^ 0x04);
+    seed_ready = true;
+}
+
+/* The bench finding, reproduced by the simulated device: a restart at the
+ * start of the last boot (as our counter at 0 did) loses frames that the
+ * device ACKs; a random start does not (with this start). */
+static void test_seq_restart(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    for (uint16_t i = 0; i < 5; i++) {
+        seq_send(&d, i);
+    }
+    CHECK_EQ(d.took, 5);
+    CHECK_EQ(d.last_seq, 0x44);
+
+    csl_restart_seed(0x40); /* the old firmware: the same start every boot */
+    for (uint16_t i = 0; i < 6; i++) {
+        seq_send(&d, (uint16_t)(10 + i));
+    }
+    CHECK_EQ(d.bad_dups, 5); /* 40-44 ACKed and dropped, 45 taken */
+    CHECK_EQ(d.took, 6);
+    for (unsigned i = n_reports - 6; i < n_reports; i++) {
+        CHECK_EQ(reports[i].outcome, CSL_DELIVERED); /* we cannot tell */
+    }
+
+    csl_restart_seed(0xB3);
+    for (uint16_t i = 0; i < 6; i++) {
+        seq_send(&d, (uint16_t)(20 + i));
+    }
+    CHECK_EQ(d.bad_dups, 5);
+    CHECK_EQ(d.took, 12);
+}
+
+/* R2: a new frame skips its device's last 6 ACKed seqs and the recent
+ * broadcasts; the wake-up train carries the seq it takes. */
+static void test_seq_skip_history(void) {
+    reset();
+    struct device d, e;
+    add_device(&d, 0xA0, 250000, 0);
+    add_device(&e, 0xB0, 700000, 0);
+    for (uint16_t i = 0; i < 6; i++) {
+        seq_send(&d, i);
+    }
+    CHECK_EQ(d.took, 6); /* 40-45 */
+
+    /* Round the counter: 40 comes up for d, which holds 40-45. */
+    seq_advance_to(0x40);
+    unsigned first = n_sent;
+    seq_send(&d, 6);
+    CHECK_EQ(d.last_seq, 0x46);
+    check_train_seq(first);
+    CHECK_EQ(d.bad_dups, 0);
+
+    /* e holds none of them: it takes the next seq as it comes. */
+    seq_advance_to(0x41);
+    seq_send(&e, 7);
+    CHECK_EQ(e.last_seq, 0x41);
+    CHECK_EQ(e.bad_dups, 0);
+
+    /* A broadcast prefers a seq that no device holds: 42-46 are d's. */
+    CHECK_EQ(seq_broadcast(), 0x47);
+    /* Then 12 more: the broadcast set holds the last 12 (48-53). */
+    for (unsigned i = 0; i < 12; i++) {
+        CHECK_EQ(seq_broadcast(), 0x48 + i);
+    }
+    /* 47 left the broadcast set and every device's history (6 deep). */
+    seq_advance_to(0x47);
+    seq_send(&e, 8);
+    CHECK_EQ(e.last_seq, 0x47);
+    /* 48-53 are skipped for any device: next is 54. */
+    first = n_sent;
+    seq_send(&e, 9);
+    CHECK_EQ(e.last_seq, 0x54);
+    check_train_seq(first);
+    CHECK_EQ(e.bad_dups, 0);
+    CHECK_EQ(d.bad_dups, 0);
+
+    /* A broadcast with every seq of its search held takes the first one
+     * that only devices hold. Six devices hold 36 seqs in a row. */
+    reset();
+    static struct device six[6];
+    for (unsigned i = 0; i < 6; i++) {
+        add_device(&six[i], (uint8_t)(0x10 + 2u * i), 100000u + 150000u * i, 0);
+        for (uint16_t k = 0; k < 6; k++) {
+            seq_send(&six[i], k);
+        }
+        CHECK_EQ(six[i].took, 6);
+    }
+    seq_advance_to(0x40); /* 40-63 held */
+    CHECK_EQ(seq_broadcast(), 0x40);
+    uint8_t  seq = 0;
+    uint32_t ctr = 0;
+    CHECK(csl_take_seq_counter(&seq, &ctr));
+    CHECK_EQ(seq, 0x40 + CSL_SEQ_BCAST_SEARCH);
+}
+
+/* Retries keep their seq; a retry the device drops as a duplicate is still
+ * ACKed, and that ACK records the seq. */
+static void test_seq_retry(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    d.deaf = true; /* takes the first attempt, the ACK is lost */
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 1500000);
+    CHECK_EQ(n_reports, 1);
+    CHECK_EQ(reports[0].outcome, CSL_NO_ACK);
+    d.deaf = false;
+    run_until(now_us + 4000000);
+    CHECK_EQ(n_reports, 2);
+    CHECK_EQ(reports[1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[1].attempt, 2);
+    CHECK_EQ(reports[0].seq, 0x40);
+    CHECK_EQ(reports[1].seq, 0x40);
+    CHECK_EQ(d.took, 1);
+    CHECK_EQ(d.retry_dups, 1);
+    seq_advance_to(0x40);
+    seq_send(&d, 2);
+    CHECK_EQ(d.last_seq, 0x41);
+    CHECK_EQ(d.bad_dups, 0);
+}
+
+/* The history stays with its device when the anchor goes (forgotten, or
+ * four misses), and an entry is evicted only for a new device when all
+ * CSL_ANCHORS are taken: one without an anchor first, then the least
+ * recently refreshed. */
+static void test_seq_history_keeps(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    for (uint16_t i = 0; i < 3; i++) {
+        seq_send(&d, i);
+    }
+    csl_anchor_forget(d.eui);
+    CHECK(!csl_anchor_known(d.eui));
+    seq_advance_to(0x40);
+    seq_send(&d, 3);
+    CHECK_EQ(d.last_seq, 0x43);
+    CHECK(csl_anchor_known(d.eui));
+
+    /* Lost: misses drop the anchor (two jobs of three attempts). */
+    d.lost = true;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 20000000);
+    CHECK(csl_idle());
+    CHECK(!csl_anchor_known(d.eui));
+    d.lost = false;
+    seq_advance_to(0x40);
+    seq_send(&d, 6);
+    CHECK_EQ(d.last_seq, 0x44);
+    CHECK_EQ(d.bad_dups, 0);
+
+    /* Eviction order, on the table alone. */
+    reset();
+    uint8_t eui[CSL_ANCHORS + 2][8];
+    for (unsigned i = 0; i < CSL_ANCHORS + 2u; i++) {
+        uint8_t e[8] = {(uint8_t)i, (uint8_t)(i >> 8), 0x77, 0x44, 0x55, 0xC5, 0x1B, 0x00};
+        memcpy(eui[i], e, 8);
+    }
+    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+        now_us += 1000;
+        csl_anchor_store(eui[i], 0, now_us);
+    }
+    csl_anchor_forget(eui[5]);
+    now_us += 1000;
+    csl_anchor_store(eui[CSL_ANCHORS], 0, now_us); /* takes 5's entry, not 0's */
+    CHECK(csl_anchor_known(eui[0]));
+    CHECK(csl_anchor_known(eui[CSL_ANCHORS]));
+    now_us += 1000;
+    csl_anchor_store(eui[CSL_ANCHORS + 1], 0, now_us); /* all anchored: 0, the oldest */
+    CHECK(!csl_anchor_known(eui[0]));
+    CHECK(csl_anchor_known(eui[1]));
+    CHECK(csl_anchor_known(eui[CSL_ANCHORS + 1]));
+}
+
+/* Many devices, broadcasts and beacons, the counter round many times, and
+ * devices that miss frames now and then: no device ever drops a new frame
+ * (only retries of frames it took). */
+static uint32_t lcg_state = 12345u;
+static uint32_t lcg(void) {
+    lcg_state = lcg_state * 1664525u + 1013904223u;
+    return lcg_state >> 8;
+}
+
+static void test_seq_many_devices(void) {
+    reset();
+    static struct device many[CSL_ANCHORS];
+    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+        add_device(&many[i], (uint8_t)(2u * i + 1u), (i * 15625u + 1234u) % 1000000u, (int)(i % 7u) * 10 - 30);
+        many[i].eui[2] = (uint8_t)i;
+    }
+    uint32_t ctr0 = csl_counter();
+    unsigned broadcasts = 0;
+    for (unsigned round = 0; round < 400; round++) {
+        for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+            many[i].lost = lcg() % 16u == 0; /* for this round only */
+        }
+        unsigned k = 1u + lcg() % 6u;
+        for (unsigned i = 0; i < k && csl_free_jobs() > 0; i++) {
+            struct device *d = &many[lcg() % CSL_ANCHORS];
+            CHECK(csl_enqueue_data(d->eui, body, sizeof body, (uint16_t)(round * 8u + i), 0, CSL_KEY_NETWORK));
+        }
+        if (lcg() % 6u == 0) {
+            uint8_t pkt[20] = {0x7B, 0x3B, 58, 1, 134};
+            CHECK(csl_enqueue_broadcast(pkt, sizeof pkt, 9, 0, CSL_KEY_NETWORK));
+            broadcasts++;
+        }
+        for (unsigned i = lcg() % 64u; i > 0; i--) {
+            uint8_t  seq = 0;
+            uint32_t ctr = 0;
+            CHECK(csl_take_seq_counter(&seq, &ctr));
+        }
+        for (unsigned t = 0; t < 40 && !(csl_idle() && csl_free_jobs() == CSL_JOB_POOL); t++) {
+            run_until(now_us + 1000000);
+        }
+    }
+    unsigned took = 0, retry_dups = 0, bad_dups = 0;
+    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+        took += many[i].took;
+        retry_dups += many[i].retry_dups;
+        bad_dups += many[i].bad_dups;
+    }
+    printf("test_csl: seq, %u devices: %u frames taken, %u broadcasts, %lu seqs and counters "
+           "(%lu wraps), %u retries dropped as duplicates, %u new frames dropped\n",
+           (unsigned)CSL_ANCHORS,
+           took,
+           broadcasts,
+           (unsigned long)(csl_counter() - ctr0),
+           (unsigned long)((csl_counter() - ctr0) / 255u),
+           retry_dups,
+           bad_dups);
+    CHECK_EQ(bad_dups, 0);
+    CHECK(took > 1000);
+    CHECK(csl_counter() - ctr0 > 255u * 40u);
+}
+
 int main(void) {
     ccm_set_key(&key, v_key.p);
     test_bootstrap_then_anchored();
@@ -1293,5 +1723,11 @@ int main(void) {
     test_hold();
     test_counter_reservation_under_traffic();
     test_update_windows_under_traffic();
+    test_seq_start();
+    test_seq_restart();
+    test_seq_skip_history();
+    test_seq_retry();
+    test_seq_history_keeps();
+    test_seq_many_devices();
     return TEST_REPORT("test_csl");
 }

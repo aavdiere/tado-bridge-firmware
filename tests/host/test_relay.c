@@ -45,6 +45,10 @@ uint64_t csl_port_now(void) {
 uint32_t csl_port_random(void) {
     return 0;
 }
+bool csl_port_seq_seed(uint8_t *seed) {
+    *seed = 1;
+    return true;
+}
 void csl_port_listen_begin(void) {
 }
 bool csl_port_listen_busy(void) {
@@ -87,7 +91,7 @@ static void drain(void) {
 }
 
 static void reset(const uint8_t *me) {
-    struct csl_config cfg = {.pan = MAC_PAN_TADO, .key = {&key, NULL}, .counter = 1, .counter_limit = UINT32_MAX, .seq = 1};
+    struct csl_config cfg = {.pan = MAC_PAN_TADO, .key = {&key, NULL}, .counter = 1, .counter_limit = UINT32_MAX};
     memcpy(cfg.own, me, 8);
     csl_init(&cfg);
     relay_init(&relay, me);

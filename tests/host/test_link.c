@@ -81,6 +81,10 @@ uint64_t csl_port_now(void) {
 uint32_t csl_port_random(void) {
     return 1;
 }
+bool csl_port_seq_seed(uint8_t *seed) {
+    *seed = 1;
+    return true;
+}
 void csl_port_listen_begin(void) {}
 bool csl_port_listen_busy(void) {
     return false;

@@ -47,8 +47,35 @@
 #define CSL_ATTEMPTS     3u
 #define CSL_RETRY_GAP_US 2000000u
 
-#define CSL_ANCHORS  64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
-#define CSL_JOB_POOL 24u /* docs/design.md "RAM estimate" */
+#define CSL_ANCHORS 64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
+
+/* MAC sequence numbers (#66, docs/radio.md "Sequence numbers"). One global
+ * counter for every frame we send, as stock: it starts at a random value
+ * after every csl_init() (stock seeds its DSN from its PRNG on the first
+ * send after boot), goes up by one per new frame and skips 0; a retry
+ * keeps its seq, and a wake-up train carries the seq of its Data frame.
+ * A device drops a frame whose (sender, seq) is in its history of the last
+ * frames it took, very likely 6 deep with no age limit (the stock bridge's
+ * own filter is exactly that), and ACKs it all the same. So the
+ * coordinator keeps, for each device of the anchor table, the last
+ * CSL_SEQ_HIST seqs it ACKed from us, and the last CSL_SEQ_BCAST_HIST
+ * broadcast seqs, which enter every device's history; a new frame for a
+ * device skips both sets. A new broadcast skips the broadcast set, and
+ * prefers a seq that no device holds, looking at most
+ * CSL_SEQ_BCAST_SEARCH seqs ahead.
+ * The broadcast set is twice as deep as a device's history: a device that
+ * missed one of our last 6 broadcasts can still hold an older one. With 12,
+ * a broadcast seq leaves the set only after 12 more broadcasts, and the
+ * device still holds it only if it missed at least 7 of them. */
+#define CSL_SEQ_HIST         6u
+#define CSL_SEQ_BCAST_HIST   12u
+#define CSL_SEQ_BCAST_SEARCH 32u
+/* The first transaction after csl_init() waits at most this long for a
+ * random start from csl_port_seq_seed(); then it starts from
+ * csl_port_random(). The radio task never waits for it. */
+#define CSL_SEQ_SEED_WAIT_US  2000000u
+#define CSL_SEQ_SEED_RETRY_US 10000u
+#define CSL_JOB_POOL          24u /* docs/design.md "RAM estimate" */
 /* Queues: one per device with frames queued, and one for broadcasts. A
  * queue holds at least one job and is freed once empty (src/csl.c), so no
  * more than CSL_JOB_POOL devices have one at a time: more queues than that
@@ -66,7 +93,6 @@ struct csl_config {
     const struct ccm_key *key[CSL_KEY_COUNT];
     uint32_t              counter;       /* first frame counter to use */
     uint32_t              counter_limit; /* first counter not reserved (#37) */
-    uint8_t               seq;           /* first MAC sequence number */
 };
 
 void csl_init(const struct csl_config *cfg);
@@ -126,7 +152,11 @@ void csl_flush(void);
  * the bridge's next ones (freedo docs/PROTOCOL.md:651-656, #19). False, and
  * nothing taken, if the counter is at the reservation limit. A transaction
  * in flight that ends without sending keeps its counter used, so no counter
- * goes on the air twice. */
+ * goes on the air twice. Constant time for the beacon's deadline: the seq
+ * is the next one but 0, with no history check (a device's duplicate
+ * filter holds Data and command frames only, #66), and if no seed has come
+ * since csl_init() the counter is seeded from csl_port_random(), never from
+ * csl_port_seq_seed(). */
 bool csl_take_seq_counter(uint8_t *seq, uint32_t *counter);
 
 /* --- State machine -------------------------------------------------------- */
@@ -178,6 +208,11 @@ bool csl_idle(void);
 void csl_hold(bool on);
 
 /* --- Anchors -------------------------------------------------------------- */
+/* The anchor table also holds each device's seq history (#66): an entry
+ * stays with its device when the anchor is dropped (missed ACKs,
+ * csl_anchor_forget()); only a csl_init() or, with all CSL_ANCHORS entries
+ * taken, a new device evicts it (the least recently refreshed, an entry
+ * without an anchor first). */
 /* An Enhanced ACK from dev, with its CSL phase, ended at end_us. */
 void csl_anchor_store(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us);
 bool csl_anchor_known(const uint8_t dev[MAC_EUI_LEN]);
@@ -204,6 +239,11 @@ bool csl_port_listen_busy(void);
 
 /* Uniform random number for the backoff. */
 uint32_t csl_port_random(void);
+
+/* A random byte for the first MAC sequence number after csl_init() (#66),
+ * without waiting: false if none is available now (the coordinator asks
+ * again, and after CSL_SEQ_SEED_WAIT_US takes csl_port_random()). */
+bool csl_port_seq_seed(uint8_t *seed);
 
 enum csl_outcome {
     CSL_DELIVERED, /* Enhanced ACK received (broadcast: sent) */

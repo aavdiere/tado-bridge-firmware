@@ -8,6 +8,7 @@
 #include "csl.h"
 #include "link.h"
 #include "log.h"
+#include "rng.h"
 #include "timebase.h"
 #include "txgate.h"
 #include "watchdog.h"
@@ -41,6 +42,21 @@ uint32_t csl_port_random(void) {
     x ^= x << 5;
     lbt_state = x ? x : 1u;
     return x;
+}
+
+/* The DSN's random start (#66): one byte from the DRBG, which
+ * rng_try_bytes() gives without waiting or reseeding (no ADC work in this
+ * task); else, once the backoff source has been seeded from the DRBG, a
+ * byte of it. Before that: none, and the coordinator asks again. */
+bool csl_port_seq_seed(uint8_t *seed) {
+    if (rng_try_bytes(seed, 1)) {
+        return true;
+    }
+    if (lbt_seeded) {
+        *seed = (uint8_t)(csl_port_random() >> 24);
+        return true;
+    }
+    return false;
 }
 
 #define TX_TIMEOUT_US 100000u /* freedo TX_TMO_MS; the longest frame is 22 ms on the air */

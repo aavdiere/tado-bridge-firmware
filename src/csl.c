@@ -32,7 +32,11 @@
  *   longer needed.
  * - An anchor can be dropped from outside (csl_anchor_forget(), #42): the
  *   link layer drops the anchor of a device that pairs again, which moves
- *   its sample grid. */
+ *   its sample grid.
+ * - MAC sequence numbers (#66): freedo starts at 0 (tado/emu.go:5814); here
+ *   the start is random after every csl_init() and 0 is skipped, as stock
+ *   does, and a new frame skips the seqs that its device may still hold in
+ *   its duplicate history (csl.h "MAC sequence numbers"). */
 #include "csl.h"
 
 #include "txgate.h"
@@ -66,12 +70,17 @@ struct neighbor {
     uint64_t not_before; /* retry gap, or listen-before-transmit retry */
 };
 
+/* A device of the anchor table (csl.h "Anchors"): its anchor, valid while
+ * misses < CSL_ANCHOR_MISSES, and the seqs it last ACKed from us. 16 bytes
+ * before the two stamps, as before the history: it takes no RAM. */
 struct anchor {
-    bool     valid;
+    bool     used;
     uint8_t  dev[MAC_EUI_LEN];
     uint8_t  misses;
+    uint8_t  seqs[CSL_SEQ_HIST]; /* newest first; 0: none (0 is never sent) */
     uint64_t sample_us, refresh_us;
 };
+_Static_assert(sizeof(struct anchor) == 32u, "the seq history fits the anchor's padding");
 
 enum state { ST_IDLE, ST_WAIT, ST_LISTEN, ST_WAKE, ST_ACK };
 
@@ -80,7 +89,10 @@ static const uint8_t bcast_dst[MAC_EUI_LEN] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF
 static struct {
     struct csl_config cfg;
     uint32_t          counter, counter_limit;
-    uint8_t           seq;
+    uint8_t           seq; /* the next seq to look at; 0 is skipped */
+    bool              seq_seeded;
+    uint64_t          seed_by_us;                     /* then csl_port_random() seeds it */
+    uint8_t           bcast_seqs[CSL_SEQ_BCAST_HIST]; /* newest first; 0: none */
 
     struct job      jobs[CSL_JOB_POOL + 1u]; /* one more, kept for a broadcast */
     uint8_t         free_head, free_count;
@@ -101,13 +113,19 @@ static struct {
 } g;
 
 /* --- Anchors (freedo :1033-1122) ------------------------------------------- */
-static struct anchor *anchor_find(const uint8_t dev[MAC_EUI_LEN]) {
+/* dev's entry, with or without an anchor. */
+static struct anchor *dev_find(const uint8_t dev[MAC_EUI_LEN]) {
     for (unsigned i = 0; i < CSL_ANCHORS; i++) {
-        if (g.anchors[i].valid && memcmp(g.anchors[i].dev, dev, MAC_EUI_LEN) == 0) {
+        if (g.anchors[i].used && memcmp(g.anchors[i].dev, dev, MAC_EUI_LEN) == 0) {
             return &g.anchors[i];
         }
     }
     return NULL;
+}
+
+static struct anchor *anchor_find(const uint8_t dev[MAC_EUI_LEN]) {
+    struct anchor *a = dev_find(dev);
+    return a && a->misses < CSL_ANCHOR_MISSES ? a : NULL;
 }
 
 bool csl_anchor_known(const uint8_t dev[MAC_EUI_LEN]) {
@@ -117,26 +135,35 @@ bool csl_anchor_known(const uint8_t dev[MAC_EUI_LEN]) {
 void csl_anchor_forget(const uint8_t dev[MAC_EUI_LEN]) {
     struct anchor *a = anchor_find(dev);
     if (a) {
-        a->valid = false;
+        a->misses = CSL_ANCHOR_MISSES; /* the seq history stays */
     }
 }
 
-void csl_anchor_store(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us) {
-    struct anchor *a = anchor_find(dev);
+/* The entry for a device not in the table: a free one, else the least
+ * recently refreshed of those without an anchor, else of all. */
+static struct anchor *dev_evict(void) {
+    struct anchor *best = NULL;
+    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+        struct anchor *a = &g.anchors[i];
+        if (!a->used) {
+            return a;
+        }
+        bool none      = a->misses >= CSL_ANCHOR_MISSES;
+        bool best_none = best && best->misses >= CSL_ANCHOR_MISSES;
+        if (!best || (none && !best_none)
+            || (none == best_none && a->refresh_us < best->refresh_us)) {
+            best = a;
+        }
+    }
+    return best;
+}
+
+/* csl_anchor_store(); returns dev's entry. */
+static struct anchor *anchor_put(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us) {
+    struct anchor *a = dev_find(dev);
     if (!a) {
-        for (unsigned i = 0; i < CSL_ANCHORS && !a; i++) {
-            if (!g.anchors[i].valid) {
-                a = &g.anchors[i];
-            }
-        }
-        if (!a) { /* evict the least recently refreshed */
-            a = &g.anchors[0];
-            for (unsigned i = 1; i < CSL_ANCHORS; i++) {
-                if (g.anchors[i].refresh_us < a->refresh_us) {
-                    a = &g.anchors[i];
-                }
-            }
-        }
+        a = dev_evict();
+        memset(a->seqs, 0, sizeof a->seqs); /* another device's */
     }
     memcpy(a->dev, dev, MAC_EUI_LEN);
     /* A stamp from the future or more than a period old is a missed edge. */
@@ -152,13 +179,20 @@ void csl_anchor_store(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t e
     a->sample_us  = end_us >= back ? end_us - back : end_us + CSL_PERIOD_US - back;
     a->refresh_us = end_us;
     a->misses     = 0;
-    a->valid      = true;
+    a->used       = true;
+    return a;
 }
 
+void csl_anchor_store(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us) {
+    (void)anchor_put(dev, phase, end_us);
+}
+
+/* The fourth miss in a row drops the anchor (misses reaches
+ * CSL_ANCHOR_MISSES); the seq history stays. */
 static void anchor_miss(const uint8_t dev[MAC_EUI_LEN]) {
     struct anchor *a = anchor_find(dev);
-    if (a && ++a->misses >= CSL_ANCHOR_MISSES) {
-        a->valid = false;
+    if (a) {
+        a->misses++;
     }
 }
 
@@ -196,6 +230,96 @@ static uint64_t anchor_next_sample(const struct anchor *a, uint64_t from, uint32
     }
 }
 
+/* --- MAC sequence numbers (#66, csl.h) --------------------------------------- */
+static bool seq_in(const uint8_t *set, unsigned n, uint8_t seq) {
+    for (unsigned i = 0; i < n; i++) {
+        if (set[i] == seq) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Newest first; the oldest drops out. A seq already held stays where it is
+ * (a device does not record a duplicate either). */
+static void seq_record(uint8_t *set, unsigned n, uint8_t seq) {
+    if (!seq_in(set, n, seq)) {
+        memmove(set + 1, set, n - 1u);
+        set[0] = seq;
+    }
+}
+
+/* The random start. seq_seed_try(): from csl_port_seq_seed(), if it has a
+ * byte now. seq_seed_backoff(): from csl_port_random(), the backoff source,
+ * in constant time. Neither waits. */
+static void seq_seed_try(void) {
+    uint8_t seed = 0;
+    if (!g.seq_seeded && csl_port_seq_seed(&seed)) {
+        g.seq        = seed;
+        g.seq_seeded = true;
+    }
+}
+
+static void seq_seed_backoff(void) {
+    if (!g.seq_seeded) {
+        uint32_t r   = csl_port_random();
+        g.seq        = (uint8_t)(r ^ r >> 8 ^ r >> 16 ^ r >> 24);
+        g.seq_seeded = true;
+    }
+}
+
+/* The next seq but 0 (stock skips 0 as well, and a history slot of 0 means
+ * empty). Seeded first if it is not yet. */
+static uint8_t seq_next(void) {
+    seq_seed_try();
+    seq_seed_backoff();
+    uint8_t seq = g.seq++;
+    return seq ? seq : g.seq++;
+}
+
+/* The seq of a new frame. A unicast skips the seqs dst may still hold: the
+ * ones it ACKed from us and the recent broadcasts; at most 18 are skipped
+ * (and a 0), so this ends within 20 steps. A broadcast skips the recent
+ * broadcasts and takes the first seq that no device holds within
+ * CSL_SEQ_BCAST_SEARCH steps, else the first that only devices hold (a
+ * device that holds it drops this broadcast; 64 devices may hold up to 384
+ * entries, more than there are seqs). */
+static uint8_t seq_take(const uint8_t dst[MAC_EUI_LEN], bool broadcast) {
+    if (!broadcast) {
+        const struct anchor *a = dev_find(dst);
+        for (;;) {
+            uint8_t seq = seq_next();
+            if (!seq_in(g.bcast_seqs, CSL_SEQ_BCAST_HIST, seq)
+                && !(a && seq_in(a->seqs, CSL_SEQ_HIST, seq))) {
+                return seq;
+            }
+        }
+    }
+    uint8_t held[256u / 8u] = {0};
+    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+        if (g.anchors[i].used) {
+            for (unsigned k = 0; k < CSL_SEQ_HIST; k++) {
+                uint8_t v = g.anchors[i].seqs[k];
+                held[v >> 3] |= (uint8_t)(1u << (v & 7u));
+            }
+        }
+    }
+    uint8_t first = 0;
+    for (unsigned step = 0; step < CSL_SEQ_BCAST_SEARCH || first == 0; step++) {
+        uint8_t seq = seq_next();
+        if (seq_in(g.bcast_seqs, CSL_SEQ_BCAST_HIST, seq)) {
+            continue;
+        }
+        if (!(held[seq >> 3] & (1u << (seq & 7u)))) {
+            return seq;
+        }
+        if (first == 0) {
+            first = seq;
+        }
+    }
+    return first;
+}
+
 /* --- Job pool and queues (freedo :1124-1212) -------------------------------- */
 static void pool_init(void) {
     for (unsigned i = 0; i < POOL_SLOTS; i++) {
@@ -219,7 +343,10 @@ void csl_init(const struct csl_config *cfg) {
     g.cfg           = *cfg;
     g.counter       = cfg->counter;
     g.counter_limit = cfg->counter_limit;
-    g.seq           = cfg->seq;
+    /* Seeded on the next csl_step() or the first seq taken (#66). The
+     * history goes too: the next seed is a new random start, as stock's
+     * after a reboot. */
+    g.seed_by_us = csl_port_now() + CSL_SEQ_SEED_WAIT_US;
     pool_init();
 }
 
@@ -361,7 +488,10 @@ bool csl_take_seq_counter(uint8_t *seq, uint32_t *counter) {
     if (g.counter >= g.counter_limit) {
         return false;
     }
-    *seq     = g.seq++;
+    /* Not seeded yet (an idle csl_step() normally has): the backoff source,
+     * so that the beacon's deadline never waits for the DRBG. */
+    seq_seed_backoff();
+    *seq     = seq_next();
     *counter = g.counter++;
     if (g.state != ST_IDLE) {
         /* finish(CSL_BUSY) puts the counter back to counter_before; from
@@ -455,8 +585,8 @@ static bool build_frame(struct neighbor *n, struct job *j) {
     if (!k || !k->set) {
         return false;
     }
-    if (!j->seq_set) {
-        j->seq     = g.seq++;
+    if (!j->seq_set) { /* a retry keeps its seq */
+        j->seq     = seq_take(n->dst, j->kind == KIND_BROADCAST);
         j->seq_set = true;
     }
     g.counter_before = g.counter;
@@ -566,6 +696,16 @@ static uint32_t schedule(uint64_t now) {
         }
     }
     if (best >= 0) {
+        /* The first seq after csl_init() is random (#66): the job waits
+         * for csl_port_seq_seed() for up to CSL_SEQ_SEED_WAIT_US; then
+         * seq_next() seeds from csl_port_random(). */
+        if (!g.seq_seeded && now < g.seed_by_us) {
+            seq_seed_try();
+            if (!g.seq_seeded) {
+                uint64_t left = g.seed_by_us - now;
+                return left < CSL_SEQ_SEED_RETRY_US ? (uint32_t)left : CSL_SEQ_SEED_RETRY_US;
+            }
+        }
         start((unsigned)best, now);
         return 0;
     }
@@ -598,6 +738,7 @@ static void send_data(void) {
     }
     g.sent++;
     if (j->kind == KIND_BROADCAST) {
+        seq_record(g.bcast_seqs, CSL_SEQ_BCAST_HIST, j->seq); /* every device may take it */
         finish(CSL_DELIVERED);
         return;
     }
@@ -613,6 +754,7 @@ static uint32_t until(uint64_t t, uint64_t now) {
 uint32_t csl_step(void) {
     uint64_t now = csl_port_now();
     if (g.state == ST_IDLE) {
+        seq_seed_try(); /* while idle, so that the beacon's take finds it seeded */
         uint32_t wait = schedule(now);
         if (g.state == ST_IDLE) {
             return wait;
@@ -703,7 +845,9 @@ bool csl_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us
         end_us = csl_port_now();
     }
     struct neighbor *n = &g.nb[g.nb_idx];
-    csl_anchor_store(n->dst, (uint16_t)(frame[21] | frame[22] << 8), end_us);
+    struct anchor   *a = anchor_put(n->dst, (uint16_t)(frame[21] | frame[22] << 8), end_us);
+    /* The device took this seq (or had it already): it is in its history. */
+    seq_record(a->seqs, CSL_SEQ_HIST, g.jobs[n->head].seq);
     finish(CSL_DELIVERED);
     return true;
 }
