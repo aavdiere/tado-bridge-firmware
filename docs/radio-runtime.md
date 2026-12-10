@@ -324,3 +324,44 @@ That is half the 30 s per hour budget (`src/airtime.h`). The limits stay as revi
 - **`d/pair` order [I]:** the delay after the target's Router Solicitation stands in for freedo's operator, who sends `d/pair` by hand after seeing the joiner. The commercial bridge sent its `d/pair` on a 21-frame train on the joiner's anchor (`freedo/docs/PROTOCOL.md:688-690`); ours uses the 1 s train unless the joiner's Enhanced ACK gave an anchor during the exchange (an anchor from before the exchange is dropped when it starts, #42, "Anchors" above).
 - **No server trigger:** tanoclo opens pairing with `POST d/I/IB0000FT0100<digits>/pair` (`server-api.md`, "Bridge handles itself"); the bridge does not handle it, and does not report the joiner to the server (`...found`). Only the button opens a window. Whether the server may open one is an owner decision.
 - **tanoclo and the new device:** its `auth/token` and reports are relayed; whether tanoclo accepts a device it has no row for is untested.
+
+## Zone plane (#65) [I]
+
+Built and host-tested 2026-12-10 (issue #65 step 1); not yet reviewed by `fw-reviewer`, not flashed (the bench bridge runs the tado image, which has no update path).
+
+**Why.** The owner's report of 2026-12-10: after a wheel turn on our firmware the spare (VA02) keeps its sync icon on; under stock it goes off (issue #65). The spare sends context-0 CON requests to the bridge (86-byte frames with a 56-byte datagram, also 74, 98 and 107 bytes; CoAP backoff 10/20/40/80 s, 5 sends) **[V, SDR, issue #65]**. Our link layer acknowledged them at the MAC level but answered nothing: `relay_uplink()` returns `RELAY_UP_NOT_OURS` for any context-0 datagram (`src/relay.c:165-171`). The stock bridge answers such a push itself about 1 s later, behind a short CSL train, with a short downlink (about 43 bytes on air) **[V, SDR on channel 26, issue #65]**, and does not relay it to the server **[V, P8.2 captures, issue #65]**. Per freedo's firmware analysis the icon lights when a push stays without a `2.xx` or `4.04` for 10 minutes, and goes off only when every endpoint answered; a device pushes zone state and measures to the two endpoints of its `z/extui` record, tags `01d4` (`z/s`) and `01d5` (`z/p`) (CappyT/freedo#52; `freedo/tado/build_extui.go:12-20,120-129`) **[D]**. Downlink latency and Frame Pending were ruled out (stock identical, live channel-26 SDR 2026-12-10, issue #65) **[V]**.
+
+**Planes.** The zone plane is the `?lid=N` traffic between devices: both IPv6 endpoints compressed against 6LoWPAN context 0, `aaaa::/64`; the device and home planes are link-local (`freedo/docs/PROTOCOL.md:1686-1692`; prefix `freedo/tado/coap.go:26-42`) **[D]**. The bridge's own context-0 address is `aaaa::<our IID>`.
+
+**What is answered** (`zone_inspect()`, `src/zone.c:73`; rules in `src/zone.h:20-34`). An empty piggybacked `2.04` goes back only when all of these hold:
+
+| Check | Not met: verdict in the log |
+| :--- | :--- |
+| UDP | `not udp` |
+| Both addresses context 0, no multicast | `not zone plane` |
+| IPv6 destination `aaaa::<our IID>` (elided: the L2 destination, which `on_data()` already checked is our EUI-64) | `for another node` |
+| IPv6 source is the L2 sender (IID elided, or inline and equal), since the answer elides both IIDs | `source not the sender` |
+| UDP destination port 5683 | `not port 5683` |
+| A CoAP message | `no coap` |
+| CON | `not con: no answer` (NON, ACK, RST) |
+| PUT or POST | `not put/post: no answer` |
+| Uri-Path exactly `z/s`, `z/p` or `z/cpe`, any Uri-Query (`lid=N`) | `not z/s z/p z/cpe: no answer` |
+| The sender is a member of our network | `NOT A MEMBER: no answer` |
+
+Membership: the radio task keeps its own `struct members` (`src/members.h`), fed at the same events as the net task's set: an uplink queued for the server (`src/link.c:350`) and a joiner that paired (`src/link.c:336`). After a restart a device is a member again from its first relayed uplink; a push before that is not answered, and the device sends it again (backoff 10 s and more). freedo answers every context-0 CON request addressed to it, GET with a `2.05` from its zone cache (`freedo/tado/emu.go:1196-1209`); we answer only the three push paths and keep no zone cache **[I]**.
+
+**The answer** (`zone_build_ack()`, `src/zone.c:162`; `lowpan_build_udp_ctx0()`, `src/lowpan.c:281`; ported from freedo `BuildContextCoAP` and `BuildContextAck`, `freedo/tado/coap.go:467-537`, Apache-2.0 notice in both files). IPHC `7e f7 00` (both IIDs elided, context 0 on both ends, hop limit 64), UDP-NHC `f0`, the request's ports swapped, the UDP checksum over `aaaa::` and both IIDs; then CoAP ACK `2.04` with the request's Message ID and token, Content-Format 42, no payload (`coap_reply()`, as every stock answer carries option 12 = 42, `src/coap.h:43-46`). 16 bytes plus the token; byte-identical to freedo's builder and to the stock answer freedo pins it to (`freedo/tado/coap_test.go:166-189`). The Data frame is 30 bytes more: 46 bytes with an empty token.
+
+**Conflict, to check on air.** The SDR saw the stock answer at about 43 bytes (issue #65); freedo's 124 captured stock answers are byte-identical to its builder, which gives 46 bytes with an empty token (`freedo/tado/coap.go:467-475`, Content-Format option included). Not resolved: the `rf-bench` capture of our answer next to a stock one decides (length, and whether stock leaves out the option or the token).
+
+**Path and timing.** `zone_datagram()` (`src/link.c:264`) runs inside `link_on_frame()`, called from `frame_done()` (`src/radio_rx.c:522`), which runs after the frame is complete: the frame's Enhanced ACK was prepared while the header arrived (`ack_consider()`, `src/radio_rx.c:647`) and sent from the CRC-OK interrupt before `frame_done()` runs. The answer is not on that path and does not change it: the ACK conditions, the 0-1 ms deadline and its code are untouched. The answer is queued as an ordinary downlink (`csl_enqueue_data()`, network key, datagram ids `0xFFF0`-`0xFFFD` in turn) and the coordinator sends it on the device's next sample, behind the short train when an anchor is known, else the full 1 s train, through the transmit gate (test channel only), the airtime budget and listen before transmit like every frame. Added work per not-relayed frame: one IPHC/UDP/CoAP parse and, for an answer, one 16-26-byte checksum and a copy into a job, a few microseconds at 96 MHz against the frame's AES-CCM that runs there already **[I]**. A Beacon Request that follows a Data frame cannot be delayed by it more than that: it is a separate frame of at least 27 bytes, 4.3 ms on air. Stack: `zone_inspect()` 168 bytes, `zone_datagram()` 72, the log text buffer static (`-fstack-usage`, 2026-12-10) **[I]**. A full job pool drops the answer (`ANSWER DROPPED`, counted); the device sends the push again. A MAC retransmission of a push (same seq, same datagram) is a duplicate and gets no second answer; a CoAP retransmission (a new frame) gets one each. Nothing is forwarded to the server, in either server mode.
+
+**Log.** One line per not-relayed datagram, after its `rx:` line, without address, payload, token or key (`src/radio_rx.c:571`): `rx: dgram not relayed: 56 B, ctx0>ctx0 own, udp 5683>5683, CON PUT mid 2722 z/s?lid=1: answer 2.04 queued as datagram 65520`, then the coordinator's `tx: datagram 65520 seq .. attempt 1: delivered, .. wake frames, short train`. The minute's totals line counts `zone acks` and `dropped`.
+
+**Host tests.** `tests/host/test_zone.c` (434 checks): the captured stock answer, six freedo vectors (push and answer, tokens 0-8 bytes, ports 5683 and other; `tests/host/gen_vectors.go`, freedo `f6ded80`), the decision matrix of the table above, Message ID, token and port echo, the checksum, the log line's bound. `test_zone()` in `tests/host/test_link.c:617`: a non-member's push is not answered, its first relayed uplink makes it a member, the answer goes on air as a Data frame to it under the network key, nothing reaches the server queue, a MAC retransmission gets no second answer, NON and another node's address get none, a full pool drops it.
+
+**Open, for the review and the bench.**
+- `fw-reviewer` "safe to flash" (new transmit behaviour).
+- On air (`rf-bench`, channel 16): the answer about 1 s after the push, its length (conflict above), no answer to a NON push or to another node's address, and the spare's sync icon off after a wheel turn (owner).
+- Step 2 of #65: a device moved from another bridge holds that bridge's context-0 endpoints (`for another node` in the log); reading and writing `z/extui?lid=pzh` is not built.
+- Step 3 of #65: the L2 relay of context-0 datagrams between members (freedo `relayZone`) is not built.

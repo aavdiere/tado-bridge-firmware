@@ -117,6 +117,21 @@ Omit `d/dbg/m`, `d/dbg/st` and `d/dbg2/tlvs` (`docs/coap_debug_endpoints.md`): n
 - Server to devices: `z/s`, `z/ow`, `z/extui`, `d/config`, `d/lock`, `d/fallback`, `d/dispsettings`, `mnt`, `selftest`.
 - CoAP message IDs appear to be preserved **[I]**: the server matches device ACKs to its own IDs (`ws-server/lib/coap-transport.js:237-265`).
 
+### Zone plane: answered by the bridge, never relayed (#65) [I]
+
+A device's context-0 push to the bridge's own address (`CON PUT z/s?lid=N`, `z/p?lid=N`, `z/cpe`) gets an empty `2.04` from the bridge itself and does not reach the server, as under stock **[V, P8.2 captures and SDR, issue #65]**; details in `radio-runtime.md`, "Zone plane (#65)". Both server modes. Before #65 these datagrams were not relayed either (`RELAY_UP_NOT_OURS`), so the server sees nothing new. The `z/p` and `h/{id}/z/{id}/extui` in the list above are the link-local (home plane) paths, which are still relayed.
+
+### `z/extui`: tanoclo and freedo disagree (#65) [D]
+
+Not resolved; recorded here, nothing built on either model yet (#65 step 2 needs one).
+
+| | tanoclo | freedo |
+| :--- | :--- | :--- |
+| What `z/extui` is | A display state the server pushes to a zone's devices: `PUT z/extui?id=<zone>` with TLVs `0x6600` mode, `0x6620` icon, `0x6640` text (`tanoclo/ws-server/lib/commands/zone.js:541-566`); the uplink `POST h/{id}/z/{id}/extui` "reports manual dial turn adjustments from TRVs" (`tanoclo/docs/websocket.md:228`, handled as `zone_extui`, `ws-server/lib/message-router/index.js:705-707`) | The list of endpoints a device pushes its own reports to: a record list (not TLVs), tag `0x01d4` the zone-state endpoint (`z/s`), `0x01d5` the measurement endpoint (`z/p`), ASCII values such as `[aaaa::<bridge IID>]/z/s`, at most 53 bytes each; `lid=pzh` names the heating zone kind, `lid=pzw` hot water (`freedo/tado/build_extui.go:12-50,120-129`); the coordinator writes it with `CON PUT z/extui?lid=pzh` (`:72-118`), and the device keeps it in RAM only (CappyT/freedo#52) |
+| Basis | Code; no capture cited | Device firmware analysis and captures (freedo#52) |
+
+Both may hold: the device and home planes use `?id=N` and `h/<home>/...`, the zone plane `?lid=N` (`freedo/docs/PROTOCOL.md:1686-1692`), so tanoclo's `z/extui?id=N` and freedo's `z/extui?lid=pzh` may be two resources behind one path **[I]**. Neither is confirmed on our bench.
+
 ## Who does what
 
 - **Bridge:** network key, CSL coordination, Router Advertisements, pairing exchange, neighbour table, device firmware blocks from external flash.
