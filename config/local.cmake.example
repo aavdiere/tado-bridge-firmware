@@ -11,10 +11,12 @@
 # (docs/build.md "Identity record (#21)"). BRIDGE_SERIAL and BRIDGE_EUI64
 # here are ignored, with a warning.
 
-# Pairing (#19, optional): the one device the pair button may pair, its
+# Pairing target (#19; since #62 for a channel-26 build only, where it is
+# required): the one device such a build may pair and send unicast to, its
 # EUI-64 in stored order (starts 00 1b c5, like the bridge's own; the source
 # address of its Beacon Requests, which the SDR shows in wire order, read
-# backwards). Without it the pair button opens no window.
+# backwards). A channel-16 build pairs any tado device in a window and
+# ignores this, with a CMake warning.
 # set(PAIR_TARGET_EUI64 "00 1b c5 00 00 00 00 00")
 
 # The radio transmitter is not set here: it is the build option

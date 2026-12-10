@@ -70,7 +70,7 @@ TLV payloads: FID u16be, length u8, value (`docs/coap_tlv.md:183-197`). FID dict
 | Uri-Path segment is not `IB0000FT0100` + our serial without `IB` (as tanoclo builds it) | Nothing | 4.04 |
 | Not POST | Nothing | 4.05 |
 | Payload not a list of tag, length, value with exactly one tag `0x01` of 4 bytes (other tags skipped) | Nothing | 4.00 |
-| `dur` > 0, no `PAIR_TARGET_EUI64` in the build, or a receive-only image | Nothing | 5.01 |
+| `dur` > 0 in a receive-only image (until #62 also: no `PAIR_TARGET_EUI64` in the build; since #62 every transmitting image opens a window for any tado device, `radio-runtime.md`, "Any device (#62)") | Nothing | 5.01 |
 | `dur` > 0, no window open | Opens the pair button's window through the same code and guards (`radio-runtime.md`, "Pairing (#19)"), for `min(dur, 600)` s: tanoclo's 300 s gives 300 s | 2.05, or 5.03 if a runtime guard refuses (flash, identity, radio, queued frames of the last window, network record) |
 | `dur` > 0, a window open (button or server) | Nothing: its length, counters and any exchange stay as they are | 2.05 |
 | `dur` 0 | Closes the open window, whoever opened it | 2.05 (also if none was open) |

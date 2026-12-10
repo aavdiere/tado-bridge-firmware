@@ -63,6 +63,8 @@ Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and d
 
 ### Stage 2: pair any device (`fw-critical`; `fw-reviewer`)
 
+**Built and host-tested 2026-12-10 (#62), not reviewed or flashed:** `radio-runtime.md`, "Any device (#62)". Decisions taken in the build, for review: one exchange at a time (a second device waits for the first one's exchange; not decrypted meanwhile); limits per exchange (4 beacons, 2 advertisement pairs, 3 `d/pair`), the driver's 30 s/h airtime budget the bound over a window; `PAIR_TARGET_EUI64` kept for channel-26 builds only (required there), ignored with a CMake warning by channel-16 builds; a device the full device list (64) does not hold gets no beacon; the joiner report queue holds 8. Owner decisions asked: a per-window airtime cap, and whether parallel exchanges are wanted (`radio-runtime.md`, "Any device (#62)", "Owner decisions needed"; `open-questions.md` rows 41-42).
+
 - Pairing answers any tado device's Beacon Request inside an open window on channel 16 (same beacon timing, 2400-7400 us after the request, as today; `docs/radio-runtime.md`, "Pairing (#19)"), with the mitigation chosen in stage 0.
 - `PAIR_TARGET_EUI64` is no longer required to pair on channel 16. Decide in review whether it stays as an optional "named only" build option for channel-26 builds only (`txgate.h` rule 6) or goes entirely.
 - The found report, `act`, `d/rfkey` and the device list work for every joiner (the found report already carries the joiner's address).
