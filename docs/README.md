@@ -37,7 +37,7 @@ Citations such as `freedo/docs/PROTOCOL.md:1305` are relative to a working folde
 | [`pan43-results.md`](pan43-results.md) | Own PAN ID (#43) bench results: the spare accepts only PAN `0xABCD`; what stays in the code. |
 | [`repair42-results.md`](repair42-results.md) | Re-pair of a known device (#42): anchor drop on re-pair, bench run r4, the remaining attempt-1 miss. |
 | [`direct-cloud-plan.md`](direct-cloud-plan.md) | Plan (owner): build option to connect directly to the tado cloud instead of tanoclo; capture first, staged, not started. |
-| [`any-device-plan.md`](any-device-plan.md) | Plan (owner, 2026-12-10, P9): pair any device on channel 16 (as stock), persistent device list in flash; stages, risks, rule change. Not started. |
+| [`any-device-plan.md`](any-device-plan.md) | Plan (owner, 2026-12-10, P10): pair any device on channel 16 (as stock), persistent device list in flash; stages, risks, rule change. Not started. |
 | [`stock-capture-plan.md`](stock-capture-plan.md) | Stage P8.2: run the bench bridge's stock firmware through tanoclo (local and proxy captures) to close the protocol gaps; owner decisions 2026-12-07. |
 | [`stock-capture-results.md`](stock-capture-results.md) | Stage P8.2 results: desk work, saved state, review (stock bootloader descriptor format, tanoclo CRC bug), flashing the stock image, captures A-C, step 6 and step 7 (#59) bench checks, write-up check (#57). |
 | [`prototype-plan.md`](prototype-plan.md) | Staged prototype plan P0-P9 (with P7.1 and P8.1) based on `stm-template`, with GitHub progress tracking. |

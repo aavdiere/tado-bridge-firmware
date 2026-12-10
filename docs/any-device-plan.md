@@ -1,4 +1,4 @@
-# Plan: pair any device, persistent device list (P9)
+# Plan: pair any device, persistent device list (P10)
 
 ## Context
 
@@ -38,7 +38,7 @@ A device that joined by mistake is moved back with a factory reset and a pairing
 
 ## Stages
 
-Each stage is a GitHub issue under a new milestone "P9 Any-device pairing and device list". Subagents per `CLAUDE.md`.
+Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and device list". Subagents per `CLAUDE.md`.
 
 ### Stage 0: decisions and rules (`docs-keeper`, owner)
 
