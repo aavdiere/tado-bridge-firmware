@@ -62,6 +62,7 @@
 #include "server_mode.h"
 #include "session_req.h"
 #include "tls.h"
+#include "uplink_hold.h"
 #include "watchdog.h"
 #include "ws.h"
 #if SERVER_MODE_TADO
@@ -860,12 +861,13 @@ static void on_found_answer(const struct coap_msg *m) {
 /* Starts the next copy once the session is ready, resends it on RFC 7252
  * timeouts, gives the report up after PAIR_FOUND_SENDS sends of a copy.
  * One copy at a time, every report's first copy before any second copy
- * (pair_found_next(), #62 review L1). Returns true while a copy waits for
- * its first send (the send queue was full): session_poll() then holds the
- * uplinks back, so that the joiner's first auth request never reaches the
- * server before its report (#41 review L1); relay_uplinks() holds them
- * back too while the oldest one comes from a device whose report's first
- * copy has not gone yet (pair_found_unsent()). */
+ * (pair_found_next(), #62 review L1), also before a second copy in
+ * flight (#62 review L-a). Returns true while a copy waits for its first
+ * send (the send queue was full, so no uplink would go either):
+ * session_poll() then holds the uplinks back, so that the joiner's first
+ * auth request never reaches the server before its report (#41 review
+ * L1); relay_uplinks() holds a joiner's own uplinks while its report's
+ * first copy has not gone yet (pair_found_unsent(), src/uplink_hold.h). */
 static bool found_poll(void) {
     uint32_t full = pair_found_full_count();
     if (full != found_full_seen) {
@@ -889,6 +891,24 @@ static bool found_poll(void) {
             found_wipe();
         }
         return false;
+    }
+    /* A newer report's first copy goes ahead of an older second copy
+     * built or in flight (#62 review L-a): that one waits up to 93 s for
+     * an answer, and the newer joiner's uplinks wait for its first copy
+     * (relay_uplinks()). The second copy stays the oldest of the second
+     * copies, due already, and goes again with a new Message ID and token
+     * once the first copies are out; an answer to the one set aside no
+     * longer matches and is ignored. The first copies are bounded by the
+     * pairings, so a second copy is not set aside forever. */
+    if (found_copy == 2u && (found_tx.active || found_held)
+        && pair_found_next(now_ms()) == PAIR_FOUND_NEXT_FIRST) {
+        LOG("session: POST found (mid %04x, copy 2 of 2): set aside for a newer joiner's first "
+            "copy; sent again after it",
+            (unsigned)found_mid);
+        found_held      = false;
+        found_tx.active = false;
+        found_copy      = 0;
+        found_wipe();
     }
     if (!found_tx.active) {
         if (!found_held) {
@@ -1439,59 +1459,103 @@ static void identity_led(void) {
 /* Uplinks from devices, queued by the radio task: to the server while the
  * session is ready. Without a session they are dropped: the device's
  * Enhanced ACK has gone out, and it is CoAP that repeats a confirmable
- * message [I] (what stock does without its cloud is not known). */
-static void relay_uplinks(void) {
-    static bool held_told;
-    size_t      n;
-    while ((n = link_uplink_peek(up_msg, sizeof up_msg)) != 0) {
-        /* From a device whose joiner report's first copy has not gone yet
-         * (several joiners, #62 review L1): it and the uplinks behind it
-         * wait for that copy, which found_poll() sends first (normally
-         * within one answer's time, under a second [I]). Its source, the
-         * frame header's link-local address, is the address the report
-         * carries (src/pair_found.h). */
-        if (phase == P_READY
-            && pair_found_unsent(up_msg + 3, found_copy == 1u && found_tx.active)) {
-            if (!held_told) {
-                held_told = true;
-                LOG("session: uplink from a joiner held until its POST found is sent");
-            }
-            return;
-        }
-        held_told = false;
-        /* Its source, link-local, is a neighbour (#59, src/report.h). */
-        report_heard(&rep, up_msg + 3, now_ms());
-        /* It opened under our network key: a device of our network
-         * (src/members.h). */
-        members_heard(&members, up_msg + 3, now_ms());
+ * message [I] (what stock does without its cloud is not known).
+ *
+ * A joiner's uplinks wait while its joiner report's first copy has not
+ * gone (#41 review L1, #62 review L1 and L-a, src/uplink_hold.h): only
+ * that device's, at most UPLINK_HOLD_MS each, while the other devices'
+ * uplinks go on. found_poll() sends a report's first copy ahead of any
+ * second copy, also one in flight, so this normally takes one pass. */
+static struct uplink_hold up_hold;
+
+static size_t up_peek(void *ctx, uint8_t *out, size_t cap) {
+    (void)ctx;
+    return link_uplink_peek(out, cap);
+}
+
+static void up_pop(void *ctx) {
+    (void)ctx;
+    link_uplink_pop();
+}
+
+/* From a device whose joiner report's first copy has not gone yet: in
+ * the queue, the one in flight excepted (src/pair_found.h). Its source,
+ * the frame header's link-local address, is the address the report
+ * carries. Only with a session: without one every uplink is dropped. */
+static bool up_held(void *ctx, const uint8_t ipv6[16]) {
+    (void)ctx;
+    return phase == P_READY && pair_found_unsent(ipv6, found_copy == 1u && found_tx.active);
+}
+
+/* The CoAP Message ID of a relayed uplink, for the log (0 if none). */
+static unsigned up_mid(const uint8_t *msg, size_t n) {
+    return n >= FRAME_HDR + 4u ? (unsigned)(msg[FRAME_HDR + 2] << 8 | msg[FRAME_HDR + 3]) : 0u;
+}
+
+static void up_on_hold(void *ctx, const uint8_t *msg, size_t n) {
+    (void)ctx;
+    LOG("session: uplink from a joiner (mid %04x) held until its POST found is sent (at most "
+        "%u s; %u held)",
+        up_mid(msg, n),
+        UPLINK_HOLD_MS / 1000u,
+        uplink_hold_count(&up_hold));
+}
+
+static bool up_deliver(void *ctx, const uint8_t *msg, size_t n, const struct uplink_hold_rel *rel) {
+    (void)ctx;
+    /* Its source, link-local, is a neighbour (#59, src/report.h). */
+    report_heard(&rep, msg + 3, now_ms());
+    /* It opened under our network key: a device of our network
+     * (src/members.h). */
+    members_heard(&members, msg + 3, now_ms());
 #if SERVER_MODE_TADO
-        /* A firmware request from it does not go to the cloud
-         * (src/cloud_guard.h rule 1), as the proxy did not let it through. */
-        struct coap_msg um;
-        size_t          ul = (size_t)(up_msg[26] << 8 | up_msg[27]);
-        if (n >= FRAME_HDR && ul <= n - FRAME_HDR && coap_parse(up_msg + FRAME_HDR, ul, &um)
-            && cloud_guard_fw_path(&um)) {
-            char path[40];
-            coap_path(&um, path, sizeof path);
-            up_fw++;
-            LOG("session: uplink from a device (mid %04x, /%s): firmware, not sent to the cloud "
-                "in tado mode",
-                (unsigned)um.mid,
-                path);
-            link_uplink_pop();
-            continue;
-        }
-#endif
-        if (phase == P_READY) {
-            if (!ws_send(up_msg, n)) {
-                return; /* send queue full: keep it for the next pass */
-            }
-            up_relayed++;
-        } else {
-            up_dropped++;
-        }
-        link_uplink_pop();
+    /* A firmware request from it does not go to the cloud
+     * (src/cloud_guard.h rule 1), as the proxy did not let it through. */
+    struct coap_msg um;
+    size_t          ul = n >= FRAME_HDR ? (size_t)(msg[26] << 8 | msg[27]) : 0u;
+    if (n >= FRAME_HDR && ul <= n - FRAME_HDR && coap_parse(msg + FRAME_HDR, ul, &um)
+        && cloud_guard_fw_path(&um)) {
+        char path[40];
+        coap_path(&um, path, sizeof path);
+        up_fw++;
+        LOG("session: uplink from a device (mid %04x, /%s): firmware, not sent to the cloud "
+            "in tado mode",
+            (unsigned)um.mid,
+            path);
+        return true;
     }
+#endif
+    bool sent = false;
+    if (phase == P_READY) {
+        if (!ws_send(msg, n)) {
+            return false; /* send queue full: kept for the next pass */
+        }
+        sent = true;
+        up_relayed++;
+    } else {
+        up_dropped++;
+    }
+    if (rel) {
+        LOG("session: uplink from a joiner (mid %04x) held %lu ms: %s",
+            up_mid(msg, n),
+            (unsigned long)rel->held_ms,
+            !sent         ? "dropped, no session"
+            : rel->capped ? "sent, the hold's limit reached before its POST found was sent"
+                          : "sent, after its POST found");
+    }
+    return true;
+}
+
+static void relay_uplinks(void) {
+    static const struct uplink_hold_io io = {
+        .ctx     = NULL,
+        .peek    = up_peek,
+        .pop     = up_pop,
+        .held    = up_held,
+        .deliver = up_deliver,
+        .on_hold = up_on_hold,
+    };
+    uplink_hold_run(&up_hold, &io, up_msg, sizeof up_msg, now_ms());
 }
 
 void session_log_minute(void) {

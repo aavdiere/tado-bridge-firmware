@@ -23,7 +23,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_mx25r test_button test_pair_led test_boot test_fwupd test_handoff test_pair_remote \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
-         test_cloud_guard test_members test_members_tado test_zone test_devlist
+         test_cloud_guard test_members test_members_tado test_zone test_devlist test_uplink_hold
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -47,6 +47,9 @@ test_pair_remote_SRCS := pair_remote.c coap.c
 # The joiner report (#41): queue, request and answer bytes against
 # tanoclo's codec, retransmission schedule.
 test_pair_found_SRCS := pair_found.c pair_remote.c coap.c
+# A joiner's uplinks held until its report's first copy has gone (#62
+# review L-a, L-b): with the real report queue and a model of found_poll().
+test_uplink_hold_SRCS := uplink_hold.c pair_found.c pair_remote.c coap.c
 # The bridge's own requests (#15, #59): the stock login's auth/token with
 # the credential, the login without one, GET time, byte for byte.
 test_session_req_SRCS := session_req.c coap.c store.c

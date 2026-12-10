@@ -428,6 +428,7 @@ add_executable(${BINARY}
     ../src/pair.c
     ../src/pair_remote.c
     ../src/pair_found.c
+    ../src/uplink_hold.c
     ../src/report.c
     ../src/config_get.c
     ../src/image_desc.c

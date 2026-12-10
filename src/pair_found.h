@@ -120,8 +120,11 @@ uint32_t pair_found_full_count(void);
  * before any report's second copy: a report whose first copy was answered
  * leaves the queue for the second copies, each due PAIR_FOUND_AGAIN_MS
  * after its first copy's send. One copy is in flight at a time (the
- * caller's business), and the net task holds back a device's uplinks while
- * its report's first copy has not been sent (pair_found_unsent()). */
+ * caller's business); a second copy in flight gives way to a first copy
+ * that becomes due (#62 review L-a: the caller sets it aside and sends it
+ * again later), and the net task holds back a device's uplinks while its
+ * report's first copy has not been sent (pair_found_unsent(),
+ * src/uplink_hold.h, at most UPLINK_HOLD_MS each). */
 #define PAIR_FOUND_SECONDS PAIR_FOUND_QUEUE
 
 enum pair_found_next {
