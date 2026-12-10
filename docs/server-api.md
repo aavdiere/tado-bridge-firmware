@@ -294,7 +294,17 @@ Full account in `direct-cloud-plan.md`, "Stage 0 result, rerun with the stock lo
 - Idle session held about 14 min; the proxy pings the cloud every 30 s (`tanoclo/ws-server/lib/proxy-manager.js:222`) and the bridge every 30 s.
 - TLS: as in the table above, plus: SNI not required, TLS 1.2 only, root matches the P0 backup, `max_fragment_length` ignored, largest handshake record 1496 B.
 
-### What tado mode refuses (#46, built 2026-12-10, not on the bench yet) [I]
+### Direct connection to the cloud (#48, 2026-12-10) [V]
+
+Full account in `direct-cloud-plan.md`, "Stage 4 result"; private logs in `~/ib01-captures/p81/`. Our tado image against `ingress.tado.com:443`, all **[V]**:
+- TLS 1.2 ECDHE-ECDSA-AES128-GCM-SHA256; handshake 1508 ms (TCP 38 ms), longest step 731 ms, lowest free heap 6328 B. WebSocket upgrade on `/hw/v2` accepted directly (no proxy). `auth/token` 2.05 in 40 ms, `GET time` 2.05.
+- Burst after login: `neighbors`, `fw/state` and `err` 2.04, `sen` 2.04; `GET config` with the stored 8 B ETag gets 2.03 (unchanged).
+- `GET d/rfkey`: answered 2.05 with the key (also a second `GET` later); the cloud did not resend after the answer. The cloud's `POST pair` with duration 43200 s opens our 600 s window; `POST pair` with duration 0 closes it (2.05 from us; `act` 2.04). Found reports 2.05 from the cloud in 39-116 ms (tanoclo answers 2.03). Without a network, `GET d/rfkey` gets 4.04 from us.
+- About 17 cloud downlinks to the spare followed its join and were delivered.
+- A reconnect in the same boot (outage 110 s) logs in again with the same answers. The session held 30 min with no drop.
+- The tado app shows the firmware version we report in `fw/state` as a signed 16-bit value: 1000.0 showed as -1536 (0xFA00). The cloud itself pushed nothing for 1000.x. Owner chose major 256 (`ff1d583`); the reaction to 256.x is untested.
+
+### What tado mode refuses (#46, built 2026-12-10, bench-run in #48) [I]
 
 With `SERVER_MODE=tado` nothing stands between the bridge and the cloud, so the bridge itself does what tanoclo and its proxy did (`design.md`, "Server mode: session in tado mode"; `src/cloud_guard.h`):
 - **Firmware paths**, by the proxy's rule (`tanoclo/ws-server/lib/proxy-manager.js:290-296`: `d/fw`, `.../fw`, `.../fw/...`, `fw/rq`, `fw/...`, never `fw/state`) plus the lone `fw`: a request for the bridge gets **no answer** and no action; a downlink for a device is not relayed; an uplink from a device is not sent to the cloud. No answer because that is what the cloud saw through the proxy and what it tolerated for `d/rfkey` (5 sends over about 96 s, then dropped, session kept, above) [V]; a refusal code's effect is unknown. `b/fw` is not built in.

@@ -52,7 +52,8 @@ Decisions (owner, this session): selection is a **build option**, no storage for
 - Host tests: extend `tests/host/test_coap.c` with the byte vectors captured in Stage 0 (auth, time, blocked paths); add a host test for the direct-mode filter (new small file, pattern of `test_pair_remote.c`) by moving the decision logic out of `session.c` as was done for pairing and `fwupd`. `session.c`, `tls.c`, `ws.c` stay bench-tested.
 - `fw-reviewer` verdict "safe to flash" is required before flashing (CLAUDE.md: every default image counts as radio-transmit code). A default build (`SERVER_MODE=tanoclo`) must stay byte-identical in behaviour; compare the size report and the P4 bench session against tanoclo as a regression check.
 
-- **Review result (`fw-reviewer`, 2026-12-10, range `a2ab227..a51feb5`, clean `git archive` builds) [D: reviewer report; builds reproduced]:**
+- **Review result (`fw-reviewer`, 2026-12-10, range `a2ab227..a51feb5`, builds from a clean `git clone`) [D: reviewer report; builds reproduced]:**
+  - **Correction (stage 4, 2026-12-10) [V]:** the reviewed hashes reproduce only from a clean git clone (the build id says "commit from git"). A `git archive` export embeds "commit from archive" and hashes differently (tado `8ced746a`, default `ae5671fd`); the earlier words "clean git archive builds" for these two images were wrong.
   - Verdict A, default image (tanoclo, TX on, ch 16): **SAFE TO FLASH**. App sha256 `9bddbad177c1da28bfca864e4b59bb00b483500791a3aeba1ea1f7b4ac20c01e` (190172 B), bootloader `ed7fce09...` unchanged. Against `a2ab227`: 7 bytes differ (6 build id, 1 `fw_panic` `__LINE__` 113 to 119 in `src/main.c`); against `cdebc16`: 7 bytes, all build id.
   - Verdict B, tado image: **SAFE TO FLASH for stage 4**, subject to the checks and abort rules below. App sha256 `8bad147b0915e8120e6b1cec6d18e249f20101bf738f397f5a49f90372b9b605` (188780 B), same bootloader. The owner's separate go-ahead for the cloud run is still needed.
   - `make test` all passed (`test_cloud_guard` 116); `test_server_mode.sh` with the real root 19/0; `check-no-firmware.sh --tracked` and `--history` rc 0.
@@ -99,6 +100,36 @@ Owner go-ahead 2026-12-10 (`docs/README.md`, "Project decisions"). Firmware `a2a
 - Stage 1: no SNI, no new suite, curve or SHA-384 needed (the plan's gaps 1 and 2 drop). Record size: the cloud ignores MFL. **Decided 2026-12-10 (main session, owner informed; `README.md`, "Project decisions"): keep the receive buffer as it is, and treat an oversized record as an error: the connection closes cleanly, the session reconnects, and the log says why.** The receive buffer is `MBEDTLS_SSL_IN_CONTENT_LEN` 4096 B (`src/tado_mbedtls_config.h`); the 2048 B are the MFL request and the send buffer (correction, #45). Built in #45 (`design.md`, "Server mode"). Pin the root, not the leaf (leaf valid only to 2027-03-05). Send `Sec-WebSocket-Protocol: binary` in the upgrade to be safe. Host header with port 443 omitted as now. No nonce is needed.
 - Stage 2: the login is the one we already send, so no `auth/key` and no nonce work. In direct mode the cloud requests `d/rfkey` at every login and `found` carries the key: **owner decided 2026-12-10: answer and send both, as stock** (see Stage 2 above). Config 0x016a stays log-only. The old "keep unanswered" default is replaced (2026-12-10).
 - Still unanswered: firmware push by the cloud (row 23), and the direct (non-proxy) WebSocket upgrade.
+
+## Stage 4 result (#48, 2026-12-10, UTC)
+
+Owner present and doing the cabling. Private logs and SDR views: `~/ib01-captures/p81/` and `~/ib01-backups/p81-return/` (outside git, cited as private). Test channel 16 only.
+
+**Images [V].** tado `8bad147b` (build `a51feb5`), default `9bddbad1`, bootloader `ed7fce09`; all three are the reviewed hashes of stage 3 and reproduce only from a clean git clone (see the correction there).
+
+**Install and boot [V].** OTA install from `a2ab227` 12:59:20-12:59:45 (186 blocks, 25.1 s). Boot 13:00:01: banner "TADO'S CLOUD directly", channel 16, `a51feb5` not dirty. TCP to `ingress.tado.com:443` timed out until the owner added two iptables `DOCKER-USER` rules on the bench PC: Docker's FORWARD DROP blocked the bench network's forwarded traffic (rules: accept 10.42.0.13 to 34.254.135.143 tcp 443 in on `enp196s0f0`, and ESTABLISHED,RELATED back) (private notes; bench lesson in `test-bench.md`).
+
+**First session, 13:04:26-28 [V].** TLS 1.2 ECDHE-ECDSA-AES128-GCM-SHA256, handshake 1508 ms (TCP 38 ms), 23 steps, longest step 731 ms (abort limit 1200), minimum free heap **6328 B** (abort limit 2048; the host estimate was 6.3 KB, `design.md`, "Heap in tado mode"). Trust anchor line "CN=tado RootCA, P-256 yes" (seen at the 13:09 boot). WebSocket `/hw/v2`; `auth/token` 2.05 in 40 ms; `GET time` 2.05; READY. Burst: `neighbors`, `fw/state` 2.04 (no push), `GET config` with the stored ETag 2.03, `sen`, `err` 2.04. `d/rfkey` (MID 92df) answered 2.05 with the key and not resent; a new `GET d/rfkey` at 13:06:21 was answered too. CONFIRMED at 13:06:19 on the first try.
+
+**Deviation [V].** The bench agent halted the core 13:04:44-13:05:35 on an SDR "ALERT CH26" that was retracted: a classifier bug in the watcher (the stock coordinator's wake train has a step of about 3995 us, ours about 4053 us); a second false alert dated 13:07:30 was retracted too, and the watcher was fixed. The session survived the halt. Watcher lesson: it needs at least 5 wake-ups to attribute a train by step.
+
+**Firmware version in the app [V].** The tado app showed -1536 for our 1000.0 (0xFA00 read as a signed 16-bit integer). Owner decision: major 256 (`ff1d583`; assert 40..511 in `290c3dd`). Version 256.x is untested against the cloud.
+
+**Remote pair from the tado app [V].** 13:05:37 cloud `POST pair` duration 43200 s: our window opened for 600 s on channel 16, named device only, 2.05; `act` answered 2.04.
+
+**Factory reset by accident [V].** 13:09:16-26 the owner held the factory-reset button for 10 s: network record and counter log erased, identity kept; restart; boot state stayed "confirmed tries 0". 13:09:38 second session, same figures (longest 731 ms, min heap 6328 B); `GET d/rfkey` answered 4.04 (no network).
+
+**Re-pair [V].** 13:11:57 `POST pair` duration 0, "no window was open", 2.05. 13:12:17 "no network yet: creating one on channel 16", record seq 1, channel 16, PAN `abcd`. `POST pair` 43200 s gave a 600 s window; `act` 2.04; beacons seq 02/03 STX 3918/3919 us. 13:12:39 PAIRED. Found copy 1 to the cloud 2.05 in 116 ms (tanoclo answers 2.03), copy 2 at 13:12:49 2.05 in 39 ms. About 17 cloud downlinks to the spare were delivered right after the join (it counted as a member via PAIRED), one after 3 attempts. 13:12:56 cloud `POST pair` duration 0 closed the window, `act` off 2.04.
+
+**Reconnect within the boot [V].** Ethernet unplugged 13:13:27.9-13:15:18.7; DHCP 13:15:26; 13:15:28 connection 2: longest step 731 ms, min heap 6328 B, `auth/token` 2.05, `GET time` 2.05, READY; no "certificate ... expired" line (the expiry check is active from the second connection). Three spare uplinks were dropped during the outage.
+
+**Stability [V].** 13:15:28-13:45:40: one session, no drops, panics or resets; "acks too late" 0 and "gave up" 0 in all 31 minute lines; "tado mode refused" all 0; heap minimum 6328 B; task stack high-water marks 530/858/332/194.
+
+**SDR [V]** (`rf-bench`, one view at 867.32395 MHz, 2.88 MS/s, covering channels 16 and 26 at 100 %): 12:56:41-13:41:41 ours on channel 26 = 0; ours on channel 16 per 5 min: 251/752/0/2510/672/421/283/329/304; stock on channel 26 heard throughout (6074 CRC-OK frames). The stock network was not disturbed.
+
+**Return to the default image [V].** SWD script `~/ib01-backups/p81-return/ret.sh` (adapted from `app59.tcl`, 480 kHz, 4 KB pieces with CRC, magic `BTD1` written last at `0x08010200`, `fw-reviewer` requirement E4; verdict "safe to run" after the edits) wrote default image `33ad678f` (`52b62cb`, git-archive build, reviewed safe) at 13:46:23, FINAL VERIFIED; reset run 13:47:45; boot build `52b62cb`, tanoclo session, neighbors 1 device, min heap 8568 B. Status: running `33ad678f` confirmed, tries 0, cand `8bad147b`, prev `9c33b46c` (a cosmetic mismatch, harmless per the reviewer).
+
+**Checklist result.** 1-8 met: abort limits not reached (heap 6328 >= 2048, longest 731 < 1200); no firmware push seen; `d/rfkey` not resent after 2.05; `GET config` with ETag 2.03; nothing of ours on channel 26. Open for later: a longer unattended run, and cloud reaction to major 256 (`open-questions.md` row 38).
 
 ## Critical files
 `cmake/CMakeLists.txt`, `config/local.cmake.example`, `src/tls.c`, `src/ws.c`, `src/session.c`, `src/net.c`, `src/tado_mbedtls_config.h`, `tests/host/test_coap.c`; sibling `tanoclo/ws-server/lib/proxy-manager.js` (read only).
