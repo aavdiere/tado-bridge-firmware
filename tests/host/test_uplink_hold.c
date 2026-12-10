@@ -2,7 +2,8 @@
  * uplinks held until its joiner report's first copy has gone, with the
  * real report queue and copy order (src/pair_found.c) and a model of the
  * net task's found_poll() (src/session.c): one copy at a time, a first
- * copy ahead of a second copy in flight (set aside), the server answering
+ * copy ahead of a second copy in flight (that one done, never a third
+ * copy) or not sent yet (set aside, sent later), the server answering
  * after a set time or not at all, RFC 7252 giving up after 93 s. A pass is
  * found_poll() then relay_uplinks(), as session_poll() runs them. The
  * addresses are made up. */
@@ -85,12 +86,13 @@ static void ev_add(enum ev_kind k, const uint8_t ip[16]) {
 
 /* --- found_poll(), modelled ------------------------------------------------- */
 static struct {
-    bool     active;
+    bool     active, held; /* held: built, the send queue refused it */
     unsigned copy;
     uint8_t  ip[16];
     uint32_t sent_ms, again_ms;
 } f;
 static uint32_t answer_after = 5; /* ms; UINT32_MAX: the server never answers */
+static bool     found_full;       /* the send queue refuses the report's copies */
 
 static bool held(void *ctx, const uint8_t ipv6[16]) {
     (void)ctx;
@@ -100,11 +102,18 @@ static bool held(void *ctx, const uint8_t ipv6[16]) {
 static void found_poll(void) {
     if (!ready) {
         f.active = false;
+        f.held   = false;
         f.copy   = 0;
         return;
     }
-    if (f.active && f.copy == 2u && pair_found_next(now) == PAIR_FOUND_NEXT_FIRST) {
-        f.active = false; /* set aside: stays the oldest second copy */
+    if ((f.active || f.held) && f.copy == 2u && pair_found_next(now) == PAIR_FOUND_NEXT_FIRST) {
+        /* Sent: done, never sent again. Not sent: set aside, it stays
+         * the oldest second copy. */
+        if (f.active) {
+            pair_found_second_done();
+        }
+        f.active = false;
+        f.held   = false;
         f.copy   = 0;
     }
     if (f.active) {
@@ -127,20 +136,27 @@ static void found_poll(void) {
         }
         return;
     }
-    struct pair_found_report r;
-    enum pair_found_next     nx = pair_found_next(now);
-    if (nx == PAIR_FOUND_NEXT_NONE
-        || !(nx == PAIR_FOUND_NEXT_FIRST ? pair_found_peek(&r) : pair_found_second_peek(&r))) {
+    if (!f.held) {
+        struct pair_found_report r;
+        enum pair_found_next     nx = pair_found_next(now);
+        if (nx == PAIR_FOUND_NEXT_NONE
+            || !(nx == PAIR_FOUND_NEXT_FIRST ? pair_found_peek(&r) : pair_found_second_peek(&r))) {
+            return;
+        }
+        f.copy = nx == PAIR_FOUND_NEXT_FIRST ? 1u : 2u;
+        memcpy(f.ip, r.ipv6, 16);
+    }
+    if (found_full) {
+        f.held = true;
         return;
     }
+    f.held    = false;
     f.active  = true;
-    f.copy    = nx == PAIR_FOUND_NEXT_FIRST ? 1u : 2u;
     f.sent_ms = now;
-    memcpy(f.ip, r.ipv6, 16);
     if (f.copy == 1u) {
         f.again_ms = now + PAIR_FOUND_AGAIN_MS;
     }
-    ev_add(f.copy == 1u ? EV_FIRST : EV_SECOND, r.ipv6);
+    ev_add(f.copy == 1u ? EV_FIRST : EV_SECOND, f.ip);
 }
 
 /* --- relay_uplinks(), as src/session.c ------------------------------------- */
@@ -196,7 +212,7 @@ static void reset(void) {
     struct pair_found_report r;
     CHECK(!pair_found_peek(&r));
     CHECK(!pair_found_second_peek(&r));
-    CHECK(!f.active);
+    CHECK(!f.active && !f.held);
     uplink_hold_init(&hold);
     n_ev = n_onhold = 0;
     send_full       = false;
@@ -248,8 +264,9 @@ static void test_single_joiner(void) {
 
 /* The review's case: joiner 2 pairs while joiner 1's second copy is in
  * flight and the server ignores it. Joiner 2's first copy goes ahead of
- * it at once, so joiner 2's uplinks are not held either; joiner 1's
- * second copy goes again after it. */
+ * it at once, so joiner 2's uplinks are not held either. Joiner 1's
+ * second copy was sent, so it is done: not sent again, the server sees
+ * at most two copies per device (#62 delta review L1). */
 static void test_second_copy_gives_way(void) {
     CHECK_EQ(pair_found_post(ip_j1, netkey), PAIR_FOUND_QUEUED);
     pass();
@@ -268,12 +285,40 @@ static void test_second_copy_gives_way(void) {
     CHECK(f2 >= 0 && u2 > f2 && ud > u2);
     CHECK(!evs[u2].held && !evs[ud].held);
     CHECK_EQ(n_onhold, 0);
-    /* J2's first copy is answered: J1's second copy goes again (a new
-     * send), then J2's second copy 10 s after J2's first. */
+    /* J2's first copy is answered: J1's second copy does not go again;
+     * J2's second copy 10 s after J2's first. */
     answer_after = 5;
     run_ms(100);
-    CHECK_EQ(count(EV_SECOND, ip_j1), 2);
     run_ms(10000);
+    CHECK_EQ(count(EV_SECOND, ip_j2), 1);
+    run_ms(100000);
+    CHECK_EQ(count(EV_SECOND, ip_j1), 1);
+    CHECK_EQ(count(EV_FIRST, ip_j1), 1);
+    CHECK_EQ(count(EV_FIRST, ip_j2), 1);
+    CHECK_EQ(count(EV_SECOND, ip_j2), 1);
+    reset();
+}
+
+/* Joiner 1's second copy is built but the send queue refuses it; joiner 2
+ * pairs meanwhile. Joiner 2's first copy goes first, and joiner 1's second
+ * copy, never sent, goes after it, once. */
+static void test_held_second_copy_waits(void) {
+    CHECK_EQ(pair_found_post(ip_j1, netkey), PAIR_FOUND_QUEUED);
+    pass();
+    run_ms(100); /* J1's first copy answered */
+    found_full = true;
+    run_ms(PAIR_FOUND_AGAIN_MS + 1000u);
+    CHECK(f.held && f.copy == 2u);
+    CHECK_EQ(count(EV_SECOND, ip_j1), 0);
+    CHECK_EQ(pair_found_post(ip_j2, netkey), PAIR_FOUND_QUEUED);
+    pass();
+    CHECK(f.held && f.copy == 1u); /* J2's first copy, waiting for room */
+    found_full = false;
+    run_ms(100);
+    int f2 = find(EV_FIRST, ip_j2, 0), s1 = find(EV_SECOND, ip_j1, 0);
+    CHECK(f2 >= 0 && s1 > f2);
+    run_ms(100000);
+    CHECK_EQ(count(EV_SECOND, ip_j1), 1);
     CHECK_EQ(count(EV_SECOND, ip_j2), 1);
     reset();
 }
@@ -520,6 +565,7 @@ int main(void) {
     uplink_hold_init(&hold);
     test_single_joiner();
     test_second_copy_gives_way();
+    test_held_second_copy_waits();
     test_two_joiners();
     test_server_silent();
     test_cap_hold_full();

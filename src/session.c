@@ -862,7 +862,8 @@ static void on_found_answer(const struct coap_msg *m) {
  * timeouts, gives the report up after PAIR_FOUND_SENDS sends of a copy.
  * One copy at a time, every report's first copy before any second copy
  * (pair_found_next(), #62 review L1), also before a second copy in
- * flight (#62 review L-a). Returns true while a copy waits for its first
+ * flight (#62 review L-a; that one is then done, #62 delta review L1:
+ * never a third copy). Returns true while a copy waits for its first
  * send (the send queue was full, so no uplink would go either):
  * session_poll() then holds the uplinks back, so that the joiner's first
  * auth request never reaches the server before its report (#41 review
@@ -895,20 +896,35 @@ static bool found_poll(void) {
     /* A newer report's first copy goes ahead of an older second copy
      * built or in flight (#62 review L-a): that one waits up to 93 s for
      * an answer, and the newer joiner's uplinks wait for its first copy
-     * (relay_uplinks()). The second copy stays the oldest of the second
-     * copies, due already, and goes again with a new Message ID and token
-     * once the first copies are out; an answer to the one set aside no
-     * longer matches and is ignored. The first copies are bounded by the
+     * (relay_uplinks()). A second copy in flight has been sent: over the
+     * WebSocket's TCP stream it reached the server unless the session
+     * ended (then it goes again in the next one, above). It is done, its
+     * answer no longer awaited (one would no longer match and is
+     * ignored): sent again with a new Message ID, it would be the
+     * device's third POST found, which stock never sends (#62 delta
+     * review L1; its RFC 7252 resends keep the Message ID, so the server
+     * can take them as duplicates). A second copy built but not yet sent (the send queue was
+     * full) stays the oldest of the second copies, due already, and goes
+     * once the first copies are out. The first copies are bounded by the
      * pairings, so a second copy is not set aside forever. */
     if (found_copy == 2u && (found_tx.active || found_held)
         && pair_found_next(now_ms()) == PAIR_FOUND_NEXT_FIRST) {
-        LOG("session: POST found (mid %04x, copy 2 of 2): set aside for a newer joiner's first "
-            "copy; sent again after it",
-            (unsigned)found_mid);
-        found_held      = false;
-        found_tx.active = false;
-        found_copy      = 0;
-        found_wipe();
+        if (found_tx.active) {
+            LOG("session: POST found (mid %04x, copy 2 of 2): sent %u time(s), %lu ms ago; its "
+                "answer no longer awaited, a newer joiner's first copy goes now",
+                (unsigned)found_tx.mid,
+                (unsigned)found_tx.sends,
+                (unsigned long)(now_ms() - found_tx.first_ms));
+            found_tx.active = false;
+            found_end(false);
+        } else {
+            LOG("session: POST found (mid %04x, copy 2 of 2): not sent yet, set aside for a newer "
+                "joiner's first copy; sent after it",
+                (unsigned)found_mid);
+            found_held = false;
+            found_copy = 0;
+            found_wipe();
+        }
     }
     if (!found_tx.active) {
         if (!found_held) {
