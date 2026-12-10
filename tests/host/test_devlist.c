@@ -1074,6 +1074,87 @@ static void test_module_writes(void) {
     CHECK(!fm.area);
 }
 
+/* #62 review L3: a joiner is listed when its d/pair goes (devlist_take()),
+ * so the 64-device check of the next beacon counts it even if its 2.04 is
+ * lost: a device handed the key always holds an entry, and a later joiner
+ * cannot take the slot of one whose 2.04 comes late. */
+static void test_module_take(void) {
+    fm.rnd = 14;
+    flash_fresh();
+    struct devlist_boot_info info;
+    struct devlist_state     st;
+    uint8_t                  id[8], a[16], b[16];
+    uint32_t                 t = 100u, seq;
+    unsigned                 n;
+    devlist_net_id(0xABCD, 16, KEY_A, id);
+    boot(true, t, &info);
+    ip(a, 7, 0);
+    CHECK(devlist_take(a)); /* not bound: nothing listed, nothing refused */
+    CHECK_EQ(devlist_count(), 0);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
+    devlist_publish();
+    for (unsigned i = 0; i < STORE_DEVLIST_MAX - 1u; i++) {
+        ip(a, 7, i);
+        devlist_heard(a, false);
+    }
+    t += DEVLIST_GAP_MS;
+    CHECK_EQ(devlist_run(t, false, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(n, 63);
+
+    /* A: beacon (room), d/pair (listed now: 64), its 2.04 lost. */
+    ip(a, 7, 100);
+    ip(b, 7, 101);
+    CHECK(devlist_room(a));
+    CHECK(devlist_take(a));
+    CHECK_EQ(devlist_count(), 64);
+    CHECK(devlist_take(a)); /* its next d/pair: already listed */
+    CHECK_EQ(devlist_count(), 64);
+    /* Not paired yet: no write during the exchange, nor at once after it. */
+    CHECK(!devlist_due(t + 1u, true) && !devlist_due(t + 1u, false));
+    /* B, the next joiner: no beacon; a d/pair for it would not go. */
+    CHECK(!devlist_room(b));
+    CHECK(!devlist_take(b));
+    devlist_state(&st);
+    CHECK(st.n == 64 && st.refused == 1);
+    /* A's late 2.04: no new entry, nothing refused, its write due at once
+     * (also while another exchange goes on). */
+    devlist_heard(a, true);
+    devlist_state(&st);
+    CHECK(st.n == 64 && st.refused == 1);
+    CHECK(devlist_due(t + 2u, true));
+    CHECK_EQ(devlist_run(t + 2u, true, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(n, 64);
+    CHECK(!devlist_due(t + 2u, true));
+    /* B's 2.04 can no longer come (it got no key); were it heard, it is
+     * refused as before, and A keeps its entry. */
+    devlist_heard(b, true);
+    devlist_state(&st);
+    CHECK(st.n == 64 && st.refused == 2);
+    bool                 found;
+    struct store_devlist got = boot_load(&found, &seq);
+    CHECK(found && got.n == 64);
+    CHECK_MEM(got.iid[63], a + 8, 8);
+
+    /* A d/pair whose 2.04 never comes: the entry is written with the next
+     * uplink-heard write, after the gap and outside an exchange. */
+    flash_fresh();
+    boot(true, t, &info);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
+    devlist_publish();
+    CHECK(devlist_take(a));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS - 1u, false));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS, true));
+    CHECK(devlist_due(t + DEVLIST_GAP_MS, false));
+    /* A device first heard by an uplink that then pairs: due at once. */
+    ip(b, 7, 102);
+    devlist_heard(b, false);
+    CHECK(!devlist_due(t + 1u, true));
+    devlist_heard(b, true);
+    CHECK(devlist_due(t + 1u, true));
+    CHECK_EQ(devlist_run(t + 1u, true, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(n, 2);
+}
+
 int main(void) {
     test_module_before_boot();
     test_net_id();
@@ -1087,6 +1168,7 @@ int main(void) {
     test_module();
     test_module_full();
     test_module_several_paired();
+    test_module_take();
     test_module_writes();
     return TEST_REPORT(TEST_NAME);
 }

@@ -575,10 +575,17 @@ static void pair_downlink(uint32_t now_ms) {
     if (n == 0) {
         return;
     }
+    /* The device list holds every device handed the key, before it gets
+     * it (#62 review L3, devlist_take()); if it has filled since the
+     * joiner's beacon, the d/pair is not sent: a failed one. */
+    uint8_t ip[16];
+    relay_ipv6_from_wire(target, ip);
     uint8_t dg[LOWPAN_FRAME_MAX];
-    size_t  dl =
-        lowpan_build_udp_ll(dg, sizeof dg, own, target, RELAY_PORT_COAP, RELAY_PORT_COAP, coap, n);
-    bool ok =
+    size_t  dl = devlist_take(ip)
+                     ? lowpan_build_udp_ll(
+                           dg, sizeof dg, own, target, RELAY_PORT_COAP, RELAY_PORT_COAP, coap, n)
+                     : 0u;
+    bool    ok =
         dl != 0 && csl_enqueue_data(target, dg, dl, ID_DPAIR, CSL_JOB_PAIRING, CSL_KEY_PAIRING);
     mbedtls_platform_zeroize(coap, sizeof coap); /* both hold the network key */
     mbedtls_platform_zeroize(dg, sizeof dg);

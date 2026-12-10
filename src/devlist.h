@@ -11,7 +11,8 @@
  * A device enters the list on the same evidence that makes it a member
  * (src/members.h): it paired with us, or it sent an uplink that opened
  * under our network key. Both are seen in the radio task (src/link.c),
- * which calls devlist_heard(). At the next boot, src/members.h's sets (the
+ * which calls devlist_heard(). Since #62 (review L3) a joiner enters it
+ * already when its d/pair is sent (devlist_take()). At the next boot, src/members.h's sets (the
  * net task's for downlinks, the radio task's for the zone plane) start
  * from the list, so a server command reaches a paired device at once
  * after a restart; the uplink rule stays as a second source.
@@ -101,9 +102,10 @@ void devlist_publish(void);
  * queued for the server (paired false), or the device just paired with us
  * (paired true): added if it is not listed yet and the list is bound and
  * not full (a link-local tado address only, src/store.h
- * store_devlist_entry_ok()). No flash access: called by src/link.c,
- * possibly from inside flash work (src/mx25r.h serves the radio between
- * status polls). */
+ * store_devlist_entry_ok()); a listed device that paired and is not yet
+ * in the flash is written at the next quiet moment (devlist_take()). No flash access: called by
+ * src/link.c, possibly from inside flash work (src/mx25r.h serves the radio between status polls).
+ */
 void devlist_heard(const uint8_t ipv6[16], bool paired);
 
 /* Pairing (#62): a device at ipv6 may pair without overflowing the list:
@@ -115,6 +117,20 @@ void devlist_heard(const uint8_t ipv6[16], bool paired);
  * neighbours, 64 each) never have to drop a paired device for it. No
  * flash access; radio task (it is the list's writer). */
 bool devlist_room(const uint8_t ipv6[16]);
+
+/* Pairing (#62 review L3): the joiner at ipv6 is about to be handed the
+ * network key (its d/pair, src/link.c pair_downlink()). It is listed now,
+ * not on its 2.04, so that every device we hand the key to holds a list
+ * entry: a 2.04 that is lost, or that comes after the exchange ended, can
+ * no longer leave it unlisted while another joiner takes the last slot
+ * (the 64-device check runs at beacon time). Listed as heard by an
+ * uplink (paired false: written within DEVLIST_GAP_MS, never during an
+ * exchange); its 2.04 (devlist_heard(.., true)) makes the write due at
+ * once. False, counted as refused, if devlist_room() is false (the list
+ * filled since its beacon): then the d/pair is not sent. A device that
+ * never took the key keeps its entry: the list only grows. No flash
+ * access; radio task. */
+bool devlist_take(const uint8_t ipv6[16]);
 
 /* A write is wanted and may start now (see "Writes and wear" above). No
  * flash access. While true, the radio task holds the coordinator for the

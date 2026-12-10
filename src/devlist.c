@@ -114,19 +114,32 @@ void devlist_publish(void) {
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
 }
 
-static bool listed(const uint8_t iid[8]) {
-    for (unsigned i = 0; i < list.n; i++) {
-        if (memcmp(list.iid[i], iid, 8) == 0) {
-            return true;
-        }
+/* The entry of iid, or list.n if it is not listed. */
+static unsigned index_of(const uint8_t iid[8]) {
+    unsigned i = 0;
+    while (i < list.n && memcmp(list.iid[i], iid, 8) != 0) {
+        i++;
     }
-    return false;
+    return i;
+}
+
+static bool listed(const uint8_t iid[8]) {
+    return index_of(iid) < list.n;
 }
 
 void devlist_heard(const uint8_t ipv6[16], bool paired) {
     static const uint8_t ll[8] = {0xFE, 0x80, 0, 0, 0, 0, 0, 0};
     const uint8_t       *iid   = ipv6 + 8;
-    if (!bound || memcmp(ipv6, ll, sizeof ll) != 0 || !store_devlist_entry_ok(iid) || listed(iid)) {
+    if (!bound || memcmp(ipv6, ll, sizeof ll) != 0 || !store_devlist_entry_ok(iid)) {
+        return;
+    }
+    unsigned i = index_of(iid);
+    if (i < list.n) {
+        /* Listed when its d/pair went (devlist_take()), or by an uplink:
+         * its pairing makes a write not yet done due at once. */
+        if (paired && i + 1u > paired_hi) {
+            paired_hi = i + 1u;
+        }
         return;
     }
     if (list.n >= STORE_DEVLIST_MAX) {
@@ -144,6 +157,15 @@ void devlist_heard(const uint8_t ipv6[16], bool paired) {
 
 bool devlist_room(const uint8_t ipv6[16]) {
     return !bound || list.n < STORE_DEVLIST_MAX || listed(ipv6 + 8);
+}
+
+bool devlist_take(const uint8_t ipv6[16]) {
+    if (!devlist_room(ipv6)) {
+        refused++;
+        return false;
+    }
+    devlist_heard(ipv6, false);
+    return true;
 }
 
 bool devlist_due(uint32_t now_ms, bool pairing) {

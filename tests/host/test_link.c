@@ -45,6 +45,20 @@ bool devlist_room(const uint8_t ipv6[16]) {
     return dl_room;
 }
 
+/* devlist_take() (#62 review L3): every joiner a d/pair is sent to, in
+ * order; false: the list has filled since its beacon. */
+static bool     dl_take = true;
+static uint8_t  dl_take_log[8][16];
+static unsigned dl_take_calls;
+
+bool devlist_take(const uint8_t ipv6[16]) {
+    if (dl_take_calls < 8) {
+        memcpy(dl_take_log[dl_take_calls], ipv6, 16);
+    }
+    dl_take_calls++;
+    return dl_take;
+}
+
 /* --- CSL port: counts what would go on the air ------------------------------- */
 static uint64_t now_us = 1000000;
 static unsigned n_wake, n_data, n_bcast;
@@ -67,8 +81,7 @@ uint64_t csl_port_now(void) {
 uint32_t csl_port_random(void) {
     return 1;
 }
-void csl_port_listen_begin(void) {
-}
+void csl_port_listen_begin(void) {}
 bool csl_port_listen_busy(void) {
     return false;
 }
@@ -118,8 +131,8 @@ static void run_ms(uint32_t *now_ms, uint32_t ms) {
     }
 }
 
-static size_t uplink_frame(uint8_t *f, uint8_t seq, const uint8_t *to, const uint8_t *coap,
-                           size_t n) {
+static size_t
+uplink_frame(uint8_t *f, uint8_t seq, const uint8_t *to, const uint8_t *coap, size_t n) {
     uint8_t dg[LOWPAN_FRAME_MAX];
     size_t  dl = lowpan_build_udp_ll(dg, sizeof dg, dev, to, 40001, 5683, coap, n);
     return mac_build_data(&key, f, MAC_FRAME_MAX, false, seq, to, dev, seq, dg, dl);
@@ -135,8 +148,8 @@ static size_t downlink_msg(uint8_t *msg, const uint8_t *coap, size_t n) {
 }
 
 /* --- Pairing (#19) ------------------------------------------------------------- */
-static const uint8_t joiner[8]   = {0x0b, 0xb1, 0xce, 0xfa, 0x07, 0xc5, 0x1b, 0x00};
-static const uint8_t stranger[8] = {0x0b, 0xb1, 0xce, 0xfa, 0x08, 0xc5, 0x1b, 0x00};
+static const uint8_t  joiner[8]   = {0x0b, 0xb1, 0xce, 0xfa, 0x07, 0xc5, 0x1b, 0x00};
+static const uint8_t  stranger[8] = {0x0b, 0xb1, 0xce, 0xfa, 0x08, 0xc5, 0x1b, 0x00};
 static struct ccm_key pk; /* the pairing key */
 
 static size_t beacon_request(uint8_t *f, const uint8_t src[8], uint8_t seq) {
@@ -147,8 +160,12 @@ static size_t beacon_request(uint8_t *f, const uint8_t src[8], uint8_t seq) {
     return mac_seal(&pk, hdr, body, sizeof body, f, MAC_FRAME_MAX);
 }
 
-static size_t frame_from(uint8_t *f, const uint8_t *src, const struct ccm_key *k, uint8_t seq,
-                         const uint8_t *coap, size_t n) {
+static size_t frame_from(uint8_t              *f,
+                         const uint8_t        *src,
+                         const struct ccm_key *k,
+                         uint8_t               seq,
+                         const uint8_t        *coap,
+                         size_t                n) {
     uint8_t dg[LOWPAN_FRAME_MAX];
     size_t  dl = lowpan_build_udp_ll(dg, sizeof dg, src, own, 5683, 5683, coap, n);
     return mac_build_data(k, f, MAC_FRAME_MAX, false, seq, own, src, seq, dg, dl);
@@ -211,7 +228,7 @@ static void test_pairing(uint32_t *now_ms) {
     n_bcast_log = 0;
     run_ms(now_ms, 3000);
     CHECK_EQ(n_bcast_log, 2);
-    size_t b0 = 0, b1 = 0;
+    size_t  b0 = 0, b1 = 0;
     uint8_t body1[MAC_FRAME_MAX];
     CHECK_EQ(bcast_log[0][0], 0x59);
     CHECK_EQ(bcast_log[1][0], 0x49);
@@ -387,8 +404,8 @@ static void test_pairing(uint32_t *now_ms) {
     beacon_to(joiner, 0x20, *now_ms);
     unsigned rounds = 0;
     while (link_pair_engaged(*now_ms) && rounds < 20) {
-        n = mac_build_broadcast(&pk, f, sizeof f, false, (uint8_t)(20 + rounds), joiner,
-                                30 + rounds, rs, sizeof rs);
+        n = mac_build_broadcast(
+            &pk, f, sizeof f, false, (uint8_t)(20 + rounds), joiner, 30 + rounds, rs, sizeof rs);
         CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
         run_ms(now_ms, 12000);
         rounds++;
@@ -558,8 +575,8 @@ static unsigned reports_of(uint16_t id, unsigned from, struct csl_report *out, u
  * ends without an Enhanced ACK. */
 static void test_repair_anchor(uint32_t *now_ms) {
     static uint8_t       f[MAC_FRAME_MAX];
-    static const uint8_t rs[]     = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
-    static const uint8_t coap[]   = {0x40, 0x01, 0x22, 0x33, 0xB1, 's'};
+    static const uint8_t rs[]   = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t coap[] = {0x40, 0x01, 0x22, 0x33, 0xB1, 's'};
     uint8_t              rnd[PAIR_RAND_LEN];
     for (unsigned i = 0; i < sizeof rnd; i++) {
         rnd[i] = (uint8_t)(i * 11u);
@@ -603,7 +620,7 @@ static void test_repair_anchor(uint32_t *now_ms) {
     struct csl_report r[4];
     CHECK(reports_of(0x0100, from, r, 4) >= 1);
     CHECK(r[0].anchored && r[0].attempt == 1 && r[0].wake_frames < 40);
-    run_ms(now_ms, 10000); /* its retries end; nobody answers here */
+    run_ms(now_ms, 10000);                 /* its retries end; nobody answers here */
     csl_anchor_store(joiner, 100, now_us); /* as the next Enhanced ACK would */
 
     /* It pairs again: the beacon sent to it starts an exchange and drops
@@ -687,7 +704,7 @@ static uint16_t last_dpair(const uint8_t *want_dst) {
  * answered. A third device while the list is full gets no beacon. */
 static void test_several_joiners(uint32_t *now_ms) {
     static uint8_t       f[MAC_FRAME_MAX];
-    static const uint8_t rs[]   = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t rs[]    = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
     static const uint8_t devc[8] = {0x0b, 0xb1, 0xce, 0xfa, 0x0c, 0xc5, 0x1b, 0x00};
     uint8_t              rnd[PAIR_RAND_LEN];
     for (unsigned i = 0; i < sizeof rnd; i++) {
@@ -701,7 +718,8 @@ static void test_several_joiners(uint32_t *now_ms) {
     while (pair_found_peek(&found)) {
         pair_found_pop();
     }
-    dl_n_paired    = 0;
+    dl_n_paired     = 0;
+    dl_take_calls   = 0;
     uint32_t paired = pair_stats()->paired;
     CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     run_ms(now_ms, 3000);
@@ -769,6 +787,10 @@ static void test_several_joiners(uint32_t *now_ms) {
     CHECK_EQ(dl_n_paired, 2);
     CHECK_MEM(dl_paired_log[0], ip_a, 16);
     CHECK_MEM(dl_paired_log[1], ip_b, 16);
+    /* Each listed when its d/pair went, before its 2.04 (review L3). */
+    CHECK(dl_take_calls >= 2u);
+    CHECK_MEM(dl_take_log[0], ip_a, 16);
+    CHECK_MEM(dl_take_log[dl_take_calls - 1u], ip_b, 16);
 
     /* A third device with the device list full: no beacon, no exchange. */
     dl_room = false;
@@ -779,6 +801,50 @@ static void test_several_joiners(uint32_t *now_ms) {
     dl_room = true;
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
     link_beacon_done(false, *now_ms);
+    link_pair_close();
+    run_ms(now_ms, 15000);
+    CHECK(!link_pair_frames_queued());
+}
+
+/* #62 review L3: the device list fills between a joiner's beacon and its
+ * d/pair (devlist_take() false): no d/pair goes, each counts as failed,
+ * and after PAIR_EX_DPAIR_MAX the exchange has failed; the key never left. */
+static void test_dpair_list_full(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX];
+    static const uint8_t rs[] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t              rnd[PAIR_RAND_LEN];
+    for (unsigned i = 0; i < sizeof rnd; i++) {
+        rnd[i] = (uint8_t)(i * 7u);
+    }
+    ccm_set_key(&pk, pair_static_key);
+    link_init(own);
+    link_set_key(sim_pan, v_key.p, 5000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    run_ms(now_ms, 3000);
+    beacon_to(joiner, 1, *now_ms);
+    dl_take       = false;
+    dl_take_calls = 0;
+    uint32_t dq = link_stats()->dpair_queued, failed = pair_stats()->dpair_failed;
+    uint32_t ex_failed = pair_stats()->ex_failed;
+    unsigned nd        = n_data;
+    for (unsigned k = 0; k < PAIR_EX_DPAIR_MAX; k++) {
+        CHECK(link_pair_engaged(*now_ms));
+        size_t n = mac_build_broadcast(
+            &pk, f, sizeof f, false, (uint8_t)(3 + k), joiner, 3 + k, rs, sizeof rs);
+        CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+        run_ms(now_ms, PAIR_DPAIR_DELAY_MS + 500);
+        CHECK_EQ(dl_take_calls, k + 1u);
+        CHECK_EQ(pair_stats()->dpair_failed, failed + k + 1u);
+    }
+    uint8_t ip_j[16];
+    relay_ipv6_from_wire(joiner, ip_j);
+    CHECK_MEM(dl_take_log[0], ip_j, 16);
+    CHECK_EQ(link_stats()->dpair_queued, dq);
+    CHECK_EQ(n_data, nd); /* nothing sent to it */
+    CHECK_EQ(pair_stats()->ex_failed, ex_failed + 1u);
+    CHECK(!link_pair_engaged(*now_ms));
+    dl_take = true;
     link_pair_close();
     run_ms(now_ms, 15000);
     CHECK(!link_pair_frames_queued());
@@ -811,7 +877,7 @@ static size_t zone_push(uint8_t       *f,
     size_t  dl;
     if (dst_iid) {
         /* Destination IID inline (DAM 1), source elided. */
-        dl     = 0;
+        dl       = 0;
         dg[dl++] = 0x7E;
         dg[dl++] = 0xF5;
         dg[dl++] = 0x00;
@@ -927,8 +993,8 @@ static void test_zone(uint32_t *now_ms) {
 
     /* A Router Solicitation is not relayed either: its note says so. */
     static const uint8_t rs[] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
-    dl = sizeof rs;
-    n  = mac_build_data(&key, f, MAC_FRAME_MAX, false, 0x47, own, zdev, 0x47, rs, dl);
+    dl                        = sizeof rs;
+    n = mac_build_data(&key, f, MAC_FRAME_MAX, false, 0x47, own, zdev, 0x47, rs, dl);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_UDP);
     /* Any other frame clears it. */
@@ -1143,6 +1209,7 @@ int main(void) {
     test_pairing(&now_ms);
     test_repair_anchor(&now_ms);
     test_several_joiners(&now_ms);
+    test_dpair_list_full(&now_ms);
     test_from_network();
     test_zone(&now_ms);
     test_member_add(&now_ms);
