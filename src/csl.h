@@ -49,7 +49,7 @@
 
 #define CSL_ANCHORS 64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
 
-/* MAC sequence numbers (#66, docs/radio.md "Sequence numbers"). One global
+/* MAC sequence numbers (#66, docs/radio.md "Sequence numbers (#66)"). One global
  * counter for every frame we send, as stock: it starts at a random value
  * after every csl_init() (stock seeds its DSN from its PRNG on the first
  * send after boot), goes up by one per new frame and skips 0; a retry

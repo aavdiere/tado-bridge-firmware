@@ -53,9 +53,9 @@ struct device {
     uint32_t last_counter;
     bool     last_pending;
     /* The duplicate filter of the stock stack (#66, docs/radio.md "Sequence
-     * numbers"): the last 6 seqs taken from us, broadcasts included, no age
-     * limit; a duplicate is ACKed and dropped. A dropped retry of a frame it
-     * took is expected; a dropped new frame (bad_dups) is the bug. */
+     * numbers (#66)"): the last 6 seqs taken from us, broadcasts included,
+     * no age limit; a duplicate is ACKed and dropped. A dropped retry of a
+     * frame it took is expected; a dropped new frame (bad_dups) is the bug. */
     uint8_t  hist[6];
     unsigned hist_n;
     int      prev_seq; /* seq of the last Data frame heard, -1: none */
