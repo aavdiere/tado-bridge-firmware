@@ -40,7 +40,7 @@ A device that joined by mistake is moved back with a factory reset and a pairing
 
 Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and device list". Subagents per `CLAUDE.md`.
 
-### Stage 0: decisions and rules (`docs-keeper`, owner)
+### Stage 0: decisions and rules (`docs-keeper`, owner) - DONE 2026-12-10 (#60)
 
 - Record the decisions of 2026-12-10 in `docs/README.md` ("Project decisions") and this plan in the docs index.
 - Window behaviour decided (owner, 2026-12-10): as stock, 600 s, any number of devices; the risk above is accepted.
