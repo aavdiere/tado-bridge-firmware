@@ -25,6 +25,7 @@
  * mx25r1635f.txt:556-557, 968-969), WEL needed for program and erase. */
 #include "../../src/mx25r.c"
 
+#include "devlist.h"
 #include "etag.h"
 #include "fwupd.h"
 #include "mac.h"
@@ -759,6 +760,26 @@ static void test_guard(void) {
     CHECK_MEM(mem + FLASH_ETAG_A + 16, tag, sizeof tag);
     struct store_etag e;
     CHECK(store_etag_load(&e, &seq) && seq == 1 && e.len == 8);
+    /* The device list's write and erase (#61) through the real port: in
+     * the device list area, the default again after. */
+    struct devlist_boot_info di;
+    devlist_boot(true, 2000u, &di);
+    CHECK(di.flash && !di.found);
+    uint8_t id[STORE_DEVLIST_ID] = {9, 8, 7, 6, 5, 4, 3, 2};
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
+    static const uint8_t dev[16] = {0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0x1B, 0xC5, 1, 2, 3, 4, 5};
+    devlist_heard(dev, true, 2000u);
+    unsigned n = 0;
+    PANICS(CHECK_EQ(devlist_run(2000u, &n, &seq), DEVLIST_RUN_WRITTEN), p);
+    CHECK(!p);
+    CHECK(n == 1 && seq == 1);
+    CHECK_EQ(mx25r_area(MX25R_AREA_RECORDS), MX25R_AREA_RECORDS);
+    CHECK_MEM(mem + FLASH_DEVLIST_A, "DVL1", 4);
+    CHECK_MEM(mem + FLASH_DEVLIST_A + 24, dev + 8, 8);
+    PANICS(CHECK(devlist_erase()), p);
+    CHECK(!p);
+    CHECK_EQ(mx25r_area(MX25R_AREA_RECORDS), MX25R_AREA_RECORDS);
+    CHECK_EQ(mem[FLASH_DEVLIST_A], 0xFF);
     fl.locks = 0;
 }
 

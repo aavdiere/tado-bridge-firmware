@@ -76,7 +76,8 @@ bool network_replaceable(uint8_t *channel);
 /* Factory reset (P6): the link drops its key and any pairing window at
  * once (nothing is acknowledged or sent from here on), no network may be
  * created in this boot, then store_factory_reset() erases the network
- * slots and the counter log; the identity stays. Radio task, at a quiet
+ * slots and the counter log, and devlist_erase() the device list (#61);
+ * the identity stays. Radio task, at a quiet
  * moment; the caller restarts the MCU afterwards, success or not, so that
  * the next boot reads what the flash now holds. Frames are still received
  * during the erases (#22). */

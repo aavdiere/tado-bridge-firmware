@@ -1,8 +1,9 @@
 /* Radio task, flash work and update operations: the flash check at boot
  * and on request (#10), the factory reset (P6), the update's flash
  * operations handed over by the update task (#24), the config ETag record
- * (#59, src/etag.h), and serving the receiver from inside flash work (#22,
- * src/mx25r.h "Radio port"). The
+ * (#59, src/etag.h), the device list record (#61, src/devlist.h), and
+ * serving the receiver from inside flash work (#22, src/mx25r.h "Radio
+ * port"). The
  * radio task owns SPI1, which the flash shares with the radio. Part of the
  * radio task (src/radio.c); the state it shares, src/radio_internal.h. */
 #include "radio.h"
@@ -10,9 +11,11 @@
 #include "radio_internal.h"
 
 #include "cc110l.h"
+#include "devlist.h"
 #include "etag.h"
 #include "fwupd.h"
 #include "handoff.h"
+#include "link.h"
 #include "log.h"
 #include "mx25r.h"
 #include "network.h"
@@ -125,7 +128,8 @@ void factory_reset(void) {
         LOG("factory reset: flash not ready at boot: nothing erased");
         return;
     }
-    LOG("factory reset: erasing the network record and the counter log; the identity stays");
+    LOG("factory reset: erasing the network record, the counter log and the device list; the "
+        "identity stays");
     bool ok = network_factory_reset();
     LOG("factory reset: %s; restarting",
         ok ? "done" : "FAILED (an erase failed or did not read back blank); hold the button again");
@@ -198,6 +202,69 @@ void etag_flash_run(uint32_t now_ms) {
         LOG("etag: record write FAILED (config ETag of %u bytes); retry in %u s",
             (unsigned)len,
             ETAG_WRITE_GAP_MS / 1000u);
+    }
+}
+
+/* The device list record (#61): loaded at boot, bound to the network by
+ * network_boot() (src/network.c logs which), written at a quiet moment
+ * when a device is listed that the flash does not hold yet
+ * (src/devlist.h). A write is one sector erase and one record program, as
+ * a network record's (#22: the receiver is served throughout, the
+ * coordinator held). Only counts are logged: the addresses are in every
+ * frame on the air, and the server knows them, but a count is enough to
+ * follow the record. */
+void devlist_flash_boot(bool flash_ok, uint32_t now_ms) {
+    struct devlist_boot_info i;
+    devlist_boot(flash_ok, now_ms, &i);
+    if (!i.flash) {
+        LOG("devlist: flash not ready: no device list; devices become ours by their uplinks");
+    } else if (i.found) {
+        LOG("devlist: record seq %lu: %u devices", (unsigned long)i.seq, i.n);
+    } else {
+        LOG("devlist: no device list record at 0x10A000/0x10B000: devices become ours by their "
+            "uplinks until it is written");
+    }
+}
+
+void devlist_flash_publish(uint32_t now_ms) {
+    devlist_publish();
+    /* This task is the list's only writer: every read succeeds here. */
+    unsigned n = devlist_count();
+    for (unsigned k = 0; k < n; k++) {
+        uint8_t iid[8];
+        if (devlist_entry(k, iid)) {
+            link_member_add(iid, now_ms);
+        }
+    }
+    struct devlist_state s;
+    devlist_state(&s);
+    LOG("devlist: %u devices of our network at boot (max %u)%s",
+        s.n,
+        STORE_DEVLIST_MAX,
+        s.bound ? "" : "; no network active: nothing is added");
+}
+
+void devlist_flash_run(uint32_t now_ms) {
+    unsigned            n   = 0;
+    uint32_t            seq = 0;
+    enum devlist_run_rc rc  = devlist_run(now_ms, &n, &seq);
+    if (rc == DEVLIST_RUN_WRITTEN) {
+        LOG("devlist: record seq %lu written: %u devices", (unsigned long)seq, n);
+    } else if (rc == DEVLIST_RUN_FAILED) {
+        LOG("devlist: record write FAILED (%u devices); retry in %u s", n, DEVLIST_GAP_MS / 1000u);
+    }
+}
+
+void devlist_flash_minute(void) {
+    static uint32_t      told;
+    struct devlist_state s;
+    devlist_state(&s);
+    if (s.refused != told) {
+        LOG("devlist: FULL (%u devices): %lu uplinks or pairings since the boot from devices not "
+            "listed",
+            s.n,
+            (unsigned long)s.refused);
+        told = s.refused;
     }
 }
 

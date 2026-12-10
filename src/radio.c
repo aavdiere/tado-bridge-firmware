@@ -92,6 +92,7 @@
 #include "airtime.h"
 #include "cc110l.h"
 #include "csl.h"
+#include "devlist.h"
 #include "etag.h"
 #include "freqoff.h"
 #include "handoff.h"
@@ -347,6 +348,9 @@ void radio_task_run(void) {
     /* Before the session's first GET d/<IB>/config (#59), which waits for
      * etag_ready(). Reads only. */
     etag_flash_boot(flash_ok);
+    /* Before network_boot(), which binds it to the network (#61). Reads
+     * only. */
+    devlist_flash_boot(flash_ok, (uint32_t)xTaskGetTickCount());
     link_start();
     freqoff_init(&radio_fo);
     if (flash_ok) {
@@ -354,6 +358,9 @@ void radio_task_run(void) {
     } else {
         LOG("network: flash not ready: network record not read: no key, nothing sent");
     }
+    /* Before the first frame and before the session's first downlink: the
+     * members of both tasks start from the device list (#61). */
+    devlist_flash_publish((uint32_t)xTaskGetTickCount());
     gdo_irq_setup();
 
     while (!radio_configure()) {
@@ -453,7 +460,8 @@ void radio_task_run(void) {
          * flash_quiet(): no transaction set up at all. While work that may
          * program or erase is due (factory reset, pairing trigger from the
          * button or the server, which may create a network, counter
-         * reservation, an update operation, a config ETag write (#59)),
+         * reservation, an update operation, a config ETag write (#59), a
+         * device list write (#61)),
          * the coordinator is held: it starts nothing new, so it is idle by
          * the end of the transaction in flight, however full its queue.
          * The hold is dropped on the same pass as the work, before the
@@ -463,7 +471,7 @@ void radio_task_run(void) {
         reset_due |= (bits & NOTE_RESET) != 0;
         csl_hold(reset_due || pair_due || pair_remote_pending()
                  || network_service_due((uint32_t)now) || handoff_pending()
-                 || etag_due((uint32_t)now));
+                 || etag_due((uint32_t)now) || devlist_due((uint32_t)now));
         if (flash_due && flash_quiet()) {
             flash_due = false;
             flash_check();
@@ -489,9 +497,12 @@ void radio_task_run(void) {
         if (etag_due((uint32_t)now) && flash_quiet()) {
             etag_flash_run((uint32_t)now);
         }
+        if (devlist_due((uint32_t)now) && flash_quiet()) {
+            devlist_flash_run((uint32_t)now);
+        }
         csl_hold(reset_due || pair_due || pair_remote_pending()
                  || network_service_due((uint32_t)now) || handoff_pending()
-                 || etag_due((uint32_t)now));
+                 || etag_due((uint32_t)now) || devlist_due((uint32_t)now));
         if (quiet()) {
             if ((int32_t)(now - next_health) >= 0) {
                 next_health = now + pdMS_TO_TICKS(HEALTH_PERIOD_MS);
@@ -503,6 +514,7 @@ void radio_task_run(void) {
                 next_stats = now + pdMS_TO_TICKS(STATS_PERIOD_MS);
                 wake_flush();
                 log_minute();
+                devlist_flash_minute();
             }
         }
 

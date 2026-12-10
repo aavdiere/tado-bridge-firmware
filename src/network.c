@@ -3,6 +3,7 @@
 #include "network.h"
 
 #include "cc110l.h"
+#include "devlist.h"
 #include "link.h"
 #include "log.h"
 #include "mac.h"
@@ -78,6 +79,21 @@ static bool activate(const struct store_net *n, uint32_t seq) {
         (unsigned)n->pan_id,
         (unsigned long)first,
         (unsigned long)lim);
+    /* The device list is this network's from now on (#61, src/devlist.h):
+     * the one loaded at boot if it was written for this key, else empty. */
+    uint8_t              id[STORE_DEVLIST_ID];
+    struct devlist_state st;
+    devlist_net_id(n->pan_id, n->channel, n->key, id);
+    enum devlist_bind_rc rc = devlist_bind(id);
+    devlist_state(&st);
+    if (rc == DEVLIST_BIND_LOADED) {
+        LOG("devlist: %u devices of this network from the record", st.n);
+    } else if (rc == DEVLIST_BIND_OTHER) {
+        LOG("devlist: the record is another network's (another key): not used, no devices "
+            "listed; the first write replaces it");
+    } else if (rc == DEVLIST_BIND_NONE) {
+        LOG("devlist: no devices listed for this network yet");
+    }
     return true;
 }
 
@@ -227,5 +243,11 @@ bool network_factory_reset(void) {
     active  = false;
     failing = false;
     found   = NET_RECORD; /* no network_create() until the next boot */
-    return store_factory_reset();
+    bool ok = store_factory_reset();
+    /* The device list belongs to the network (#61): erased after it. A
+     * list that survives a cut here is bound to the old key and never
+     * used with a new network (src/devlist.h); it runs even if the
+     * network's erase failed, which leaves the list to be learned again. */
+    bool dl = devlist_erase();
+    return ok && dl;
 }

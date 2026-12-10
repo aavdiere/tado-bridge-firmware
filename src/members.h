@@ -16,9 +16,12 @@
  * src/link.c LINK_RX_FORWARDED: the uplink queue is filled only after
  * mac_open_data() under the network key), or it just paired with us (a
  * joiner report, src/pair_found.h). Only a device given our key can do
- * either. The bridge keeps no device list in flash, so after a restart a
- * device is not ours again until its next uplink (the spare reports about
- * every 12 min [I], src/report.h).
+ * either. Since #61 the same evidence also goes to the device list in
+ * flash (src/devlist.h), and at boot both tasks' sets start from it, so a
+ * device listed before a restart is ours at once; without the list (a
+ * device first heard less than DEVLIST_GAP_MS before the restart, a full
+ * list, no flash) it is not ours again until its next uplink (the spare
+ * reports about every 12 min [I], src/report.h).
  *
  * In tado mode the check also refuses firmware first (src/cloud_guard.h
  * rule 1), so that no device, ours or not, gets one; tanoclo mode has no

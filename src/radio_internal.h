@@ -219,5 +219,15 @@ void update_op_run(void);
  * flash_quiet() while etag_due(). */
 void etag_flash_boot(bool flash_ok);
 void etag_flash_run(uint32_t now_ms);
+/* The device list (#61, src/devlist.h): devlist_boot() with its log line,
+ * before network_boot() (which binds the list to the network); after it,
+ * devlist_flash_publish(): the radio task's members start from the list
+ * (link_member_add()) and the net task may read it; one devlist_run() with
+ * its log line, at flash_quiet() while devlist_due(); and the minute's
+ * line, only when the list was full for a device. */
+void devlist_flash_boot(bool flash_ok, uint32_t now_ms);
+void devlist_flash_publish(uint32_t now_ms);
+void devlist_flash_run(uint32_t now_ms);
+void devlist_flash_minute(void);
 
 #endif

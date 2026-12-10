@@ -2,6 +2,7 @@
 #include "link.h"
 
 #include "csl.h"
+#include "devlist.h"
 #include "lowpan.h"
 #include "members.h"
 #include "msgq.h"
@@ -113,8 +114,11 @@ _Static_assert(ID_ZONE_FIRST > RELAY_ID_LAST && ID_ZONE_LAST < ID_DPAIR, "zone i
 
 /* The devices of our network, as the radio task knows them (#65): the same
  * evidence as the net task's set (src/members.h), fed here at the same
- * events: an uplink queued for the server, a joiner paired. A zone push is
- * answered only for a member. Radio task only. */
+ * events: an uplink queued for the server, a joiner paired; and, since
+ * #61, the device list loaded at boot (link_member_add()). A zone push is
+ * answered only for a member. Each event also goes to the device list
+ * (devlist_heard(), src/devlist.h), which keeps the devices over reboots.
+ * Radio task only. */
 static struct members members;
 
 /* The last frame's datagram that was not relayed, for its log line
@@ -141,6 +145,12 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
     pair_init();
     beacon_len = 0;
     link_clear_key();
+}
+
+void link_member_add(const uint8_t iid[8], uint32_t now_ms) {
+    uint8_t ll[16] = {0xFE, 0x80};
+    memcpy(ll + 8, iid, 8);
+    members_heard(&members, ll, now_ms);
 }
 
 static void csl_restart(uint32_t counter, uint32_t limit) {
@@ -334,6 +344,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                     (void)pair_found_post(up.ipv6, hk ? k : NULL);
                     mbedtls_platform_zeroize(k, sizeof k);
                     members_heard(&members, up.ipv6, now_ms);
+                    devlist_heard(up.ipv6, true, now_ms); /* written at once (#61) */
                     return LINK_RX_PAIRED;
                 }
                 case PAIR_REPLY_OTHER:
@@ -348,6 +359,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                 return LINK_RX_DROPPED;
             }
             members_heard(&members, up.ipv6, now_ms);
+            devlist_heard(up.ipv6, false, now_ms); /* written within DEVLIST_GAP_MS (#61) */
             return LINK_RX_FORWARDED;
         }
         case RELAY_UP_HELD:

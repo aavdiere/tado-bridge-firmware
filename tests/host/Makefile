@@ -78,15 +78,17 @@ test_identity_SRCS := store.c
 # cuts, and the hand-over from the net task to the radio task's writes.
 test_etag_SRCS := etag.c store.c
 # Device list record (#61): the record against a flash model with power
-# cuts, failures and bit flips.
-test_devlist_SRCS := store.c
+# cuts, failures and bit flips, and the module that keeps the list (its
+# network binding, write policy and hand-over to the net task).
+test_devlist_SRCS := devlist.c store.c
 # Flash work while frames arrive (#22): the flash driver (included by the
 # test program) and the store above it, against a simulated flash on SPI1
 # and a simulated receiver with random traffic.
 # Also the update's flash operations (#24, src/fwupd.c fwupd_op_run()) on the
-# real driver under traffic, the driver's writable areas, and the config ETag
-# write (#59) through the real port.
-test_mx25r_SRCS := store.c store_port.c fwupd.c fwimg.c etag.c
+# real driver under traffic, the driver's writable areas, the config ETag
+# write (#59) and the device list's write and erase (#61) through the real
+# port.
+test_mx25r_SRCS := store.c store_port.c fwupd.c fwimg.c etag.c devlist.c
 test_mx25r_DEPS := $(SRC)/mx25r.c
 # Bootloader decisions and the image and boot-state formats (#24), against
 # models of the external and internal flash with power cuts.

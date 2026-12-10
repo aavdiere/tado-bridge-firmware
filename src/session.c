@@ -45,6 +45,7 @@
 #include "build_id.h"
 #include "coap.h"
 #include "config_get.h"
+#include "devlist.h"
 #include "etag.h"
 #include "fault_led.h"
 #include "fwupd_task.h"
@@ -1314,7 +1315,8 @@ static void on_message(const uint8_t *d, size_t n) {
 #endif
             down_not_ours++;
             LOG("session: downlink for a device (mid %04x, /%s): not a device of our network "
-                "(nothing heard from it in this boot): not relayed, nothing sent",
+                "(not in the device list, nothing heard from it in this boot): not relayed, "
+                "nothing sent",
                 (unsigned)m.mid,
                 path);
             return;
@@ -1490,9 +1492,40 @@ void session_log_minute(void) {
 #endif
 }
 
+/* The devices of the device list (#61, src/devlist.h) are members from the
+ * start: once, as soon as the radio task has published the list it loaded
+ * at boot (right after network_boot(), long before a session can carry a
+ * downlink). Devices it lists later become members here by their own
+ * evidence (uplink, joiner report) anyway. */
+static void members_from_list(void) {
+    static bool done;
+    if (done || !devlist_ready()) {
+        return;
+    }
+    done       = true;
+    unsigned n = devlist_count(), got = 0;
+    for (unsigned i = 0; i < n; i++) {
+        uint8_t iid[8], ll[16] = {0xFE, 0x80};
+        bool    ok = false;
+        /* The radio task may append meanwhile (higher priority): ask again. */
+        for (unsigned t = 0; t < 4u && !ok; t++) {
+            ok = devlist_entry(i, iid);
+        }
+        if (ok) {
+            memcpy(ll + 8, iid, 8);
+            members_heard(&members, ll, now_ms());
+            got++;
+        }
+    }
+    LOG("session: %u of %u devices of the device list are devices of our network from the start",
+        got,
+        n);
+}
+
 void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
     static bool started, rep_init;
     *busy = false;
+    members_from_list();
     /* The joiner report before the uplinks: the joiner's first auth request
      * may already wait in the uplink queue, and tanoclo refuses it if it
      * comes before the report (#41 review L1). */

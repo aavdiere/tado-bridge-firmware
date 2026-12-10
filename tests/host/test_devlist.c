@@ -1,11 +1,14 @@
 /* Host tests for the device list record (#61): src/store.c
  * store_devlist_*() against a NOR flash model with power cuts, failing
- * programs and erases, and bit flips. Checked: the record's bytes; nothing
- * is written when a boot would already load the list; after a cut at any
- * step a boot loads the old list or the new one, never anything else;
- * nothing outside the two device list sectors is ever erased or
- * programmed, and only while the device list area is selected; no byte is
- * programmed twice without an erase. */
+ * programs and erases, and bit flips, and src/devlist.c, the list in RAM,
+ * its binding to the network, its write policy and the hand-over to the
+ * net task. Checked: the record's bytes; nothing is written when a boot
+ * would already load the list; after a cut at any step a boot loads the
+ * old list or the new one, never anything else; a list for another
+ * network is never used; nothing outside the two device list sectors is
+ * ever erased or programmed, and only while the device list area is
+ * selected; no byte is programmed twice without an erase. */
+#include "devlist.h"
 #include "store.h"
 
 #include "flash_layout.h"
@@ -29,6 +32,10 @@ static struct {
     unsigned area_calls;
     unsigned programs, erases, ops;
     uint32_t rnd;
+    /* A frame handled inside flash work (src/mx25r.h: the driver serves the
+     * radio between its status polls) may call devlist_heard(): the next
+     * program first hears this address. */
+    const uint8_t *heard_in_write;
 } fm;
 
 static uint32_t rnd(void) {
@@ -40,7 +47,7 @@ static uint32_t rnd(void) {
     return x;
 }
 
-static void area(bool on) {
+void devlist_port_area(bool on) {
     CHECK(on != fm.area); /* selected for one write or erase, then the default again */
     fm.area = on;
     fm.area_calls++;
@@ -75,6 +82,11 @@ bool store_port_program(uint32_t addr, const uint8_t *src, size_t n) {
     CHECK(n >= 1 && n <= STORE_XFER_MAX && addr % FLASH_PAGE + n <= FLASH_PAGE);
     if (fm.dead) {
         return false;
+    }
+    if (fm.heard_in_write) {
+        const uint8_t *a  = fm.heard_in_write;
+        fm.heard_in_write = NULL;
+        devlist_heard(a, false, 0);
     }
     for (size_t i = 0; i < n; i++) {
         CHECK_EQ(mem[addr + i], 0xFF); /* never programmed twice without an erase */
@@ -207,9 +219,9 @@ static const struct store_devlist NONE = {{0}, 0, {0}, {{0}}};
 
 /* store_devlist_save() as src/devlist.c runs it: in its area. */
 static bool save(const struct store_devlist *l, bool *wrote, uint32_t *seq) {
-    area(true);
+    devlist_port_area(true);
     bool ok = store_devlist_save(l, l->n, wrote, seq);
-    area(false);
+    devlist_port_area(false);
     return ok;
 }
 
@@ -307,9 +319,9 @@ static void test_valid(void) {
     bool     wrote = true;
     uint32_t seq   = 0;
     l              = mk(2, STORE_DEVLIST_MAX, 1);
-    area(true);
+    devlist_port_area(true);
     CHECK(!store_devlist_save(&l, STORE_DEVLIST_MAX + 1u, &wrote, &seq));
-    area(false);
+    devlist_port_area(false);
     CHECK(!wrote);
     l = mk(2, 5, 1);
     memcpy(l.iid[4], l.iid[0], 8);
@@ -326,9 +338,9 @@ static void test_valid(void) {
     struct store_devlist src = mk(3, 6, 2), want = mk(3, 4, 2), got;
     src.n      = 99;
     src.rsv[0] = 7;
-    area(true);
+    devlist_port_area(true);
     CHECK(store_devlist_save(&src, 4, &wrote, &seq) && wrote);
-    area(false);
+    devlist_port_area(false);
     bool found;
     got = boot_load(&found, &seq);
     CHECK(found && same(&got, &want));
@@ -603,9 +615,9 @@ static void test_erase(void) {
     bool                 wrote, found;
     struct store_devlist a = mk(1, 3, 1), b = mk(1, 4, 1), got;
     CHECK(save(&a, &wrote, &seq) && save(&b, &wrote, &seq));
-    area(true);
+    devlist_port_area(true);
     CHECK(store_devlist_erase());
-    area(false);
+    devlist_port_area(false);
     for (unsigned i = 0; i < 2u * FLASH_SECTOR; i++) {
         CHECK_EQ(mem[FLASH_DEVLIST_A + i], 0xFF);
     }
@@ -616,9 +628,9 @@ static void test_erase(void) {
     CHECK(save(&a, &wrote, &seq) && save(&b, &wrote, &seq));
     fm.erase_fail = FAIL_NOTHING;
     unsigned e0   = fm.erases;
-    area(true);
+    devlist_port_area(true);
     CHECK(!store_devlist_erase());
-    area(false);
+    devlist_port_area(false);
     CHECK_EQ(fm.erases, e0 + 2u);
     reboot();
     /* A cut in either erase: whatever is left is the old network's, and a
@@ -630,9 +642,9 @@ static void test_erase(void) {
             reboot();
             CHECK(save(&a, &wrote, &seq) && save(&b, &wrote, &seq));
             fm.cut_in = k;
-            area(true);
+            devlist_port_area(true);
             CHECK(!store_devlist_erase());
-            area(false);
+            devlist_port_area(false);
             reboot();
             got = boot_load(&found, &seq);
             CHECK(!found || same(&got, &a) || same(&got, &b));
@@ -644,7 +656,379 @@ static void test_erase(void) {
     }
 }
 
+/* --- devlist.c ---------------------------------------------------------------- */
+#include "mbedtls/sha256.h"
+
+/* fe80:: plus a tado device's interface identifier. */
+static void ip(uint8_t a[16], uint8_t seed, unsigned i) {
+    memset(a, 0, 16);
+    a[0]  = 0xFE;
+    a[1]  = 0x80;
+    a[8]  = 0x02;
+    a[9]  = 0x1B;
+    a[10] = 0xC5;
+    a[11] = seed;
+    a[12] = (uint8_t)(i >> 8);
+    a[13] = (uint8_t)i;
+    a[14] = 0x77;
+    a[15] = (uint8_t)(i * 3u);
+}
+
+static const uint8_t KEY_A[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+static const uint8_t KEY_B[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17};
+
+static void test_net_id(void) {
+    uint8_t a[8], a2[8], b[8], p[8], c[8];
+    devlist_net_id(0xABCD, 16, KEY_A, a);
+    devlist_net_id(0xABCD, 16, KEY_A, a2);
+    devlist_net_id(0xABCD, 16, KEY_B, b);
+    devlist_net_id(0xABCE, 16, KEY_A, p);
+    devlist_net_id(0xABCD, 10, KEY_A, c);
+    CHECK_MEM(a, a2, 8);
+    CHECK(memcmp(a, b, 8) != 0 && memcmp(a, p, 8) != 0 && memcmp(a, c, 8) != 0);
+    /* SHA-256 of the tag, PAN (LE), channel and key, cut to 8 bytes. */
+    static const char tag[] = "tado-bridge device list v1";
+    uint8_t           in[sizeof tag - 1u + 19u], h[32];
+    memcpy(in, tag, sizeof tag - 1u);
+    in[sizeof tag - 1u]      = 0xCD;
+    in[sizeof tag - 1u + 1u] = 0xAB;
+    in[sizeof tag - 1u + 2u] = 16;
+    memcpy(in + sizeof tag + 2u, KEY_A, 16);
+    CHECK_EQ(mbedtls_sha256(in, sizeof in, h, 0), 0);
+    CHECK_MEM(a, h, 8);
+}
+
+/* Before devlist_boot(): nothing works and nothing is due. Must run first. */
+static void test_module_before_boot(void) {
+    uint8_t  iid[8], a[16];
+    unsigned n;
+    uint32_t seq;
+    CHECK(!devlist_ready());
+    CHECK_EQ(devlist_count(), 0);
+    CHECK(!devlist_entry(0, iid));
+    ip(a, 1, 1);
+    devlist_heard(a, true, 0); /* not bound: ignored */
+    CHECK(!devlist_due(0) && !devlist_due(DEVLIST_GAP_MS));
+    CHECK_EQ(devlist_run(DEVLIST_GAP_MS, &n, &seq), DEVLIST_RUN_IDLE);
+}
+
+/* The list the net task sees equals want (count, entries in order). */
+static void check_net_view(const struct store_devlist *want) {
+    CHECK(devlist_ready());
+    CHECK_EQ(devlist_count(), want->n);
+    for (unsigned i = 0; i < want->n; i++) {
+        uint8_t iid[8];
+        CHECK(devlist_entry(i, iid));
+        CHECK_MEM(iid, want->iid[i], 8);
+    }
+    uint8_t iid[8];
+    CHECK(!devlist_entry(want->n, iid));
+}
+
+static void boot(bool flash_ok, uint32_t t, struct devlist_boot_info *info) {
+    reboot();
+    devlist_boot(flash_ok, t, info);
+}
+
+static void test_module(void) {
+    fm.rnd = 11;
+    flash_fresh();
+    reboot();
+    uint32_t                 sum = outside_sum(), seq = 0, t = 5000u;
+    unsigned                 n = 0;
+    bool                     found;
+    struct devlist_boot_info info;
+    struct devlist_state     st;
+    uint8_t                  ida[8], idb[8], idc[8], a[16];
+    struct store_devlist     got, want;
+    devlist_net_id(0xABCD, 16, KEY_A, ida);
+    devlist_net_id(0xABCD, 16, KEY_B, idb);
+    devlist_net_id(0xABCD, 16, KEY_A, idc);
+    idc[0] ^= 0x80u;
+
+    /* No record: an empty list for the network; nothing due. */
+    boot(true, t, &info);
+    CHECK(info.flash && !info.found && info.n == 0);
+    CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_NONE);
+    CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_SAME);
+    devlist_publish();
+    memset(&want, 0, sizeof want);
+    check_net_view(&want);
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS));
+
+    /* A device pairs: written at the next quiet moment. */
+    ip(a, 1, 0);
+    devlist_heard(a, true, t);
+    want.n = 1;
+    memcpy(want.iid[0], a + 8, 8);
+    check_net_view(&want);
+    CHECK(devlist_due(t));
+    unsigned ops = fm.programs + fm.erases;
+    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK(n == 1 && seq == 1);
+    CHECK_EQ(fm.programs + fm.erases - ops, 11);
+    CHECK(!fm.area);
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS));
+    got = boot_load(&found, &seq);
+    memcpy(want.net_id, ida, 8);
+    CHECK(found && same(&got, &want));
+    /* Heard again (paired or not): nothing new. */
+    devlist_heard(a, false, t);
+    devlist_heard(a, true, t);
+    CHECK_EQ(devlist_count(), 1);
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS));
+
+    /* A device first heard by an uplink waits for the gap after the last
+     * write. */
+    ip(a, 1, 1);
+    devlist_heard(a, false, t + 10u);
+    CHECK_EQ(devlist_count(), 2);
+    CHECK(!devlist_due(t + 10u));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS - 1u));
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS - 1u, &n, &seq), DEVLIST_RUN_IDLE);
+    /* ... and a second one in the gap goes into the same write. */
+    ip(a, 1, 2);
+    devlist_heard(a, false, t + 20u);
+    CHECK(devlist_due(t + DEVLIST_GAP_MS));
+    t += DEVLIST_GAP_MS;
+    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK(n == 3 && seq == 2);
+    /* A pairing within the gap after that write: at once all the same. */
+    ip(a, 1, 3);
+    devlist_heard(a, true, t + 5u);
+    CHECK(devlist_due(t + 5u));
+    CHECK_EQ(devlist_run(t + 5u, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK(n == 4 && seq == 3);
+    got = boot_load(&found, &seq);
+    CHECK(found && got.n == 4 && memcmp(got.net_id, ida, 8) == 0);
+
+    /* Not added: another prefix, not a tado device, before a bind. */
+    uint8_t g[16];
+    ip(g, 1, 9);
+    g[7] = 1; /* fe80:0:0:1::/64 */
+    devlist_heard(g, true, t);
+    ip(g, 1, 9);
+    g[8] = 0x00; /* U/L bit not flipped: not an EUI-64-derived tado identifier */
+    devlist_heard(g, true, t);
+    CHECK_EQ(devlist_count(), 4);
+
+    /* Reboot: the same network takes the record's devices, in order. */
+    want = got;
+    boot(true, t, &info);
+    CHECK(info.found && info.n == 4 && info.seq == 3);
+    ip(a, 1, 50);
+    devlist_heard(a, true, t); /* before the bind: ignored */
+    CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_LOADED);
+    check_net_view(&want);
+    devlist_state(&st);
+    CHECK(st.bound && st.n == 4 && st.saved == 4 && st.refused == 0);
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS)); /* the flash holds it */
+    /* The first device heard after the boot waits for the gap from the
+     * boot, across the clock's wrap. */
+    boot(true, UINT32_MAX - 100u, &info);
+    CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_LOADED);
+    ip(a, 1, 4);
+    devlist_heard(a, false, 50u);
+    CHECK(!devlist_due(DEVLIST_GAP_MS - 102u));
+    CHECK(devlist_due(DEVLIST_GAP_MS - 101u));
+    CHECK_EQ(devlist_run(DEVLIST_GAP_MS - 101u, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK(n == 5 && seq == 4);
+
+    /* Another network (another key): the record is not used, the list is
+     * empty, and its first write replaces the record. */
+    t = 1000u;
+    boot(true, t, &info);
+    CHECK(info.found && info.n == 5);
+    CHECK_EQ(devlist_bind(idb), DEVLIST_BIND_OTHER);
+    memset(&want, 0, sizeof want);
+    check_net_view(&want);
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS));
+    ip(a, 2, 0);
+    devlist_heard(a, true, t);
+    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK(n == 1 && seq == 5);
+    got = boot_load(&found, &seq);
+    CHECK(found && got.n == 1 && memcmp(got.net_id, idb, 8) == 0);
+    /* ... and the first network's devices do not come back with it. */
+    boot(true, t, &info);
+    CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_OTHER);
+    CHECK_EQ(devlist_count(), 0);
+    /* A value that differs in one bit is another network too. */
+    boot(true, t, &info);
+    CHECK_EQ(devlist_bind(idc), DEVLIST_BIND_OTHER);
+
+    /* A new network after the boot (network_create()): the list loaded
+     * for the old one is not taken, and the list empties. */
+    boot(true, t, &info);
+    CHECK_EQ(devlist_bind(idb), DEVLIST_BIND_LOADED);
+    CHECK_EQ(devlist_count(), 1);
+    CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_OTHER);
+    CHECK_EQ(devlist_count(), 0);
+    uint8_t iid[8];
+    CHECK(!devlist_entry(0, iid));
+    CHECK_EQ(devlist_bind(idb), DEVLIST_BIND_OTHER); /* and never back */
+    CHECK_EQ(devlist_count(), 0);
+
+    /* No flash: a list in RAM only, never due, no flash access. */
+    ops = fm.programs + fm.erases;
+    boot(false, t, &info);
+    CHECK(!info.flash && !info.found);
+    CHECK_EQ(devlist_bind(ida), DEVLIST_BIND_NONE);
+    ip(a, 3, 0);
+    devlist_heard(a, true, t);
+    CHECK_EQ(devlist_count(), 1);
+    CHECK(!devlist_due(t) && !devlist_due(t + DEVLIST_GAP_MS));
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, &n, &seq), DEVLIST_RUN_IDLE);
+    CHECK_EQ(fm.programs + fm.erases, ops);
+    CHECK_EQ(outside_sum(), sum);
+    CHECK(!fm.area);
+}
+
+/* 64 devices (owner decision 2026-12-10): the 65th is not listed and
+ * counted; the full list is written and loads. */
+static void test_module_full(void) {
+    fm.rnd = 12;
+    flash_fresh();
+    struct devlist_boot_info info;
+    struct devlist_state     st;
+    uint8_t                  id[8], a[16];
+    uint32_t                 t = 100u, seq;
+    unsigned                 n;
+    bool                     found;
+    devlist_net_id(0xABCD, 16, KEY_A, id);
+    boot(true, t, &info);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
+    devlist_publish();
+    for (unsigned i = 0; i < STORE_DEVLIST_MAX; i++) {
+        ip(a, 4, i);
+        devlist_heard(a, false, t);
+    }
+    CHECK_EQ(devlist_count(), 64);
+    ip(a, 4, 64);
+    devlist_heard(a, true, t);
+    devlist_heard(a, false, t);
+    ip(a, 4, 3);
+    devlist_heard(a, false, t); /* listed: not refused */
+    devlist_state(&st);
+    CHECK(st.n == 64 && st.refused == 2);
+    CHECK_EQ(devlist_count(), 64);
+    CHECK(!devlist_due(t + 1u)); /* the 65th paired, but is not listed: no write at once */
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(n, 64);
+    struct store_devlist got = boot_load(&found, &seq);
+    CHECK(found && got.n == 64);
+    ip(a, 4, 63);
+    CHECK_MEM(got.iid[63], a + 8, 8);
+    boot(true, t, &info);
+    CHECK(info.found && info.n == 64);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_LOADED);
+    CHECK_EQ(devlist_count(), 64);
+    devlist_state(&st);
+    CHECK_EQ(st.refused, 0); /* counted per boot */
+}
+
+/* Failures and the flash work around a write. */
+static void test_module_writes(void) {
+    fm.rnd = 13;
+    flash_fresh();
+    reboot();
+    struct devlist_boot_info info;
+    uint8_t                  id[8], a[16], b[16];
+    uint32_t                 t = 100u, seq;
+    unsigned                 n;
+    bool                     found;
+    devlist_net_id(0xABCD, 16, KEY_B, id);
+    boot(true, t, &info);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
+
+    /* A failing write: FAILED; even a paired device waits for the gap. */
+    ip(a, 5, 0);
+    devlist_heard(a, true, t);
+    fm.prog_fail = FAIL_PARTIAL;
+    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_FAILED);
+    CHECK(!fm.area);
+    fm.prog_fail = FAIL_NONE;
+    ip(b, 5, 1);
+    devlist_heard(b, true, t + 1u);
+    CHECK(!devlist_due(t + 1u));
+    CHECK(!devlist_due(t + DEVLIST_GAP_MS - 1u));
+    CHECK(devlist_due(t + DEVLIST_GAP_MS));
+    t += DEVLIST_GAP_MS;
+    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(n, 2);
+    /* After a success, a pairing is written at once again. */
+    ip(a, 5, 2);
+    devlist_heard(a, true, t + 1u);
+    CHECK(devlist_due(t + 1u));
+    CHECK_EQ(devlist_run(t + 1u, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(n, 3);
+
+    /* A device heard during a write (a frame handled inside flash work):
+     * the write finishes with the list as it was; the new device is
+     * written later, after the gap, not lost. */
+    ip(a, 5, 3);
+    devlist_heard(a, true, t + 2u);
+    ip(b, 5, 4);
+    fm.heard_in_write = b;
+    CHECK_EQ(devlist_run(t + 2u, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK(fm.heard_in_write == NULL);
+    CHECK_EQ(n, 4);
+    CHECK_EQ(devlist_count(), 5);
+    struct store_devlist got = boot_load(&found, &seq);
+    CHECK(found && got.n == 4);
+    CHECK(!devlist_due(t + 3u));
+    CHECK(devlist_due(t + 2u + DEVLIST_GAP_MS));
+    t += 2u + DEVLIST_GAP_MS;
+    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    CHECK_EQ(n, 5);
+    got = boot_load(&found, &seq);
+    CHECK(found && got.n == 5);
+    CHECK_MEM(got.iid[4], b + 8, 8);
+    /* ... and a pairing heard during a write is written at once after it. */
+    ip(a, 5, 5);
+    devlist_heard(a, false, t);
+    ip(b, 5, 6);
+    t += DEVLIST_GAP_MS;
+    fm.heard_in_write = NULL;
+    CHECK_EQ(devlist_run(t, &n, &seq), DEVLIST_RUN_WRITTEN);
+    devlist_heard(b, true, t);
+    CHECK(devlist_due(t + 1u));
+
+    /* A device not yet written is lost by a reboot; the next boot loads
+     * the record as written, and the device comes back by its uplink. */
+    boot(true, t, &info);
+    CHECK_EQ(info.n, 6);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_LOADED);
+    CHECK_EQ(devlist_count(), 6);
+
+    /* The factory reset: both slots blank, nothing added or due after. */
+    uint32_t sum = outside_sum();
+    CHECK(devlist_erase());
+    CHECK(!fm.area);
+    for (unsigned i = 0; i < 2u * FLASH_SECTOR; i++) {
+        CHECK_EQ(mem[FLASH_DEVLIST_A + i], 0xFF);
+    }
+    ip(a, 5, 7);
+    devlist_heard(a, true, t);
+    CHECK(!devlist_due(t) && !devlist_due(t + DEVLIST_GAP_MS));
+    CHECK_EQ(devlist_run(t + DEVLIST_GAP_MS, &n, &seq), DEVLIST_RUN_IDLE);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_OTHER); /* even a bind does not bring it back */
+    devlist_heard(a, true, t);
+    CHECK(!devlist_due(t));
+    CHECK_EQ(outside_sum(), sum);
+    /* The next boot: no record. */
+    boot(true, t, &info);
+    CHECK(!info.found);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
+    /* A failing erase is reported. */
+    fm.erase_fail = FAIL_NOTHING;
+    CHECK(!devlist_erase());
+    CHECK(!fm.area);
+}
+
 int main(void) {
+    test_module_before_boot();
+    test_net_id();
     test_valid();
     test_format();
     test_save_wear();
@@ -652,5 +1036,8 @@ int main(void) {
     test_cuts();
     test_failing();
     test_erase();
+    test_module();
+    test_module_full();
+    test_module_writes();
     return TEST_REPORT(TEST_NAME);
 }

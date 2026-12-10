@@ -18,6 +18,18 @@ static struct ccm_key key;
 static const uint8_t  own[8] = {0x10, 0x20, 0x30, 0x40, 0x50, 0xC5, 0x1B, 0x00};
 static const uint8_t  dev[8] = {0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xC5, 0x1B, 0x00};
 
+/* --- The device list (#61, src/devlist.h): what link.c hands it --------------- */
+static unsigned dl_calls;
+static uint8_t  dl_ipv6[16];
+static bool     dl_paired;
+
+void devlist_heard(const uint8_t ipv6[16], bool paired, uint32_t now_ms) {
+    (void)now_ms;
+    dl_calls++;
+    memcpy(dl_ipv6, ipv6, 16);
+    dl_paired = paired;
+}
+
 /* --- CSL port: counts what would go on the air ------------------------------- */
 static uint64_t now_us = 1000000;
 static unsigned n_wake, n_data, n_bcast;
@@ -265,6 +277,7 @@ static void test_pairing(uint32_t *now_ms) {
     n                = frame_from(f, joiner, &key, 0x31, reply, sizeof reply);
     struct pair_found_report found;
     CHECK(!pair_found_peek(&found));
+    unsigned calls = dl_calls;
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRED);
     CHECK(link_pair_active(*now_ms));
     CHECK(!link_pair_engaged(*now_ms));
@@ -275,6 +288,10 @@ static void test_pairing(uint32_t *now_ms) {
      * and the network key the window handed it, as stock reports it (#59). */
     uint8_t want[16];
     relay_ipv6_from_wire(joiner, want);
+    /* ... and it goes to the device list, as paired (#61). */
+    CHECK_EQ(dl_calls, calls + 1u);
+    CHECK(dl_paired);
+    CHECK_MEM(dl_ipv6, want, 16);
     CHECK(pair_found_peek(&found));
     CHECK_MEM(found.ipv6, want, 16);
     CHECK(found.has_key);
@@ -287,6 +304,10 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED);
     CHECK(link_uplink_peek(out, sizeof out) > RELAY_HDR_LEN);
     CHECK_MEM(out + 3, want, 16); /* the address of its report */
+    /* An uplink: to the device list, not paired. */
+    CHECK_EQ(dl_calls, calls + 2u);
+    CHECK(!dl_paired);
+    CHECK_MEM(dl_ipv6, want, 16);
     link_uplink_pop();
     /* It may pair again while the window is open: its Beacon Request is
      * answered; a beacon that is not sent starts no exchange. */
@@ -623,9 +644,12 @@ static void test_zone(uint32_t *now_ms) {
     run_ms(now_ms, 2000);
     uint32_t q0 = link_stats()->zone_acks_queued;
 
-    /* Not a member yet (no uplink relayed this boot): logged, no answer. */
-    size_t n = zone_push(f, zdev, 0x40, COAP_CON, 0x1234, NULL);
+    /* Not a member yet (no uplink relayed this boot): logged, no answer,
+     * and not taken into the device list (#61). */
+    unsigned calls = dl_calls;
+    size_t   n     = zone_push(f, zdev, 0x40, COAP_CON, 0x1234, NULL);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK_EQ(dl_calls, calls);
     const struct zone_note *zn = link_zone_note();
     CHECK(zn != NULL);
     if (zn) {
@@ -713,6 +737,34 @@ static void test_zone(uint32_t *now_ms) {
     /* Any other frame clears it. */
     CHECK_EQ(link_on_frame(f, n, false, now_us, *now_ms), LINK_RX_BAD_CRC);
     CHECK(link_zone_note() == NULL);
+}
+
+/* A device of the device list loaded at boot (#61) is a member at once:
+ * its zone push is answered before any uplink of this boot. */
+static void test_member_add(uint32_t *now_ms) {
+    static const uint8_t mdev[8] = {0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xC5, 0x1B, 0x00};
+    static uint8_t       f[MAC_FRAME_MAX];
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 11000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    size_t n = zone_push(f, mdev, 0x50, COAP_CON, 0x2001, NULL);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_MEMBER);
+    uint8_t ll[16];
+    relay_ipv6_from_wire(mdev, ll);
+    link_member_add(ll + 8, *now_ms);
+    unsigned calls = dl_calls;
+    n              = zone_push(f, mdev, 0x51, COAP_CON, 0x2002, NULL);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_QUEUED);
+    CHECK_EQ(dl_calls, calls); /* nothing new for the list */
+    /* link_init() (a new identity) starts from no members again. */
+    link_init(own);
+    link_set_key(sim_pan, v_key.p, 12000, UINT32_MAX);
+    n = zone_push(f, mdev, 0x52, COAP_CON, 0x2003, NULL);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_MEMBER);
 }
 
 static void test_from_network(void) {
@@ -828,7 +880,7 @@ int main(void) {
     CHECK_EQ(link_on_frame(req, sizeof req, true, now_us, now_ms), LINK_RX_BEACON_REQ);
 
     /* The uplink queue fills: room is refused before a frame would be lost. */
-    unsigned stored = 0;
+    unsigned stored = 0, calls0 = dl_calls;
     for (unsigned i = 0; i < 200 && link_uplink_room(); i++) {
         n = uplink_frame(f, (uint8_t)(10 + i), own, coap, sizeof coap);
         CHECK_EQ(link_on_frame(f, n, true, now_us, now_ms), LINK_RX_FORWARDED);
@@ -836,6 +888,7 @@ int main(void) {
     }
     CHECK(stored > 20 && stored < 200);
     CHECK(!link_uplink_room());
+    CHECK_EQ(dl_calls, calls0 + stored); /* every uplink queued, to the device list */
     unsigned drained = 0;
     while (link_uplink_peek(out, sizeof out) != 0) {
         link_uplink_pop();
@@ -894,5 +947,6 @@ int main(void) {
     test_repair_anchor(&now_ms);
     test_from_network();
     test_zone(&now_ms);
+    test_member_add(&now_ms);
     return TEST_REPORT("test_link");
 }

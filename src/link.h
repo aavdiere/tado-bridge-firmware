@@ -43,6 +43,12 @@ uint32_t link_counter(void);
 bool           link_ready(void);
 const uint8_t *link_own(void); /* NULL without identity */
 
+/* Radio task: the device with this interface identifier of fe80::/64 is
+ * one of our network (the device list loaded at boot, #61,
+ * src/devlist.h): a member of the radio task's set from now on, as after
+ * an uplink (src/members.h). After link_init(). */
+void link_member_add(const uint8_t iid[8], uint32_t now_ms);
+
 /* Radio task: is there room to take one more uplink, whatever its size? An
  * uplink that cannot be stored must not be acknowledged, so that the device
  * sends it again (freedo cc1101_bridge.ino:1235-1248). */
