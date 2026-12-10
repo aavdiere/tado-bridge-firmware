@@ -1,9 +1,9 @@
 /* 6LoWPAN for the tado link (#17).
  *
  * Ported from freedo: tado/coap.go (IPHC and UDP-NHC parsing, address
- * expansion), tado/build_coap.go (link-local datagram, UDP checksum),
- * tado/sixlowpan_frag.go, tado/sixlowpan_reasm.go and tado/broadcast.go
- * (Router Advertisement).
+ * expansion, the context-0 datagram of BuildContextCoAP), tado/build_coap.go
+ * (link-local datagram, UDP checksum), tado/sixlowpan_frag.go,
+ * tado/sixlowpan_reasm.go and tado/broadcast.go (Router Advertisement).
  * Copyright 2026 The freedo contributors. Licensed under the Apache License,
  * Version 2.0; see https://www.apache.org/licenses/LICENSE-2.0. Changes for
  * this project: C, fixed buffers instead of maps and slices, the CoAP
@@ -18,6 +18,12 @@ static const uint8_t ctx0_prefix[8] = {0xAA, 0xAA, 0, 0, 0, 0, 0, 0};
 #define IPHC_LL0   0x7Eu /* TF elided, next header compressed, hop limit 64 */
 #define IPHC_LL1   0x33u /* source and destination link-local, from the L2 addresses */
 #define NHC_UDP_IN 0xF0u /* UDP, checksum and both ports inline */
+/* Context 0 on both ends (#65, freedo tado/coap.go:467-483): TF elided,
+ * next header compressed, hop limit 64; CID set, SAC/SAM 1/3 and DAC/DAM
+ * 1/3 (both IIDs from the L2 addresses); CID byte 00 (SCI 0, DCI 0). */
+#define IPHC_CTX0_0 0x7Eu
+#define IPHC_CTX0_1 0xF7u
+#define IPHC_CID_00 0x00u
 
 #define FRAG1_HDR 4u
 #define FRAGN_HDR 5u
@@ -270,6 +276,36 @@ size_t lowpan_build_udp_ll(uint8_t       *out,
     out[7] = (uint8_t)(ck >> 8);
     out[8] = (uint8_t)ck;
     return LOWPAN_LL_HDR_LEN + len;
+}
+
+size_t lowpan_build_udp_ctx0(uint8_t       *out,
+                             size_t         cap,
+                             const uint8_t  src_wire[8],
+                             const uint8_t  dst_wire[8],
+                             uint16_t       sport,
+                             uint16_t       dport,
+                             const uint8_t *payload,
+                             size_t         len) {
+    if (len > cap || cap - len < LOWPAN_CTX0_HDR_LEN) {
+        return 0;
+    }
+    static const struct lowpan_addr c0 = {.ctx = 0};
+    uint8_t                         src[16], dst[16];
+    (void)lowpan_addr_ipv6(&c0, src_wire, src);
+    (void)lowpan_addr_ipv6(&c0, dst_wire, dst);
+    uint16_t ck = lowpan_udp_checksum(src, dst, sport, dport, payload, len);
+    memmove(out + LOWPAN_CTX0_HDR_LEN, payload, len);
+    out[0] = IPHC_CTX0_0;
+    out[1] = IPHC_CTX0_1;
+    out[2] = IPHC_CID_00;
+    out[3] = NHC_UDP_IN;
+    out[4] = (uint8_t)(sport >> 8);
+    out[5] = (uint8_t)sport;
+    out[6] = (uint8_t)(dport >> 8);
+    out[7] = (uint8_t)dport;
+    out[8] = (uint8_t)(ck >> 8);
+    out[9] = (uint8_t)ck;
+    return LOWPAN_CTX0_HDR_LEN + len;
 }
 
 /* --- Fragmentation -------------------------------------------------------- */

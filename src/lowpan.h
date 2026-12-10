@@ -84,6 +84,22 @@ size_t lowpan_build_udp_ll(uint8_t       *out,
                            const uint8_t *payload,
                            size_t         len);
 
+/* The same with both addresses under context 0, aaaa::/64 (#65): IPHC
+ * 7e f7 00 (both IIDs elided, taken from the L2 addresses, hop limit 64),
+ * UDP-NHC f0, both ports and the checksum inline, the checksum over
+ * aaaa:: plus each node's IID (freedo tado/coap.go:467-516,
+ * BuildContextCoAP). Returns 10 + len, or 0 if it does not fit cap. Single
+ * frame only: lowpan_frag_count() refuses to fragment this form. */
+#define LOWPAN_CTX0_HDR_LEN 10u
+size_t lowpan_build_udp_ctx0(uint8_t       *out,
+                             size_t         cap,
+                             const uint8_t  src_wire[8],
+                             const uint8_t  dst_wire[8],
+                             uint16_t       sport,
+                             uint16_t       dport,
+                             const uint8_t *payload,
+                             size_t         len);
+
 /* --- Fragmentation (RFC 4944) --------------------------------------------- */
 #define LOWPAN_FRAME_MAX  97u   /* datagram bytes one Data frame carries (MAC_DATA_MAX_DGRAM) */
 #define LOWPAN_IPV6_MAX   1280u /* devices refuse larger datagrams (freedo sixlowpan_frag.go:10) */

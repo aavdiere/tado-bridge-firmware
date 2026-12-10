@@ -297,6 +297,40 @@ func main() {
 		fmt.Fprintf(&out, "static const struct { struct vblob src, pkt; } v_ra = {%s, %s};\n\n", blob(src), blob(pkt))
 	}
 
+	// Zone plane (#65): a device's context-0 push to the bridge
+	// (BuildContextCoAP) and freedo's answer to it (BuildContextAck), with
+	// tokens of 0 to 8 bytes and the device's source port 5683 or another.
+	// An own random source, so that the vectors above stay as they were.
+	{
+		zr := rand.New(rand.NewSource(65))
+		paths := []string{"s", "p", "cpe"}
+		tkls := []int{0, 1, 2, 4, 8, 0}
+		rows = nil
+		for i, tkl := range tkls {
+			own, dev := eui(zr), eui(zr)
+			mid := uint16(zr.Intn(65536))
+			if i == 0 {
+				mid = 0
+			}
+			tok := rnd(zr, tkl)
+			sport := uint16(5683)
+			if i%2 == 1 {
+				sport = uint16(49152 + zr.Intn(16384))
+			}
+			push, err := tado.BuildContextCoAP(tado.CoAPReq{
+				Type: "CON", Code: "0.03", MID: mid, Token: tok,
+				Path: []string{"z", paths[i%3]}, Query: []string{fmt.Sprintf("lid=%d", i+1)},
+				Options: []tado.CoAPOption{{Num: 12, Val: []byte{42}}}, Payload: rnd(zr, 5+i),
+				SrcEUI: dev, DstEUI: own, SrcPort: sport, DstPort: 5683,
+			})
+			must(err)
+			ack, err := tado.BuildContextAck("2.04", mid, tok, own, dev, 5683, sport)
+			must(err)
+			rows = append(rows, fmt.Sprintf("    {%s, %s, %s, %s},", blob(own), blob(dev), blob(push), blob(ack)))
+		}
+		fmt.Fprintf(&out, "static const struct { struct vblob own, dev, push, ack; } v_zone[] = {\n%s\n};\n\n", strings.Join(rows, "\n"))
+	}
+
 	fmt.Fprintf(&out, "#endif\n")
 	fmt.Print(out.String())
 }
