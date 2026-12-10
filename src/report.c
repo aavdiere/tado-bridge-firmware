@@ -125,7 +125,7 @@ void report_fw(struct report *r, const struct report_fw *f) {
 
 uint16_t report_fw_version(uint32_t fw_version) {
     uint32_t base = REPORT_FW_MAJOR << 6;
-    return fw_version <= 0xffffu - base ? (uint16_t)(base + fw_version) : 0xffffu;
+    return fw_version <= 0x7fffu - base ? (uint16_t)(base + fw_version) : 0x7fffu;
 }
 
 static bool same_id(const uint8_t a[FWIMG_ID_LEN], const uint8_t b[FWIMG_ID_LEN]) {

@@ -149,9 +149,11 @@ struct fwupd_info; /* src/fwupd.h */
 #define REPORT_FID_SEN        0x0160u
 
 #define REPORT_FW_TYPE 8u /* 0x01a0: stock's constant */
-/* Our versions' major (owner decision 1, 2026-12-09): stock uses 60 and 92,
- * and the stock formatter prints any version >= 0xa00 as major.minor. */
-#define REPORT_FW_MAJOR        1000u
+/* Our versions' major (owner decision 2026-12-10, was 1000): stock uses 60
+ * and 92, and the stock formatter prints any version >= 0xa00 as
+ * major.minor. The tado app read 1000.0 = 0xfa00 as the signed 16-bit
+ * number -1536, so every version stays <= 0x7fff: 256.0 = 0x4000. */
+#define REPORT_FW_MAJOR        256u
 #define REPORT_FW_BUILD_LEN    7u
 #define REPORT_FW_ST_PENDING   (1u << 0)
 #define REPORT_FW_ST_IMAGE     (1u << 1)
@@ -371,8 +373,8 @@ size_t report_build(uint8_t       *out,
                     size_t         plen);
 
 /* A firmware version as fw/state carries it: REPORT_FW_MAJOR << 6 plus
- * fw_version (1000.0 for 0, 1000.63 for 63, 1001.0 for 64), 0xffff
- * (1023.63) above 1535, where that no longer fits 16 bits. */
+ * fw_version (256.0 for 0, 256.63 for 63, 257.0 for 64), 0x7fff
+ * (511.63) above 16383, so the word stays positive as an int16. */
 uint16_t report_fw_version(uint32_t fw_version);
 
 /* The fw/state fields from the update task's status (src/fwupd.h), the

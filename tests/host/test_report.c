@@ -536,13 +536,13 @@ static size_t unhex(const char *h, uint8_t *out) {
     return n;
 }
 
-/* Made-up values: running 1000.0 confirmed, no candidate, previous 1000.5
+/* Made-up values: running 256.0 confirmed, no candidate, previous 256.5
  * confirmed, build abc1234, reset 4, first report since the boot. Bytes
  * from tanoclo's buildRequest() (contentFormat 42, option 2048); its
  * tlv.decode() reads the ten fields back. */
 static const char fw_req_hex[] =
     "44031234a1b2c3d4b1640c494231323334353637383930026677057374617465112ae806e7"
-    "0102030405060708ff01a00108003a02fa00003b010e0035020000003902fa0500360100003c010a"
+    "0102030405060708ff01a00108003a024000003b010e0035020000003902400500360100003c010a"
     "0210076162633132333401800104014c0101";
 static const char sen_req_hex[] =
     "44031234a1b2c3d4b1640c4942313233343536373839300373656e112ae806e70102030405060708ff"
@@ -550,9 +550,9 @@ static const char sen_req_hex[] =
 
 static struct report_fw fw_example(void) {
     struct report_fw f = {.known    = true,
-                          .run_ver  = 0xfa00,
+                          .run_ver  = 0x4000,
                           .run_st   = 14,
-                          .prev_ver = 0xfa05,
+                          .prev_ver = 0x4005,
                           .prev_st  = 10,
                           .reset    = 4};
     memcpy(f.build, "abc1234", 7);
@@ -593,13 +593,14 @@ static void test_fw_bytes(void) {
     CHECK_EQ(n, wn);
     CHECK_MEM(b, want, wn);
 
-    /* Versions: major 1000, FW_VERSION the rest; saturated above 1535. */
-    CHECK_EQ(report_fw_version(0), 0xfa00);
-    CHECK_EQ(report_fw_version(63), 0xfa3f);
-    CHECK_EQ(report_fw_version(64), 0xfa40); /* 1001.0 */
-    CHECK_EQ(report_fw_version(1535), 0xffff);
-    CHECK_EQ(report_fw_version(1536), 0xffff);
-    CHECK_EQ(report_fw_version(0xffffffffu), 0xffff);
+    /* Versions: major 256, FW_VERSION the rest; saturated at 0x7fff (positive
+     * as an int16) above 16383. */
+    CHECK_EQ(report_fw_version(0), 0x4000);
+    CHECK_EQ(report_fw_version(63), 0x403f);
+    CHECK_EQ(report_fw_version(64), 0x4040); /* 257.0 */
+    CHECK_EQ(report_fw_version(16383), 0x7fff);
+    CHECK_EQ(report_fw_version(16384), 0x7fff);
+    CHECK_EQ(report_fw_version(0xffffffffu), 0x7fff);
 }
 
 /* The status bits from the update task's status. */
@@ -620,7 +621,7 @@ static void test_fw_from(void) {
     /* Flashed over SWD: no boot state, both slots empty. */
     report_fw_from(&f, &in, "abc1234", 4);
     CHECK(f.known);
-    CHECK_EQ(f.run_ver, 0xfa03);
+    CHECK_EQ(f.run_ver, 0x4003);
     CHECK_EQ(f.run_st, 14);
     CHECK(f.cand_ver == 0 && f.cand_st == 0 && f.prev_ver == 0 && f.prev_st == 0);
     CHECK_MEM(f.build, "abc1234", 7);
@@ -637,9 +638,9 @@ static void test_fw_from(void) {
     memcpy(in.slot[FWUPD_SLOT_PREV].id, idb, 16);
     report_fw_from(&f, &in, "abc1234", 2);
     CHECK_EQ(f.run_st, 6);
-    CHECK_EQ(f.cand_ver, 0xfa03);
+    CHECK_EQ(f.cand_ver, 0x4003);
     CHECK_EQ(f.cand_st, 2);
-    CHECK_EQ(f.prev_ver, 0xfa02);
+    CHECK_EQ(f.prev_ver, 0x4002);
     CHECK_EQ(f.prev_st, 10);
     CHECK_EQ(f.reset, 2);
     /* Confirmed: 14, 10, 10. */
@@ -697,13 +698,13 @@ static void test_fw_timing(void) {
     run(&r, &now, now + 5000u, &t);
     CHECK_EQ(t.fw, 1);
     /* A field changes: one more, without 0x014c; the same again: none. */
-    f.cand_ver = 0xfa07;
+    f.cand_ver = 0x4007;
     f.cand_st  = 10;
     report_fw(&r, &f);
     run(&r, &now, now + 5000u, &t);
     CHECK_EQ(t.fw, 2);
     CHECK(!fw_first_of(&t.last_fw));
-    CHECK_EQ(t.last_fw.payload[16], 0xfa); /* 0x0035 */
+    CHECK_EQ(t.last_fw.payload[16], 0x40); /* 0x0035 */
     CHECK_EQ(t.last_fw.payload[17], 0x07);
     report_fw(&r, &f);
     run(&r, &now, now + 5000u, &t);
