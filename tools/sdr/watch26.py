@@ -10,10 +10,19 @@ minute. Prints no address; roles come from config/local.cmake (gitignored).
 
 A CRC-OK frame counts as OURS when
   src is the bridge (BRIDGE_EUI64, long, or its short form), or
-  it is a wake-up in a train whose median step is --step-us +-15 us
-  (ours ~4051 us, stock 3993 us; at least 5 CRC-OK wake-ups, same seq, gaps
-  of missed wake-ups up to 25 ms bridged), or a wake-up to the spare's short
-  address, or a train followed within 20 ms by a frame of the bridge.
+  it is a wake-up in a train of ours by its step: at least 5 CRC-OK wake-ups
+  (same seq, gaps of missed wake-ups up to 25 ms bridged) spanning at least
+  8 steps, the step from first to last wake-up within --step-us +-25 us and
+  the median gap between consecutive CRC-OK wake-ups (or, with fewer than
+  3 of those, of all gaps per whole step) within +-15 us, or a
+  wake-up to the spare's short address, or a train followed within 20 ms by
+  a frame of the bridge. Measured 2026-12-10 (P8.1 stage 4, P10 stage 3):
+  our 162 trains 4049.7-4072.0 us first to last, gap medians 4051-4058 us;
+  the stock coordinator's trains of 8 or more steps at most 4028.8 us, and
+  none passes both tests. Its single gaps jitter 3956-4093 us, so a piece of
+  5 wake-ups had a gap median of 4039 us (the false ALERT of P10 stage 3).
+  PAN (0xABCD) and carrier offset do not separate the two: the stock
+  coordinator on 26 sits within 1.5 kHz of the bridge's offset on 16.
 Frames addressed TO the bridge, and frames at the bridge's carrier offset
 (median of its own frames on 16, +-1.5 kHz) are listed for review, not
 counted. A frame of ours on 26 within 20 us of a channel-16 frame and
@@ -154,11 +163,13 @@ def analyse():
         idx = {id(r): i for i, r in enumerate(ok)}
         for g in tr:
             # a CRC-failed wake-up leaves a gap of 2 or 3 steps: count whole steps
-            steps = []
-            for i in range(len(g) - 1):
-                dt = (g[i + 1]["t"] - g[i]["t"]) * 1e6
-                steps.append(dt / max(1, round(dt / 4020.0)))
-            m = median(steps)
+            gaps = [(g[i + 1]["t"] - g[i]["t"]) * 1e6 for i in range(len(g) - 1)]
+            n_steps = [max(1, round(dt / 4020.0)) for dt in gaps]
+            m = median([dt / n for dt, n in zip(gaps, n_steps)])
+            span = sum(n_steps)
+            step_end = sum(gaps) / span if span else None          # first to last wake-up
+            m1 = [dt for dt, n in zip(gaps, n_steps) if n == 1]    # consecutive wake-ups only
+            step_one = median(m1) if len(m1) >= 3 else m
             to_spare = SP_S is not None and any(r["dst"] == SP_S for r in g)
             j = idx[id(g[-1])] + 1
             nxt = ok[j] if j < len(ok) and ok[j]["t_pre"] - g[-1]["t_end"] + (ok[j]["seg"] - g[-1]["seg"]) * a.seg_s < 0.02 else None
@@ -166,7 +177,10 @@ def analyse():
             if nxt_src and nxt_src not in BR_ADDR and (SP is None or nxt_src != SP):
                 ours_by_step = False          # followed by another sender's frame: not our train
             else:
-                ours_by_step = m is not None and len(g) >= 5 and abs(m - a.step_us) <= 15
+                # stock steps jitter by tens of us per gap, so a short piece can look like ours
+                # in its gap median alone: the step over the whole train must agree too
+                ours_by_step = (len(g) >= 5 and span >= 8 and abs(step_end - a.step_us) <= 25
+                                and abs(step_one - a.step_us) <= 15)
             if ours_by_step or to_spare or (nxt_src in BR_ADDR):
                 n_our_tr += 1
                 for r in g:
@@ -352,10 +366,12 @@ while True:
             state["rows"][ch].sort(key=lambda r: r["t"])
         state["segs"].append(k)
         res = analyse()
-        seen = {l for l in alerts}
+        seen = set(alerts)
         for r in res[26]["real"]:
-            line = f"ALERT CH26 {utc(r['t'])} our frame on channel 26: {r['type']} seq {r['seq']} {r['rssi_dbfs']:.1f} dBFS (segment {k:03d}, t {r['t']:.6f} s)"
+            # the frame's own segment: analyse() reclassifies all segments each time
+            line = f"ALERT CH26 {utc(r['t'])} our frame on channel 26: {r['type']} seq {r['seq']} {r['rssi_dbfs']:.1f} dBFS (segment {r['seg']:03d}, t {r['t']:.6f} s)"
             if line not in seen:
+                seen.add(line)
                 alerts.append(line)
         write_summary(res)
         last_write = time.time()
