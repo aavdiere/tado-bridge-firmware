@@ -2,8 +2,8 @@
 #define STORE_H
 
 /* Identity record (#21, #39), network record and counter log in external flash
- * (#37), config ETag record (#59), docs/design.md "Slotted records" and
- * "Counter log". Hardware
+ * (#37), config ETag record (#59), device list record (#61), docs/design.md
+ * "Slotted records" and "Counter log". Hardware
  * independent: the flash is reached through the three store_port_*
  * functions below (src/store_port.c on the bridge, flash models with power
  * cuts in tests/host/test_store.c and test_identity.c, the sector image in
@@ -269,6 +269,88 @@ bool store_etag_load(struct store_etag *out, uint32_t *seq);
  * damaged; any of them is safe (see above). Must run with the ETag area
  * selected on the bridge (src/etag.c). */
 bool store_etag_save(const struct store_etag *e, bool *wrote, uint32_t *seq);
+
+/* --- Device list record (#61) ---------------------------------------------- */
+/* The devices of our network, kept over reboots (owner decision
+ * 2026-12-10, docs/any-device-plan.md stage 1; docs/design.md
+ * "Implementation: device list record (#61)"), at FLASH_DEVLIST_A /
+ * FLASH_DEVLIST_B in its own writable area (src/flash_layout.h). A device
+ * is its interface identifier of fe80::/64 (the address src/members.h
+ * keys on), which for a tado device starts 02 1b c5 (its EUI-64, OUI
+ * 00 1b c5 first, with the universal/local bit flipped, RFC 4944 6,
+ * src/lowpan.c lowpan_iid_from_wire()).
+ *
+ * The record names the network it belongs to: net_id, a value derived
+ * from the network's key (src/devlist.c), so that a list written for one
+ * network is never taken for another (after a factory reset and a new
+ * network, or a cut between the two erases of a factory reset). The store
+ * only keeps it; it does not check it.
+ *
+ * Payload, version 1, 524 bytes: net_id[8] | n u8 | 0 u8 x 3 | iid[64][8],
+ * the n devices first, zero after them. The struct below is the payload
+ * byte for byte (all fields bytes). Not secret: net_id is a cut SHA-256
+ * of the key, and the addresses go over the air in every frame.
+ *
+ * Larger than STORE_REC_PAYLOAD: the record is read and written in
+ * STORE_XFER_MAX chunks with the CRC-32 computed on the way, never whole
+ * in a buffer; the slot rule and the commit steps are the slotted
+ * record's (src/store.h "Power-cut rules": the magic is programmed last).
+ *
+ * A firmware from before #61 never reads, erases or programs these
+ * sectors (its flash driver has no area there). */
+#define STORE_DEVLIST_MAGIC   0x314C5644u /* "DVL1" */
+#define STORE_DEVLIST_VERSION 1u
+#define STORE_DEVLIST_MAX     64u /* owner decision 2026-12-10: 64 devices */
+#define STORE_DEVLIST_ID      8u
+#define STORE_DEVLIST_LEN     (STORE_DEVLIST_ID + 4u + 8u * STORE_DEVLIST_MAX) /* 524 */
+
+struct store_devlist {
+    uint8_t net_id[STORE_DEVLIST_ID];
+    uint8_t n;      /* devices listed, at most STORE_DEVLIST_MAX */
+    uint8_t rsv[3]; /* zero */
+    uint8_t iid[STORE_DEVLIST_MAX][8];
+};
+
+/* An interface identifier the list may hold: a tado device's (02 1b c5
+ * first). */
+bool store_devlist_entry_ok(const uint8_t iid[8]);
+/* n at most STORE_DEVLIST_MAX, rsv zero, the first n entries
+ * store_devlist_entry_ok() and all different, the others all zero (one
+ * way to write each list). */
+bool store_devlist_valid(const struct store_devlist *l);
+
+/* The newest valid record (highest seq, slot A on equal seq): true, *out
+ * and *seq set, if there is one and store_devlist_valid() accepts its
+ * payload; otherwise false and *out all zero (no devices). A newest record
+ * that is refused gives false, and an older slot is not used in its
+ * place, as for the identity and the ETag. Whether out->net_id is the
+ * running network's is the caller's to check. */
+bool store_devlist_load(struct store_devlist *out, uint32_t *seq);
+
+/* Make the record hold l->net_id and the first n entries of l->iid (the
+ * rest of the payload written as zero; l->n and l->rsv are not read), with
+ * as few writes as possible:
+ *   - nothing is written (*wrote false, true) if the newest valid record
+ *     already holds exactly that, or if n is 0 and there is no valid
+ *     record, or the newest valid one is for another net_id or lists no
+ *     device: a boot then loads no device for this network either way;
+ *   - otherwise one slotted-record write, *wrote true, and the record read
+ *     back as a boot would read it: true only if it is the newest valid
+ *     record (*seq, its seq) and holds exactly that.
+ * Only l->net_id and l->iid[0..n) are read, and they must not change
+ * during the call (the flash driver serves the radio between its status
+ * polls, src/mx25r.h, and a frame handled meanwhile may append to the
+ * list after entry n; src/devlist.c). False without any flash access if n
+ * is above STORE_DEVLIST_MAX or an entry is refused or repeated (*wrote
+ * false). On a write that failed or was cut, a boot loads the old list or
+ * the new one, or none if it was the first. Must run with the device list
+ * area selected on the bridge (src/devlist.c). */
+bool store_devlist_save(const struct store_devlist *l, unsigned n, bool *wrote, uint32_t *seq);
+
+/* Erase both slots, A then B, each checked blank; B is erased even if A
+ * failed. False if either failed. With the device list area selected
+ * (src/devlist.c, factory reset). */
+bool store_devlist_erase(void);
 
 /* --- Factory reset (P6, docs/design.md "Lifecycle") ------------------------- */
 /* Erases both network slots, then, only once both read back blank, both

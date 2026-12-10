@@ -2,15 +2,16 @@
 #define FLASH_LAYOUT_H
 
 /* External flash (MX25R1635F, 2 MB) layout, docs/design.md "Layout
- * (external flash)". The application erases and programs four areas, one
+ * (external flash)". The application erases and programs five areas, one
  * at a time (#24): the records (network record and counter log, #37), the
- * boot state, the update slots, and the config ETag record (#59).
- * src/mx25r.c panics on any erase or program outside the area its caller
- * selected (mx25r_area()); the store runs in the records area (the ETag
- * write alone in the ETag area, src/etag.c), the update in the slots or
- * the boot state, so none can reach another's sectors. The identity
- * sectors and 0x10A000-0x1FFFFF lie in no area and are never written
- * (#21).
+ * boot state, the update slots, the config ETag record (#59) and the
+ * device list record (#61). src/mx25r.c panics on any erase or program
+ * outside the area its caller selected (mx25r_area()); the store runs in
+ * the records area (the ETag write alone in the ETag area, src/etag.c, the
+ * device list's writes and erase alone in the device list area,
+ * src/devlist.c), the update in the slots or the boot state, so none can
+ * reach another's sectors. The identity sectors and 0x10C000-0x1FFFFF lie
+ * in no area and are never written (#21).
  *
  * Erase unit 4 KB sector, program unit 256-byte page (mx25r1635f.txt:219,
  * 2136-2139, 2308-2316). */
@@ -72,6 +73,18 @@
 #define FLASH_ETAG_A 0x108000u
 #define FLASH_ETAG_B 0x109000u
 
+/* Device list record, slots A and B (#61, docs/design.md "Implementation:
+ * device list record (#61)"): the devices of our network, kept over
+ * reboots, bound to the network's key. Its own writable area, the two
+ * sectors after the ETag record, so its writes (one per new device) and
+ * its erase (factory reset) can never reach another record. Blank in the
+ * bench unit's stock image (docs/design.md, #37 notes: nothing after
+ * 0x102FFF holds data), and no image before #61 reads or writes it;
+ * whatever another firmware left there is not taken for a record (magic,
+ * version, length and CRC-32 must match). */
+#define FLASH_DEVLIST_A 0x10A000u
+#define FLASH_DEVLIST_B 0x10B000u
+
 /* The writable areas (exclusive ends), src/mx25r.h mx25r_area(). */
 #define FLASH_SLOTS_BEGIN   FLASH_SLOT_CAND                     /* 0x000000 */
 #define FLASH_SLOTS_END     (FLASH_SLOT_PREV + FLASH_SLOT_SIZE) /* 0x100000 */
@@ -81,6 +94,8 @@
 #define FLASH_BOOT_END      (FLASH_BOOT_B + FLASH_SECTOR)       /* 0x108000 */
 #define FLASH_ETAG_BEGIN    FLASH_ETAG_A                        /* 0x108000 */
 #define FLASH_ETAG_END      (FLASH_ETAG_B + FLASH_SECTOR)       /* 0x10A000 */
+#define FLASH_DEVLIST_BEGIN FLASH_DEVLIST_A                     /* 0x10A000 */
+#define FLASH_DEVLIST_END   (FLASH_DEVLIST_B + FLASH_SECTOR)    /* 0x10C000 */
 
 _Static_assert(FLASH_SLOT_PREV == FLASH_SLOT_CAND + FLASH_SLOT_SIZE, "slots adjacent");
 _Static_assert(FLASH_SLOT_PREV + FLASH_SLOT_SIZE == FLASH_ID_A, "identity after the slots");
@@ -106,10 +121,17 @@ _Static_assert(FLASH_ETAG_B == FLASH_ETAG_A + FLASH_SECTOR, "ETag slots adjacent
 _Static_assert(FLASH_ETAG_BEGIN == 0x108000u && FLASH_ETAG_END == 0x10A000u,
                "ETag record (#59) at 0x108000-0x109FFF");
 _Static_assert(FLASH_BOOT_END <= FLASH_ETAG_BEGIN, "boot state and ETag record apart");
-_Static_assert(FLASH_ETAG_END <= FLASH_SIZE, "writable areas inside the chip");
+_Static_assert(FLASH_DEVLIST_A == FLASH_ETAG_B + FLASH_SECTOR, "device list after the ETag record");
+_Static_assert(FLASH_DEVLIST_B == FLASH_DEVLIST_A + FLASH_SECTOR, "device list slots adjacent");
+_Static_assert(FLASH_DEVLIST_BEGIN == 0x10A000u && FLASH_DEVLIST_END == 0x10C000u,
+               "device list record (#61) at 0x10A000-0x10BFFF");
+_Static_assert(FLASH_ETAG_END <= FLASH_DEVLIST_BEGIN, "ETag and device list records apart");
+_Static_assert(FLASH_DEVLIST_END <= FLASH_SIZE, "writable areas inside the chip");
 _Static_assert(FLASH_SLOTS_END % FLASH_SECTOR == 0 && FLASH_RECORDS_BEGIN % FLASH_SECTOR == 0
                    && FLASH_RECORDS_END % FLASH_SECTOR == 0 && FLASH_BOOT_END % FLASH_SECTOR == 0
-                   && FLASH_ETAG_BEGIN % FLASH_SECTOR == 0 && FLASH_ETAG_END % FLASH_SECTOR == 0,
+                   && FLASH_ETAG_BEGIN % FLASH_SECTOR == 0 && FLASH_ETAG_END % FLASH_SECTOR == 0
+                   && FLASH_DEVLIST_BEGIN % FLASH_SECTOR == 0
+                   && FLASH_DEVLIST_END % FLASH_SECTOR == 0,
                "sector aligned");
 
 #endif

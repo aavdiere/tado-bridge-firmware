@@ -23,7 +23,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_mx25r test_button test_pair_led test_boot test_fwupd test_handoff test_pair_remote \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
-         test_cloud_guard test_members test_members_tado test_zone
+         test_cloud_guard test_members test_members_tado test_zone test_devlist
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -77,6 +77,9 @@ test_identity_SRCS := store.c
 # Config ETag record (#59): the record against a flash model with power
 # cuts, and the hand-over from the net task to the radio task's writes.
 test_etag_SRCS := etag.c store.c
+# Device list record (#61): the record against a flash model with power
+# cuts, failures and bit flips.
+test_devlist_SRCS := store.c
 # Flash work while frames arrive (#22): the flash driver (included by the
 # test program) and the store above it, against a simulated flash on SPI1
 # and a simulated receiver with random traffic.

@@ -1,7 +1,8 @@
 /* Records in external flash: the slotted record format, which the boot
  * state also uses (#24, src/fwimg.c; this file is linked into the
  * bootloader), the identity record (#21, #39), the network record and the
- * counter log (#37), the config ETag record (#59), and the factory reset.
+ * counter log (#37), the config ETag record (#59), the device list record
+ * (#61), and the factory reset.
  * See store.h and docs/design.md "Persistent storage (#27)". */
 #include "store.h"
 
@@ -674,6 +675,214 @@ bool store_etag_save(const struct store_etag *e, bool *wrote, uint32_t *seq) {
         store_slot_write(FLASH_ETAG_A, STORE_ETAG_MAGIC, STORE_ETAG_VERSION, p, sizeof p, &written)
         && store_etag_load(&cur, seq) && *seq == written && store_etag_same(&cur, e);
     return ok;
+}
+
+/* --- Device list record (#61) ---------------------------------------------- */
+_Static_assert(sizeof(struct store_devlist) == STORE_DEVLIST_LEN, "the struct is the payload");
+_Static_assert(STORE_DEVLIST_LEN == 524u, "device list payload layout");
+_Static_assert(STORE_REC_HDR + STORE_DEVLIST_LEN + 4u <= FLASH_SECTOR, "record fits a slot");
+_Static_assert(STORE_DEVLIST_MAX <= 255u, "the count in one byte");
+
+#define DL_TOTAL (STORE_REC_HDR + STORE_DEVLIST_LEN + 4u) /* 540 bytes */
+
+static const uint32_t dl_slot[2] = {FLASH_DEVLIST_A, FLASH_DEVLIST_B};
+
+/* CRC-32 of the bytes before p (crc, the value store_crc32() gave for
+ * them; 0 for none) and p: store_crc32(a || b) == crc_more(store_crc32(a), b). */
+static uint32_t crc_more(uint32_t crc, const uint8_t *p, size_t n) {
+    uint32_t c = ~crc;
+    while (n--) {
+        c ^= *p++;
+        for (unsigned b = 0; b < 8; b++) {
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+        }
+    }
+    return ~c;
+}
+
+bool store_devlist_entry_ok(const uint8_t iid[8]) {
+    return iid[0] == 0x02 && iid[1] == 0x1B && iid[2] == 0xC5;
+}
+
+/* The first n entries: each a tado device's, none twice. */
+static bool dl_entries_ok(const uint8_t (*iid)[8], unsigned n) {
+    for (unsigned i = 0; i < n; i++) {
+        if (!store_devlist_entry_ok(iid[i])) {
+            return false;
+        }
+        for (unsigned j = 0; j < i; j++) {
+            if (memcmp(iid[i], iid[j], 8) == 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool store_devlist_valid(const struct store_devlist *l) {
+    return l->n <= STORE_DEVLIST_MAX && all_are(l->rsv, sizeof l->rsv, 0x00)
+           && dl_entries_ok(l->iid, l->n)
+           && all_are((const uint8_t *)l->iid + 8u * l->n, 8u * (STORE_DEVLIST_MAX - l->n), 0x00);
+}
+
+/* Byte off of the payload store_devlist_save(l, n) writes. */
+static uint8_t dl_byte(const struct store_devlist *l, unsigned n, size_t off) {
+    if (off < STORE_DEVLIST_ID) {
+        return l->net_id[off];
+    }
+    if (off == STORE_DEVLIST_ID) {
+        return (uint8_t)n;
+    }
+    if (off < STORE_DEVLIST_ID + 4u) {
+        return 0;
+    }
+    size_t e = (off - STORE_DEVLIST_ID - 4u) / 8u;
+    return e < n ? l->iid[e][(off - STORE_DEVLIST_ID - 4u) % 8u] : 0u;
+}
+
+/* One slot, read in chunks: true if it holds a record of this kind (magic,
+ * version, length, CRC-32); *seq its seq. Reads only the magic of a slot
+ * that is not ours. Optionally on the way: the payload into *out (garbage
+ * on false), a compare with what store_devlist_save(expect, expect_n)
+ * writes (false if any byte differs), and the payload's first 12 bytes
+ * into head (net_id, n, rsv). */
+static bool dl_scan(uint32_t                    addr,
+                    uint32_t                   *seq,
+                    struct store_devlist       *out,
+                    const struct store_devlist *expect,
+                    unsigned                    expect_n,
+                    uint8_t                     head[STORE_DEVLIST_ID + 4u]) {
+    uint8_t hdr[STORE_REC_HDR], buf[STORE_XFER_MAX];
+    if (!store_port_read(addr, hdr, 4u) || le_get32(hdr) != STORE_DEVLIST_MAGIC) {
+        return false;
+    }
+    if (!store_port_read(addr, hdr, sizeof hdr) || le_get16(hdr + 4) != STORE_DEVLIST_VERSION
+        || le_get16(hdr + 6) != STORE_DEVLIST_LEN) {
+        return false;
+    }
+    uint32_t crc  = crc_more(0, hdr, sizeof hdr);
+    bool     same = true;
+    for (size_t off = 0; off < STORE_DEVLIST_LEN; off += sizeof buf) {
+        size_t k = STORE_DEVLIST_LEN - off < sizeof buf ? STORE_DEVLIST_LEN - off : sizeof buf;
+        if (!store_port_read(addr + STORE_REC_HDR + (uint32_t)off, buf, k)) {
+            return false;
+        }
+        crc = crc_more(crc, buf, k);
+        if (out) {
+            memcpy((uint8_t *)out + off, buf, k);
+        }
+        if (off == 0u && head) {
+            memcpy(head, buf, STORE_DEVLIST_ID + 4u);
+        }
+        for (size_t i = 0; expect && i < k; i++) {
+            same = same && buf[i] == dl_byte(expect, expect_n, off + i);
+        }
+    }
+    uint8_t c[4];
+    if (!store_port_read(addr + STORE_REC_HDR + STORE_DEVLIST_LEN, c, sizeof c)
+        || le_get32(c) != crc) {
+        return false;
+    }
+    *seq = le_get32(hdr + 8);
+    return same;
+}
+
+bool store_devlist_load(struct store_devlist *out, uint32_t *seq) {
+    uint32_t sa = 0, sb = 0, s = 0;
+    bool     va = dl_scan(dl_slot[0], &sa, NULL, NULL, 0, NULL);
+    bool     vb = dl_scan(dl_slot[1], &sb, NULL, NULL, 0, NULL);
+    /* The newest (slot A on equal seq, as store_slot_load()), read again
+     * into *out: the only buffer of its size. */
+    bool ok = (va || vb)
+              && dl_scan(vb && (!va || sb > sa) ? dl_slot[1] : dl_slot[0], &s, out, NULL, 0, NULL)
+              && store_devlist_valid(out);
+    if (ok) {
+        *seq = s;
+    } else {
+        memset(out, 0, sizeof *out);
+    }
+    return ok;
+}
+
+/* Program the record (header with seq, payload of store_devlist_save(l, n),
+ * CRC-32) into the erased sector target, everything but the magic first,
+ * then the magic, in chunks that never cross a page. */
+static bool dl_program(uint32_t target, const struct store_devlist *l, unsigned n, uint32_t seq) {
+    uint8_t hdr[STORE_REC_HDR], buf[STORE_XFER_MAX], c[4];
+    le_put32(hdr, STORE_DEVLIST_MAGIC);
+    le_put16(hdr + 4, STORE_DEVLIST_VERSION);
+    le_put16(hdr + 6, STORE_DEVLIST_LEN);
+    le_put32(hdr + 8, seq);
+    uint32_t crc = crc_more(0, hdr, sizeof hdr);
+    for (size_t off = 0; off < STORE_DEVLIST_LEN; off += sizeof buf) {
+        size_t k = STORE_DEVLIST_LEN - off < sizeof buf ? STORE_DEVLIST_LEN - off : sizeof buf;
+        for (size_t i = 0; i < k; i++) {
+            buf[i] = dl_byte(l, n, off + i);
+        }
+        crc = crc_more(crc, buf, k);
+    }
+    le_put32(c, crc);
+    for (size_t off = 4u; off < DL_TOTAL;) {
+        size_t room = FLASH_PAGE - (target + off) % FLASH_PAGE;
+        size_t k    = DL_TOTAL - off < sizeof buf ? DL_TOTAL - off : sizeof buf;
+        k           = k < room ? k : room;
+        for (size_t i = 0; i < k; i++) {
+            size_t o = off + i;
+            buf[i]   = o < STORE_REC_HDR ? hdr[o]
+                       : o < STORE_REC_HDR + STORE_DEVLIST_LEN
+                           ? dl_byte(l, n, o - STORE_REC_HDR)
+                           : c[o - STORE_REC_HDR - STORE_DEVLIST_LEN];
+        }
+        if (!program_verified(target + (uint32_t)off, buf, k)) {
+            return false;
+        }
+        off += k;
+    }
+    return program_verified(target, hdr, 4u); /* the commit mark */
+}
+
+bool store_devlist_save(const struct store_devlist *l, unsigned n, bool *wrote, uint32_t *seq) {
+    *wrote = false;
+    if (n > STORE_DEVLIST_MAX || !dl_entries_ok(l->iid, n)) {
+        return false;
+    }
+    uint8_t  head[STORE_DEVLIST_ID + 4u] = {0};
+    uint32_t sa = 0, sb = 0, s = 0, target, newest;
+    bool     va = dl_scan(dl_slot[0], &sa, NULL, NULL, 0, NULL);
+    bool     vb = dl_scan(dl_slot[1], &sb, NULL, NULL, 0, NULL);
+    if (va || vb) {
+        /* What a boot would load: the newest valid record. */
+        uint32_t at = vb && (!va || sb > sa) ? dl_slot[1] : dl_slot[0];
+        if (dl_scan(at, &s, NULL, l, n, head)) {
+            return true; /* it holds exactly this list: no erase (wear) */
+        }
+        if (n == 0u
+            && (memcmp(head, l->net_id, STORE_DEVLIST_ID) != 0 || head[STORE_DEVLIST_ID] == 0u)) {
+            return true; /* another network's, or none listed: no device for this one */
+        }
+    } else if (n == 0u) {
+        return true; /* no record: no device */
+    }
+    if (!slot_pick(dl_slot[0], va, sa, vb, sb, &target, &newest)) {
+        return false;
+    }
+    *wrote = true;
+    if (!erase_verified(target) || !dl_program(target, l, n, newest + 1u)) {
+        return false;
+    }
+    /* Read back as a boot would read it: the target, with this list, and
+     * the newest (the other slot's seq is at most newest). */
+    if (!dl_scan(target, &s, NULL, l, n, NULL) || s != newest + 1u) {
+        return false;
+    }
+    *seq = s;
+    return true;
+}
+
+bool store_devlist_erase(void) {
+    bool a = erase_verified(dl_slot[0]);
+    bool b = erase_verified(dl_slot[1]);
+    return a && b;
 }
 
 /* --- Factory reset ------------------------------------------------------------- */

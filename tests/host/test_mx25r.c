@@ -640,12 +640,13 @@ static void test_fail_flags(void) {
     check_clean();
 }
 
-/* The address guard (#37, #24, #59): one area at a time. In the records
- * area (the default, the store's) nothing below the network sectors (the
- * identity, the slots) or from the boot state on; in the boot-state area
- * only its two sectors; in the slots area only the slots; in the ETag area
- * only the two ETag sectors. The identity and everything from 0x10A000 up
- * in no area. */
+/* The address guard (#37, #24, #59, #61): one area at a time. In the
+ * records area (the default, the store's) nothing below the network
+ * sectors (the identity, the slots) or from the boot state on; in the
+ * boot-state area only its two sectors; in the slots area only the slots;
+ * in the ETag area only the two ETag sectors; in the device list area only
+ * the two device list sectors. The identity and everything from 0x10C000
+ * up in no area. */
 static void test_guard(void) {
     flash_reset_model();
     radio_reset(true);
@@ -654,8 +655,12 @@ static void test_guard(void) {
     uint8_t data[4] = {0};
     bool    p       = false;
     CHECK_EQ(mx25r_area(MX25R_AREA_RECORDS), MX25R_AREA_RECORDS); /* the default */
-    static const enum mx25r_area areas[] = {
-        MX25R_AREA_RECORDS, MX25R_AREA_BOOT, MX25R_AREA_SLOTS, MX25R_AREA_ETAG, (enum mx25r_area)7};
+    static const enum mx25r_area areas[] = {MX25R_AREA_RECORDS,
+                                            MX25R_AREA_BOOT,
+                                            MX25R_AREA_SLOTS,
+                                            MX25R_AREA_ETAG,
+                                            MX25R_AREA_DEVLIST,
+                                            (enum mx25r_area)7};
     for (unsigned i = 0; i < sizeof areas / sizeof areas[0]; i++) {
         (void)mx25r_area(areas[i]);
         PANICS((void)mx25r_erase_sector(FLASH_ID_A), p);
@@ -666,7 +671,7 @@ static void test_guard(void) {
         CHECK(p);
         PANICS((void)mx25r_program(FLASH_ID_A, data, sizeof data), p);
         CHECK(p);
-        PANICS((void)mx25r_erase_sector(FLASH_ETAG_END), p);
+        PANICS((void)mx25r_erase_sector(FLASH_DEVLIST_END), p);
         CHECK(p);
         PANICS((void)mx25r_erase_sector(FLASH_SIZE - FLASH_SECTOR), p);
         CHECK(p);
@@ -684,7 +689,7 @@ static void test_guard(void) {
           FLASH_SLOT_CAND,
           FLASH_SLOT_PREV + FLASH_SLOT_SIZE - FLASH_SECTOR,
           FLASH_BOOT_B,
-          FLASH_ETAG_A}},
+          FLASH_DEVLIST_A}},
         {MX25R_AREA_BOOT,
          {FLASH_BOOT_A, FLASH_BOOT_B, FLASH_BOOT_A},
          {FLASH_CTR_B, FLASH_NET_A, FLASH_SLOT_CAND, FLASH_SLOT_PREV, FLASH_ETAG_A}},
@@ -694,6 +699,9 @@ static void test_guard(void) {
         {MX25R_AREA_ETAG,
          {FLASH_ETAG_A, FLASH_ETAG_B, FLASH_ETAG_A},
          {FLASH_BOOT_B, FLASH_CTR_B, FLASH_NET_A, FLASH_SLOT_PREV, FLASH_ETAG_END}},
+        {MX25R_AREA_DEVLIST,
+         {FLASH_DEVLIST_A, FLASH_DEVLIST_B, FLASH_DEVLIST_A},
+         {FLASH_ETAG_B, FLASH_BOOT_B, FLASH_NET_A, FLASH_SLOT_PREV, FLASH_DEVLIST_END}},
     };
     /* volatile: kept across the longjmp of PANICS() */
     volatile unsigned transactions = fl.transactions;
