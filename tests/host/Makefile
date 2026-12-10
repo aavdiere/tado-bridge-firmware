@@ -22,7 +22,8 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_airtime test_cc110l test_cc110l_off test_store test_identity test_pair test_coap \
          test_mx25r test_button test_pair_led test_boot test_fwupd test_handoff test_pair_remote \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
-         test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get
+         test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
+         test_cloud_guard
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -54,6 +55,9 @@ test_report_SRCS := report.c config_get.c pair_found.c pair_remote.c coap.c
 # codec, the edge cases of the transfer, the TLV text (log only), and its
 # schedule among the own reports (ETag per answer code, the hourly timer).
 test_config_get_SRCS := report.c config_get.c pair_found.c pair_remote.c coap.c
+# What tado mode refuses from the cloud (#46): firmware paths as tanoclo's
+# proxy filters them, the devices of our network, certificate expiry.
+test_cloud_guard_SRCS := cloud_guard.c coap.c
 # Network record and counter log against a flash model with power cuts (#37).
 test_store_SRCS := store.c
 # Identity record (#21), as the provisioning tool writes it and the boot loads it.
