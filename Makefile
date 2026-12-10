@@ -30,12 +30,26 @@ $(error RADIO_ALLOW_CH26=1 is for RADIO_NET_CHANNEL=26 only, not '$(RADIO_NET_CH
 endif
 # The image descriptor's fw_version (#24, cmake/CMakeLists.txt FW_VERSION).
 FW_VERSION		?= 0
+# Server mode (P8.1 stage 1, #45; cmake/CMakeLists.txt SERVER_MODE): tanoclo
+# (default) or tado, tado's cloud directly, which needs tado's root CA from
+# the owner's P0 backup, outside git: SERVER_CA_PEM=<path>. SERVER_CA_PEM,
+# when given, wins over config/local.cmake in either mode.
+SERVER_MODE		?= tanoclo
+SERVER_CA_PEM	?=
+ifeq ($(filter tanoclo tado,$(SERVER_MODE)),)
+$(error SERVER_MODE must be tanoclo or tado, not '$(SERVER_MODE)')
+endif
+# A leading ~/ is the home directory, also from shells that leave it as it
+# is in VAR=~/... (fish). The stamp below holds the mode and a tag of the
+# certificate path.
+CA_PATH			:= $(if $(SERVER_CA_PEM),$(abspath $(patsubst ~/%,$(HOME)/%,$(SERVER_CA_PEM))))
+CA_TAG			:= $(if $(CA_PATH),-ca$(shell printf '%s' '$(CA_PATH)' | sha256sum | cut -c1-8))
 
 DEVICE_LC		:= $(shell echo $(DEVICE) | tr '[:upper:]' '[:lower:]')
 FAMILY			:= $(shell echo $(DEVICE_LC) | cut -c1-7)
 FAMILY_CMAKE	:= cmake/$(FAMILY).cmake
 LINKER_SCRIPT	:= cmake/$(DEVICE_LC).ld
-DEVICE_STAMP	:= $(BUILD_DIR)/.device-$(DEVICE_LC)-$(BUILD_TYPE)-tx$(RADIO_TX_ALLOWED)-ch$(RADIO_NET_CHANNEL)-v$(FW_VERSION)
+DEVICE_STAMP	:= $(BUILD_DIR)/.device-$(DEVICE_LC)-$(BUILD_TYPE)-tx$(RADIO_TX_ALLOWED)-ch$(RADIO_NET_CHANNEL)-v$(FW_VERSION)-$(SERVER_MODE)$(CA_TAG)
 OPENCM3_LIB		:= vendor/libopencm3/lib/libopencm3_$(FAMILY).a
 
 .PHONY: all format build cmake clean flash rtt size test identity-tool
@@ -63,11 +77,14 @@ $(BUILD_DIR)/Makefile: cmake/CMakeLists.txt $(FAMILY_CMAKE) $(LINKER_SCRIPT) cma
 	cmake -G "Unix Makefiles" -B$(BUILD_DIR) -DBINARY=$(BINARY) \
 		-DDEVICE=$(DEVICE) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
 		-DRADIO_TX_ALLOWED=$(RADIO_TX_ALLOWED) -DFW_VERSION=$(FW_VERSION) \
-		-DRADIO_NET_CHANNEL=$(RADIO_NET_CHANNEL) -DRADIO_ALLOW_CH26=$(RADIO_ALLOW_CH26) cmake/
+		-DRADIO_NET_CHANNEL=$(RADIO_NET_CHANNEL) -DRADIO_ALLOW_CH26=$(RADIO_ALLOW_CH26) \
+		-DSERVER_MODE=$(SERVER_MODE) \
+		$(if $(CA_PATH),-DSERVER_CA_PEM=$(CA_PATH),-USERVER_CA_PEM) cmake/
 
 # Start from a clean build directory whenever DEVICE, BUILD_TYPE,
-# RADIO_TX_ALLOWED or RADIO_NET_CHANNEL changes, so a cached value can never
-# pick the variant (RADIO_ALLOW_CH26 follows from the channel, above)
+# RADIO_TX_ALLOWED, RADIO_NET_CHANNEL, FW_VERSION, SERVER_MODE or
+# SERVER_CA_PEM changes, so a cached value can never pick the variant
+# (RADIO_ALLOW_CH26 follows from the channel, above)
 $(DEVICE_STAMP):
 	rm -rf $(BUILD_DIR)
 	mkdir -p $(BUILD_DIR)

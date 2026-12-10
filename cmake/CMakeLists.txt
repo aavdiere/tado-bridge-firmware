@@ -14,13 +14,50 @@ set(OPENCM3_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/libopencm3")
 set(LWIP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/lwip")
 set(MBEDTLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/mbedtls")
 
+# Server mode (P8.1 stage 1, #45; docs/direct-cloud-plan.md, owner decision:
+# a build option, no storage format change): `tanoclo` (default), the
+# self-hosted server at NET_SERVER_HOST:NET_SERVER_PORT below, or `tado`,
+# tado's cloud directly: wss://ingress.tado.com:443/hw/v2, values confirmed
+# by stage 0 (direct-cloud-plan.md, "Stage 0 result, rerun with the stock
+# login"). A tado build needs tado's root CA as SERVER_CA_PEM, checked
+# below. Passed to every application source as SERVER_MODE_TADO=0 or 1
+# (src/server_mode.h). From the top-level Makefile: `make SERVER_MODE=tado
+# SERVER_CA_PEM=<root>` (docs/build.md "Build options").
+set(SERVER_MODE "tanoclo" CACHE STRING "Server: tanoclo (default) or tado (tado's cloud directly)")
+set_property(CACHE SERVER_MODE PROPERTY STRINGS tanoclo tado)
+if(SERVER_MODE STREQUAL "tanoclo")
+    set(SERVER_MODE_TADO_DEF 0)
+elseif(SERVER_MODE STREQUAL "tado")
+    set(SERVER_MODE_TADO_DEF 1)
+else()
+    message(FATAL_ERROR "SERVER_MODE '${SERVER_MODE}' must be tanoclo or tado")
+endif()
+
 # Server host name or address the firmware resolves and connects to
 # (docs/server-api.md "Transport"). The bench server is 10.42.0.1
 # (docs/test-bench.md "Bench network"). The server certificate must carry
-# this name or address in its subjectAltName (src/tls.c).
+# this name or address in its subjectAltName (src/tls.c). Fixed in tado
+# mode (below).
 set(NET_SERVER_HOST "10.42.0.1" CACHE STRING "tanoclo server host name or IPv4 address")
 # tanoclo's TLS WebSocket port (tanoclo/ws-server/lib/config.js:47)
 set(NET_SERVER_PORT 988 CACHE STRING "tanoclo WebSocket TLS port")
+if(SERVER_MODE_TADO_DEF)
+    # The cache values are tanoclo's; tado mode has its own, so a host or
+    # port set for tanoclo stops the configure rather than being dropped.
+    if(NOT NET_SERVER_HOST STREQUAL "10.42.0.1" OR NOT NET_SERVER_PORT STREQUAL "988")
+        message(FATAL_ERROR "SERVER_MODE=tado fixes the server to ingress.tado.com:443; "
+            "NET_SERVER_HOST and NET_SERVER_PORT are for tanoclo mode only "
+            "(here ${NET_SERVER_HOST}:${NET_SERVER_PORT})")
+    endif()
+    # Stage 0 [V]: TLS on 443 (988 does not answer), the leaf's
+    # subjectAltName is DNS:ingress.tado.com, SNI not needed
+    # (docs/server-api.md "Tado cloud, serial-only login (#44)").
+    set(NET_SERVER_HOST "ingress.tado.com")
+    set(NET_SERVER_PORT 443)
+    message("Server: tado cloud directly, wss://${NET_SERVER_HOST}:${NET_SERVER_PORT}/hw/v2 (SERVER_MODE=tado)")
+else()
+    message("Server: tanoclo, ${NET_SERVER_HOST}:${NET_SERVER_PORT} (SERVER_MODE=tanoclo)")
+endif()
 # The image descriptor's fw_version (src/image_desc.c, #24): informational,
 # carried into the update slot header and shown by tools/update/upload.py;
 # two builds that differ only in it are two images with two ids. From the
@@ -107,11 +144,24 @@ endif()
 # come from the identity record in external flash (docs/design.md
 # "Persistent storage"), written by tools/identity/provision.sh.
 set(LOCAL_CONFIG "${REPO_ROOT}/config/local.cmake")
+# SERVER_CA_PEM given on the command line (`cmake -DSERVER_CA_PEM=...`,
+# `make SERVER_CA_PEM=...`) wins over a set() in config/local.cmake, so a
+# tado build can name tado's root without editing that file.
+# An empty value counts as not given.
+get_property(ca_cli CACHE SERVER_CA_PEM PROPERTY VALUE)
+set(ca_from_cli OFF)
+if(NOT "${ca_cli}" STREQUAL "")
+    set(ca_from_cli ON)
+endif()
 if(EXISTS ${LOCAL_CONFIG})
     include(${LOCAL_CONFIG})
     message("Provisioning: config/local.cmake")
 else()
     message("Provisioning: no config/local.cmake; the firmware will not connect to the server")
+endif()
+if(ca_from_cli)
+    set(SERVER_CA_PEM "${ca_cli}")
+    message("Provisioning: SERVER_CA_PEM from the command line")
 endif()
 if(DEFINED BRIDGE_SERIAL OR DEFINED BRIDGE_EUI64)
     message(WARNING "BRIDGE_SERIAL and BRIDGE_EUI64 in config/local.cmake are no longer used: "
@@ -143,6 +193,21 @@ if(RADIO_NET_CHANNEL EQUAL 26 AND NOT DEFINED PAIR_TARGET_EUI64)
     message(FATAL_ERROR "RADIO_NET_CHANNEL=26 needs PAIR_TARGET_EUI64 in config/local.cmake: "
         "a channel-26 image sends unicast to that named spare device only (src/txgate.h rule 6)")
 endif()
+# Tado mode pins tado's root CA (CN=tado RootCA, P-256, valid 2019-2039),
+# not the leaf (valid only to 2027-03-05) or the intermediate ("tado Ingress
+# IntermediateCA"), which the cloud sends itself (direct-cloud-plan.md,
+# "Stage 0 result, rerun with the stock login"). The certificate is not in
+# git: it comes from the owner's own P0 backup (CLAUDE.md, docs/build.md
+# "Build options"). The pin is the SHA-256 of its Base64 body with all
+# whitespace removed (CMake cannot decode Base64), the same as
+#   grep -v -- ----- root.pem | tr -d ' \t\r\n' | sha256sum
+# Its usual DER SHA-256 fingerprint, for `openssl x509 -fingerprint
+# -sha256`: A9:BB:9C:F7:78:38:15:FB:03:02:BF:58:CC:45:C3:A9:44:FB:63:2D:B8:F6:9B:3D:8C:70:35:EC:A3:78:8F:C9.
+set(TADO_ROOT_CA_B64_SHA256 "9658851501199c4340706450e53d826342f2fe0e66934cc970049e0c0a6605b9")
+if(SERVER_MODE_TADO_DEF AND NOT DEFINED SERVER_CA_PEM)
+    message(FATAL_ERROR "SERVER_MODE=tado needs SERVER_CA_PEM, tado's root CA from the owner's "
+        "P0 backup (outside git): make SERVER_MODE=tado SERVER_CA_PEM=<path> (docs/build.md)")
+endif()
 if(DEFINED SERVER_CA_PEM)
     if(NOT EXISTS ${SERVER_CA_PEM})
         message(FATAL_ERROR "SERVER_CA_PEM ${SERVER_CA_PEM} not found")
@@ -150,6 +215,24 @@ if(DEFINED SERVER_CA_PEM)
     file(READ ${SERVER_CA_PEM} pem)
     if(pem MATCHES "PRIVATE KEY" OR NOT pem MATCHES "-----BEGIN CERTIFICATE-----")
         message(FATAL_ERROR "SERVER_CA_PEM must hold certificates only, never a key")
+    endif()
+    if(SERVER_MODE_TADO_DEF)
+        string(REGEX MATCHALL "-----BEGIN CERTIFICATE-----" ca_begins "${pem}")
+        list(LENGTH ca_begins ca_count)
+        if(NOT ca_count EQUAL 1)
+            message(FATAL_ERROR "SERVER_MODE=tado: SERVER_CA_PEM must hold exactly one "
+                "certificate, tado's root CA, not ${ca_count}")
+        endif()
+        string(REGEX REPLACE "^.*-----BEGIN CERTIFICATE-----(.*)-----END CERTIFICATE-----.*$"
+            "\\1" ca_b64 "${pem}")
+        string(REGEX REPLACE "[ \t\r\n]" "" ca_b64 "${ca_b64}")
+        string(SHA256 ca_pin "${ca_b64}")
+        if(NOT ca_pin STREQUAL TADO_ROOT_CA_B64_SHA256)
+            message(FATAL_ERROR "SERVER_MODE=tado: SERVER_CA_PEM ${SERVER_CA_PEM} is not tado's "
+                "root CA (CN=tado RootCA; the pin is the root, never the leaf or the "
+                "intermediate): Base64 SHA-256 ${ca_pin}")
+        endif()
+        message("Provisioning: trust anchor is tado's root CA (pinned)")
     endif()
     string(REPLACE "\r" "" pem "${pem}")
     string(STRIP "${pem}" pem)
@@ -366,6 +449,7 @@ target_compile_definitions(${BINARY} PRIVATE
     ${MCU_FAMILY}
     NET_SERVER_HOST="${NET_SERVER_HOST}"
     NET_SERVER_PORT=${NET_SERVER_PORT}
+    SERVER_MODE_TADO=${SERVER_MODE_TADO_DEF}
     RADIO_TX_ALLOWED=${RADIO_TX_ALLOWED_DEF}
     RADIO_NET_CHANNEL=${RADIO_NET_CHANNEL}
     RADIO_ALLOW_CH26=${RADIO_ALLOW_CH26_DEF}

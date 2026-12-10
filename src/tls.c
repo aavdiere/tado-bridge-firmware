@@ -13,6 +13,7 @@
 #include "log.h"
 #include "provision.h"
 #include "rng.h"
+#include "server_mode.h"
 #include "timebase.h"
 
 #include "lwip/pbuf.h"
@@ -90,6 +91,29 @@ const char *tls_error(int *code) {
     *code = err_code;
     return err_where;
 }
+
+#if SERVER_MODE_TADO
+/* tado's cloud ignores max_fragment_length (docs/direct-cloud-plan.md,
+ * "Stage 0 result, rerun with the stock login"): its records may be up to
+ * 16 KB, although all seen were under 1.5 KB. The receive buffer stays as
+ * it is (MBEDTLS_SSL_IN_CONTENT_LEN, src/tado_mbedtls_config.h; decision of
+ * 2026-12-10, docs/README.md "Project decisions"): mbedTLS refuses a larger
+ * record, -0x7100 if it does not fit the buffer
+ * (vendor/mbedtls/library/ssl_msg.c:2165-2167 from :5122), -0x7200 if its
+ * plaintext is over the limit (:4309-4311). Both also mean other faults
+ * (a malformed record), so the line says either. The connection then fails,
+ * and the session reconnects after its backoff (src/session.c
+ * schedule_retry()). */
+static void log_record_refused(const char *where, int ret) {
+    if (ret == MBEDTLS_ERR_SSL_BAD_INPUT_DATA || ret == MBEDTLS_ERR_SSL_INVALID_RECORD) {
+        LOG("tls: %s: record refused (-0x%04x): larger than the %u-byte receive buffer (the "
+            "cloud ignores max_fragment_length) or malformed; closing, the session reconnects",
+            where,
+            (unsigned)-ret,
+            (unsigned)MBEDTLS_SSL_IN_CONTENT_LEN);
+    }
+}
+#endif
 
 /* --- lwIP callbacks (run inside the net task, from netif input or timers) --- */
 static err_t on_recv(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err) {
@@ -213,7 +237,9 @@ bool tls_setup(void) {
     mbedtls_ssl_conf_ca_chain(&conf, &ca, NULL);
     mbedtls_ssl_conf_rng(&conf, rng_random, NULL);
     /* RFC 6066 4: ask for records of at most 2048 bytes, the smaller buffer
-     * (src/tado_mbedtls_config.h); within the 4 KB receive buffer. */
+     * (src/tado_mbedtls_config.h); within the 4 KB receive buffer. tanoclo
+     * honours it; tado's cloud ignores it (log_record_refused() above), and
+     * mbedTLS then still accepts records up to the 4 KB buffer. */
     ret = mbedtls_ssl_conf_max_frag_len(&conf, MBEDTLS_SSL_MAX_FRAG_LEN_2048);
     if (ret != 0) {
         LOG("tls: max_fragment_length not accepted (-0x%04x)", (unsigned)-ret);
@@ -306,6 +332,9 @@ enum tls_state tls_poll(bool *busy) {
                     LOG("tls: server certificate rejected, verify flags %08lx",
                         (unsigned long)mbedtls_ssl_get_verify_result(&ssl));
                 }
+#if SERVER_MODE_TADO
+                log_record_refused("handshake", ret);
+#endif
                 fail("handshake", ret);
             } else if (rxq != NULL) {
                 *busy = true; /* data waiting: step again at once */
@@ -329,6 +358,9 @@ int tls_read(uint8_t *buf, size_t len) {
     if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
         return 0;
     }
+#if SERVER_MODE_TADO
+    log_record_refused("read", ret);
+#endif
     fail(ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? "closed by server" : "read", ret);
     return -1;
 }

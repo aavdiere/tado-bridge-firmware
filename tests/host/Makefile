@@ -140,6 +140,7 @@ run: $(addprefix $(OUT)/,$(TESTS)) identity-tool
 	./test_upload_tool.sh $(OUT)/test_fwupd $(OUT)/upload-tool || fail=1; \
 	./test_channel_build.sh $(OUT)/channel-build || fail=1; \
 	./test_config_isolation.sh $(OUT)/config-isolation || fail=1; \
+	./test_server_mode.sh $(OUT)/server-mode || fail=1; \
 	if [ $$fail = 0 ]; then echo "host tests: all passed"; else echo "host tests: FAILED"; exit 1; fi
 
 .PHONY: identity-tool

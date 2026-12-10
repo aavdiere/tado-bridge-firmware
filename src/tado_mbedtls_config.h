@@ -98,7 +98,10 @@ void  tls_free(void *p);
  *   the handshake; only its hash would be kept, and nothing needs it.
  * MBEDTLS_SSL_SERVER_NAME_INDICATION: the bench server is an IP address,
  *   and tanoclo's port 988 picks its certificate by client address, not SNI
- *   (tanoclo/ws-server/lib/proxy-manager.js:136-144).
+ *   (tanoclo/ws-server/lib/proxy-manager.js:136-144). tado's cloud
+ *   (SERVER_MODE=tado) needs none either: the same chain with and without
+ *   it, and the same suite, curve and signature as here (stage 0,
+ *   docs/direct-cloud-plan.md), so tado mode adds nothing to this file.
  * MBEDTLS_SSL_SESSION_TICKETS: would let a reconnect skip the P-256 work;
  *   not needed yet (docs/design.md "TLS settings"). */
 

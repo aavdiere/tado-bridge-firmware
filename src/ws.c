@@ -4,6 +4,7 @@
 
 #include "log.h"
 #include "rng.h"
+#include "server_mode.h"
 #include "tls.h"
 #include "ws_ping.h"
 
@@ -23,7 +24,16 @@
  * (src/ws_ping.h). */
 #define UPGRADE_WAIT_MS 10000u
 #define CLOSE_WAIT_MS   2000u
-#define HTTP_HEAD_MAX   512u
+#if SERVER_MODE_TADO
+/* tado's cloud answered a host probe's upgrade with 12 header lines, about
+ * 420 bytes with a permessage-deflate line of about 60 that this client,
+ * offering no extension, should not get [I] (docs/server-api.md "Tado cloud,
+ * serial-only login (#44)", "Retry with long wait"). 512 would leave too
+ * little room; rx holds 2 KB anyway. */
+#define HTTP_HEAD_MAX 1024u
+#else
+#define HTTP_HEAD_MAX 512u
+#endif
 
 /* RFC 6455 5.2 opcodes */
 #define OP_CONT   0x0u
@@ -154,8 +164,12 @@ static void send_upgrade(void) {
         (unsigned char *)accept_expected, sizeof accept_expected, &n, digest, sizeof digest);
     accept_expected[n] = '\0';
 
-    /* HTTP/1.1, not the 1.0 that stock probably sends (docs/server-api.md
-     * "Transport"). Subprotocol "binary": tanoclo/ws-server/lib/proxy-manager.js:197-202. */
+    /* HTTP/1.1, not the 1.0 that stock sends (docs/server-api.md
+     * "Transport", "Stock bridge behaviour"). Subprotocol "binary":
+     * tanoclo/ws-server/lib/proxy-manager.js:197-202, which also upgrades to
+     * tado's cloud this way (stage 0, docs/direct-cloud-plan.md). Host
+     * without port: right for 443 (tado mode, RFC 7230 5.4); tanoclo on 988
+     * accepts it as well (bench, P4). */
     int len      = snprintf((char *)tx,
                             sizeof tx,
                             "GET %s HTTP/1.1\r\n"

@@ -10,6 +10,7 @@
 #include "image_desc.h"
 #include "log.h"
 #include "radio.h"
+#include "server_mode.h"
 #include "spi1.h"
 #include "timebase.h"
 #include "watchdog.h"
@@ -70,8 +71,13 @@ int main(void) {
         build_id,
         build_id_dirty ? ", tree dirty" : "",
         build_id_from);
+#if SERVER_MODE_TADO
+    LOG("tado-bridge: Ethernet with lwIP (DHCP, DNS), PA3 entropy and CTR_DRBG, TLS and "
+        "WebSocket to TADO'S CLOUD directly (SERVER_MODE=tado)");
+#else
     LOG("tado-bridge: Ethernet with lwIP (DHCP, DNS), PA3 entropy and CTR_DRBG, TLS and "
         "WebSocket to tanoclo");
+#endif
     LOG("image: %lu bytes at %08lx, VTOR %08lx",
         (unsigned long)image_size(),
         (unsigned long)FWIMG_APP_BASE,
