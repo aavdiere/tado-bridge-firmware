@@ -21,16 +21,30 @@ counted. A frame of ours on 26 within 20 us of a channel-16 frame and
 fc) and listed, not alerted. Any other frame of ours on 26 writes a line
 "ALERT CH26 <UTC>" to the summary, kept in every later rewrite.
 
+Pairing (P10, any device): every CRC-OK frame on channel 16 whose source
+address was not seen before on 16 in this watch (bridge and, if set, the
+spare count as known) is listed once as a NEW SOURCE, with its first-segment
+frame types, level, its frame count on channel 26 (a stock-network member
+shows up there) and whether our beacon answered it. The summary shows a short
+hash per address; the full addresses go only to joiners.csv in --dir.
+An Enhanced Beacon is sealed from byte 16 on, so only the first 3 bytes of
+its source are clear: a beacon counts as the bridge's when those 3 match.
+Every enh-beacon of ours on 16 is paired with the last beacon request on 16
+before it (within 50 ms): gap = request CRC end -> beacon preamble start,
+accepted 2400-7400 us.
+
 Timing: demod.py sync fits at 576 kS/s (decim 5, 1.736 us per sample),
 well under 1 us; UTC from segcap's host-time log, good to tens of ms.
 
   python3 -I tools/sdr/watch26.py --dir ~/ib01-captures/p81/stage4-sdr \\
       --cmake config/local.cmake
+  (P10 stage 3: --dir ~/ib01-captures/p10/s3-sdr)
 """
 import argparse
 import collections
 import csv
 import datetime
+import hashlib
 import os
 import re
 import subprocess
@@ -55,15 +69,17 @@ P = os.path.join(D, a.prefix)
 
 
 def wire(txt, key):
-    m = re.search(key + r'\s+"?([0-9A-Fa-f:\- ]+)"?\s*\)', txt)
+    m = re.search(r'set\(\s*' + key + r'\s+"?([0-9A-Fa-f:\- ]+)"?\s*\)', txt)
+    if m is None:
+        return None
     e = re.sub(r"[: -]", "", m.group(1)).lower()
     return "".join(e[i:i + 2] for i in range(14, -2, -2))
 
 
 txt = open(os.path.expanduser(a.cmake)).read()
 BR, SP = wire(txt, "BRIDGE_EUI64"), wire(txt, "PAIR_TARGET_EUI64")
-short = lambda w: w[2:4] + w[0:2]
-BR_S, SP_S = short(BR), short(SP)
+short = lambda w: w[2:4] + w[0:2] if w else None
+BR_S, SP_S = short(BR), short(SP)        # SP is None when PAIR_TARGET_EUI64 is not set
 BR_ADDR = {BR, BR_S}
 
 
@@ -91,6 +107,10 @@ def load(k):
             r["t"] = r["t_sync"] + k * a.seg_s
             r["ok"] = r["crc_ok"] == "True"
             r["seg"] = k
+            if r["type"] == "enh-beacon" and r["src"]:
+                # sealed from byte 16 on: only the source's first 3 bytes are clear
+                # (docs/radio-runtime.md, "Transmit gate"); 8-byte parse is wrong
+                r["src"] = BR if r["src"][:6] == BR[:6] else "beacon-clear3-" + r["src"][:6]
             rows.append(r)
     rows.sort(key=lambda r: r["t"])
     return rows
@@ -139,11 +159,11 @@ def analyse():
                 dt = (g[i + 1]["t"] - g[i]["t"]) * 1e6
                 steps.append(dt / max(1, round(dt / 4020.0)))
             m = median(steps)
-            to_spare = any(r["dst"] == SP_S for r in g)
+            to_spare = SP_S is not None and any(r["dst"] == SP_S for r in g)
             j = idx[id(g[-1])] + 1
             nxt = ok[j] if j < len(ok) and ok[j]["t_pre"] - g[-1]["t_end"] + (ok[j]["seg"] - g[-1]["seg"]) * a.seg_s < 0.02 else None
             nxt_src = nxt["src"] if nxt is not None and nxt["type"] not in ("enh-ack", "wake-up") else None
-            if nxt_src and nxt_src not in BR_ADDR and nxt_src != SP:
+            if nxt_src and nxt_src not in BR_ADDR and (SP is None or nxt_src != SP):
                 ours_by_step = False          # followed by another sender's frame: not our train
             else:
                 ours_by_step = m is not None and len(g) >= 5 and abs(m - a.step_us) <= 15
@@ -189,7 +209,46 @@ def analyse():
     if br_off is not None:
         offm = [r for r in res[26]["stock"] if abs(r["off_hz"] - br_off) <= 1500]
     res["br_off"], res["offm"] = br_off, offm
+    res["new"], res["beacons"] = joiners()
     return res
+
+
+def tag(src):
+    return "dev-" + hashlib.sha256(src.encode()).hexdigest()[:6]
+
+
+def joiners():
+    ok16 = [r for r in state["rows"][16] if r["ok"]]
+    src26 = collections.Counter(r["src"] for r in state["rows"][26] if r["ok"] and r["src"])
+    known = set(BR_ADDR) | ({SP} if SP else set())
+    first = {}
+    for r in ok16:
+        s = r["src"]
+        if s and s not in known and s not in first:
+            first[s] = r
+    beacons = []
+    reqs = [r for r in ok16 if r["type"] == "beacon-req"]
+    for b in ok16:
+        if b["type"] != "enh-beacon" or b["src"] not in BR_ADDR:
+            continue
+        bt = b["t_pre"] + b["seg"] * a.seg_s
+        prev = [q for q in reqs if 0 <= bt - (q["t_end"] + q["seg"] * a.seg_s) < 0.05]
+        if prev:
+            q = prev[-1]
+            gap = (bt - (q["t_end"] + q["seg"] * a.seg_s)) * 1e6
+            beacons.append(dict(b=b, req=q, gap=gap, okgap=2400 <= gap <= 7400, to_req=(b["dst"] == q["src"])))
+        else:
+            beacons.append(dict(b=b, req=None, gap=None, okgap=False, to_req=False))
+    new = []
+    for s, r in sorted(first.items(), key=lambda kv: kv[1]["t"]):
+        mine = [x for x in ok16 if x["src"] == s]
+        seg_types = collections.Counter(x["type"] for x in mine if x["seg"] == r["seg"])
+        answered = [bb for bb in beacons if bb["b"]["dst"] == s]
+        new.append(dict(src=s, r=r, n=len(mine), seg_types=seg_types, n26=src26[s],
+                        rssi=median([x["rssi_dbfs"] for x in mine]), off=median([x["off_hz"] for x in mine]),
+                        beacons=answered,
+                        to_br=sum(1 for x in mine if x["dst"] in BR_ADDR)))
+    return new, beacons
 
 
 def write_summary(res, note=""):
@@ -229,12 +288,43 @@ def write_summary(res, note=""):
             L.append(f"  offset-match ch26 {utc(r['t'])} {r['type']} {r['rssi_dbfs']:.1f} dBFS off {r['off_hz']:+.0f} Hz")
         for r in res[26]["to_br"][:20]:
             L.append(f"  to-bridge ch26 {utc(r['t'])} {r['type']} {r['rssi_dbfs']:.1f} dBFS")
+        L.append("spare's role from PAIR_TARGET_EUI64: " + ("set" if SP else "not set (spare counts as a new source)"))
+        L.append(f"NEW SOURCES ON CH16 (CRC-OK, source not seen before on 16 in this watch): {len(res['new'])}"
+                 " (full addresses in joiners.csv)")
+        for j in res["new"]:
+            r = j["r"]
+            bs = "; ".join(f"beacon {utc(bb['b']['t'])} gap {bb['gap']:.0f} us {'OK' if bb['okgap'] else 'OUT OF 2400-7400'}"
+                           if bb["gap"] is not None else f"beacon {utc(bb['b']['t'])} no request within 50 ms"
+                           for bb in j["beacons"]) or "no beacon of ours to it"
+            L.append(f"  seg {r['seg']:03d} {utc(r['t'])} {tag(j['src'])} first {r['type']} {r['rssi_dbfs']:.1f} dBFS "
+                     f"off {j['off']:+.0f} Hz; frames on 16 {j['n']} (first segment {dict(j['seg_types'])}), "
+                     f"to the bridge {j['to_br']}; on ch26 {j['n26']}; {bs}")
+        L.append(f"OUR BEACONS ON CH16: {len(res['beacons'])}; gap = request CRC end -> beacon preamble start, "
+                 "accept 2400-7400 us; out of range or unmatched: "
+                 f"{sum(1 for bb in res['beacons'] if not bb['okgap'])}")
+        for bb in res["beacons"]:
+            b = bb["b"]
+            if bb["gap"] is None:
+                L.append(f"  {utc(b['t'])} beacon seq {b['seq']} to {tag(b['dst'])}: NO beacon request within 50 ms before it")
+            else:
+                L.append(f"  {utc(b['t'])} beacon seq {b['seq']} to {tag(b['dst'])} gap {bb['gap']:.1f} us "
+                         f"{'OK' if bb['okgap'] else 'OUT OF RANGE'}{'' if bb['to_req'] else ' (dst is not the requester)'}")
+        nb = collections.Counter(bb["b"]["seg"] for bb in res["beacons"])
+        nq = collections.Counter(r["seg"] for r in state["rows"][16] if r["ok"] and r["type"] == "beacon-req")
+        nn = collections.Counter(j["r"]["seg"] for j in res["new"])
         per = collections.Counter((r["seg"], 16) for r in res[16]["ours"])
         per.update((r["seg"], 26) for r in res[26]["real"])
         st = collections.Counter(r["seg"] for r in res[26]["stock"])
-        L.append("per segment (5 min): seg start-UTC ours16 ours26 stock26")
+        L.append("per segment (5 min): seg start-UTC ours16 ours26 stock26 new16 breq16 beacon16")
         for k in state["segs"]:
-            L.append(f"  {k:03d} {utc(k * a.seg_s)} {per[(k, 16)]:5d} {per[(k, 26)]:5d} {st[k]:6d}")
+            L.append(f"  {k:03d} {utc(k * a.seg_s)} {per[(k, 16)]:5d} {per[(k, 26)]:5d} {st[k]:6d} "
+                     f"{nn[k]:5d} {nq[k]:6d} {nb[k]:8d}")
+        with open(os.path.join(D, "joiners.csv.tmp"), "w") as f:
+            f.write("tag,first_utc,segment,src_wire_order,first_type,frames16,frames26,rssi_dbfs,off_hz\n")
+            for j in res["new"]:
+                f.write(f"{tag(j['src'])},{utc(j['r']['t'])},{j['r']['seg']},{j['src']},{j['r']['type']},"
+                        f"{j['n']},{j['n26']},{j['rssi']:.1f},{j['off']:.0f}\n")
+        os.replace(os.path.join(D, "joiners.csv.tmp"), os.path.join(D, "joiners.csv"))
     tmp = os.path.join(D, a.summary + ".tmp")
     with open(tmp, "w") as f:
         f.write("\n".join(L) + "\n")
