@@ -26,7 +26,10 @@
 /* No MBEDTLS_HAVE_TIME: the bridge has no clock until the server sends the
  * time, and that needs TLS first. So certificate validity dates are not
  * checked (x509_crt.c checks them only with MBEDTLS_HAVE_TIME_DATE). The
- * bench certificates run to 2046 (docs/test-bench.md "Bench certificate"). */
+ * bench certificates run to 2046 (docs/test-bench.md "Bench certificate").
+ * Tado mode (SERVER_MODE=tado, #46) checks expiry itself, against the
+ * cloud's time from an earlier session of the boot (src/tls.c
+ * verify_expiry()). */
 
 /* All allocations from the FreeRTOS heap (src/tls.c), not newlib malloc:
  * docs/build.md P1 "Heap and malloc". */

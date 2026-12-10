@@ -15,6 +15,10 @@
 #include "rng.h"
 #include "server_mode.h"
 #include "timebase.h"
+#if SERVER_MODE_TADO
+#include "cloud_guard.h"
+#include "session.h"
+#endif
 
 #include "lwip/pbuf.h"
 #include "lwip/tcp.h"
@@ -112,6 +116,39 @@ static void log_record_refused(const char *where, int ret) {
             (unsigned)-ret,
             (unsigned)MBEDTLS_SSL_IN_CONTENT_LEN);
     }
+}
+
+/* Certificate expiry in tado mode (#46; plan gap 4, docs/direct-cloud-plan.md).
+ * mbedTLS checks no dates here (no MBEDTLS_HAVE_TIME_DATE,
+ * src/tado_mbedtls_config.h): the bridge has no RTC, and its time comes from
+ * the cloud's GET time after the handshake. So from the second connection of
+ * a boot on, each certificate of the chain, the pinned root included, must
+ * not have expired at the time the cloud gave in an earlier session
+ * (src/session.h session_unix_time()); the first connection after a restart
+ * is not checked. Expiry only, why: cloud_guard_expired(). Called by mbedTLS
+ * for each certificate of the verified chain (mbedtls_ssl_conf_verify());
+ * an expired one fails the handshake with flag MBEDTLS_X509_BADCERT_EXPIRED
+ * (tls_poll() logs the flags), and the session tries again after its
+ * backoff. */
+static int verify_expiry(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags) {
+    (void)ctx;
+    uint32_t                 now;
+    const mbedtls_x509_time *t = &crt->valid_to;
+    if (session_unix_time(&now)
+        && cloud_guard_expired(t->year, t->mon, t->day, t->hour, t->min, t->sec, now)) {
+        *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
+        LOG("tls: certificate at depth %d expired %04d-%02d-%02d %02d:%02d:%02d UTC, before the "
+            "time the cloud gave in an earlier session (unix %lu): refused",
+            depth,
+            t->year,
+            t->mon,
+            t->day,
+            t->hour,
+            t->min,
+            t->sec,
+            (unsigned long)now);
+    }
+    return 0;
 }
 #endif
 
@@ -245,6 +282,11 @@ bool tls_setup(void) {
         LOG("tls: max_fragment_length not accepted (-0x%04x)", (unsigned)-ret);
         return false;
     }
+#if SERVER_MODE_TADO
+    mbedtls_ssl_conf_verify(&conf, verify_expiry, NULL);
+    LOG("tls: certificate expiry checked against the cloud's time from the second connection "
+        "of a boot on, not on the first (no clock before it)");
+#endif
     configured = true;
     return true;
 #endif
