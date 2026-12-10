@@ -9,6 +9,7 @@
 #include "pair_found.h"
 #include "relay.h"
 #include "txgate.h"
+#include "zone.h"
 
 #include "test.h"
 #include "vectors_freedo.h"
@@ -565,6 +566,155 @@ static void test_repair_anchor(uint32_t *now_ms) {
     CHECK(!link_pair_frames_queued());
 }
 
+/* Zone plane (#65): a member's CON PUT z/s to our own context-0 address
+ * gets an empty 2.04 under context 0 as an ordinary downlink; nothing of it
+ * goes to the server; a non-member, a NON, another node's address and a
+ * MAC retransmission get none. Every not-relayed datagram leaves a note
+ * for its log line. */
+static size_t zone_push(uint8_t       *f,
+                        const uint8_t *src,
+                        uint8_t        seq,
+                        uint8_t        type,
+                        uint16_t       mid,
+                        const uint8_t *dst_iid) {
+    static const uint8_t tok[2] = {0x77, 0x88};
+    uint8_t              c[64];
+    struct coap_writer   w;
+    coap_begin(&w, c, sizeof c, type, COAP_PUT, mid, tok, sizeof tok);
+    coap_option(&w, COAP_OPT_URI_PATH, "z", 1);
+    coap_option(&w, COAP_OPT_URI_PATH, "s", 1);
+    uint8_t cf = COAP_CF_OCTET_STREAM;
+    coap_option(&w, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    coap_option(&w, 15u, "lid=1", 5);
+    static const uint8_t body[] = {0x62, 0x40, 0x01, 0x00};
+    coap_payload(&w, body, sizeof body);
+    CHECK(!w.overflow);
+    uint8_t dg[LOWPAN_FRAME_MAX];
+    size_t  dl;
+    if (dst_iid) {
+        /* Destination IID inline (DAM 1), source elided. */
+        dl     = 0;
+        dg[dl++] = 0x7E;
+        dg[dl++] = 0xF5;
+        dg[dl++] = 0x00;
+        memcpy(dg + dl, dst_iid, 8);
+        dl += 8;
+        dg[dl++] = 0xF0;
+        dg[dl++] = 0xC0;
+        dg[dl++] = 0x01;
+        dg[dl++] = 0x16;
+        dg[dl++] = 0x33;
+        dg[dl++] = 0;
+        dg[dl++] = 0;
+        memcpy(dg + dl, c, w.len);
+        dl += w.len;
+    } else {
+        dl = lowpan_build_udp_ctx0(dg, sizeof dg, src, own, 0xC001, 5683, c, w.len);
+    }
+    return mac_build_data(&key, f, MAC_FRAME_MAX, false, seq, own, src, seq, dg, dl);
+}
+
+static void test_zone(uint32_t *now_ms) {
+    static const uint8_t zdev[8] = {0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xC5, 0x1B, 0x00};
+    static uint8_t       f[MAC_FRAME_MAX], out[RELAY_MSG_MAX];
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 7000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    uint32_t q0 = link_stats()->zone_acks_queued;
+
+    /* Not a member yet (no uplink relayed this boot): logged, no answer. */
+    size_t n = zone_push(f, zdev, 0x40, COAP_CON, 0x1234, NULL);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    const struct zone_note *zn = link_zone_note();
+    CHECK(zn != NULL);
+    if (zn) {
+        CHECK_EQ(zn->verdict, ZONE_NOT_MEMBER);
+        CHECK_EQ(zn->mid, 0x1234);
+    }
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+    CHECK_EQ(link_uplink_peek(out, sizeof out), 0);
+
+    /* Its uplink to the server makes it a member. */
+    static const uint8_t up[] = {0x40, 0x02, 0x55, 0x66, 0xB1, 'x'};
+    uint8_t              dg[LOWPAN_FRAME_MAX];
+    size_t dl = lowpan_build_udp_ll(dg, sizeof dg, zdev, own, 5683, 5683, up, sizeof up);
+    n         = mac_build_data(&key, f, MAC_FRAME_MAX, false, 0x41, own, zdev, 0x41, dg, dl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED);
+    CHECK(link_zone_note() == NULL);
+    link_uplink_pop();
+
+    /* The push again (a CoAP retransmission: new seq, same MID): answered. */
+    n = zone_push(f, zdev, 0x42, COAP_CON, 0x1234, NULL);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    zn = link_zone_note();
+    CHECK(zn != NULL && zn->verdict == ZONE_QUEUED && zn->answer_id == 0xFFF0u);
+    CHECK_EQ(link_stats()->zone_acks_queued, q0 + 1u);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 1u);
+    CHECK_EQ(link_uplink_peek(out, sizeof out), 0); /* not for the server */
+    /* Its MAC retransmission (same seq, same datagram): no second answer. */
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms + 50u), LINK_RX_DUPLICATE);
+    CHECK(link_zone_note() == NULL);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 1u);
+
+    /* It goes out as a Data frame to the device: ACK 2.04, context 0. */
+    unsigned d0 = n_data;
+    run_ms(now_ms, 1500);
+    CHECK(n_data > d0);
+    struct mac_data d;
+    uint8_t         plain[MAC_FRAME_MAX];
+    CHECK_EQ(mac_open_data(&key, last_data, last_data_len, plain, sizeof plain, &d), MAC_OPEN_OK);
+    CHECK_MEM(last_data + 3, zdev, 8);
+    static const uint8_t ack[] = {0x62, 0x44, 0x12, 0x34, 0x77, 0x88, 0xC1, 42};
+    uint8_t              want[ZONE_ACK_MAX];
+    size_t wl = lowpan_build_udp_ctx0(want, sizeof want, own, zdev, 5683, 0xC001, ack, sizeof ack);
+    CHECK_EQ(d.dgram_len, wl);
+    CHECK_MEM(d.dgram, want, wl);
+    run_ms(now_ms, 15000); /* its retries end: nothing answers in this port */
+
+    /* A NON push, and a CON to another node's context-0 address: none. */
+    n = zone_push(f, zdev, 0x43, COAP_NON, 0x1235, NULL);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_CON);
+    uint8_t other_iid[8];
+    lowpan_iid_from_wire(dev, other_iid);
+    n = zone_push(f, zdev, 0x44, COAP_CON, 0x1236, other_iid);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_OWN);
+    /* Our own IID inline: answered, with the next id. */
+    uint8_t own_iid[8];
+    lowpan_iid_from_wire(own, own_iid);
+    n = zone_push(f, zdev, 0x45, COAP_CON, 0x1237, own_iid);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_QUEUED
+          && link_zone_note()->answer_id == 0xFFF1u);
+    CHECK_EQ(link_stats()->zone_acks_queued, q0 + 2u);
+    CHECK_EQ(link_uplink_peek(out, sizeof out), 0);
+
+    /* The job pool full: no answer, counted (the device sends it again). */
+    run_ms(now_ms, 20000);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+    for (unsigned i = 0; i < CSL_JOB_POOL; i++) {
+        CHECK(csl_enqueue_data(dev, dg, dl, (uint16_t)i, 0, CSL_KEY_NETWORK));
+    }
+    uint32_t dropped = link_stats()->zone_acks_dropped;
+    n                = zone_push(f, zdev, 0x46, COAP_CON, 0x1238, NULL);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_QUEUE_FULL);
+    CHECK_EQ(link_stats()->zone_acks_dropped, dropped + 1u);
+    link_set_key(sim_pan, v_key.p, 9000, UINT32_MAX); /* drops the queue */
+
+    /* A Router Solicitation is not relayed either: its note says so. */
+    static const uint8_t rs[] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    dl = sizeof rs;
+    n  = mac_build_data(&key, f, MAC_FRAME_MAX, false, 0x47, own, zdev, 0x47, rs, dl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_UDP);
+    /* Any other frame clears it. */
+    CHECK_EQ(link_on_frame(f, n, false, now_us, *now_ms), LINK_RX_BAD_CRC);
+    CHECK(link_zone_note() == NULL);
+}
+
 static void test_from_network(void) {
     static const bool want[LINK_RX_COUNT] = {
         [LINK_RX_BAD_CRC]       = false,
@@ -743,5 +893,6 @@ int main(void) {
     test_pairing(&now_ms);
     test_repair_anchor(&now_ms);
     test_from_network();
+    test_zone(&now_ms);
     return TEST_REPORT("test_link");
 }

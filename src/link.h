@@ -92,8 +92,16 @@ struct link_stats {
     uint32_t down_queued, down_refused, down_full;
     uint32_t ra_queued, rs_seen;
     uint32_t ra_pairs_queued, beacons_sent, beacons_dropped, dpair_queued;
+    uint32_t zone_acks_queued, zone_acks_dropped; /* answers to zone pushes (#65) */
 };
 const struct link_stats *link_stats(void);
+
+/* Radio task, after link_on_frame() returned LINK_RX_NOT_RELAYED: the
+ * datagram described for its log line, with what was done about it (a
+ * zone push to our own context-0 address answered with an empty 2.04,
+ * src/zone.h, #65). NULL if the frame left no such datagram. */
+struct zone_note;
+const struct zone_note *link_zone_note(void);
 
 /* Radio task: every report of the coordinator (csl_port_report()). */
 void link_on_report(const struct csl_report *r);

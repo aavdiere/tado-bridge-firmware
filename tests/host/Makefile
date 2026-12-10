@@ -31,7 +31,7 @@ test_lowpan_SRCS := lowpan.c mac.c ccm.c
 test_txgate_SRCS := txgate.c mac.c ccm.c
 test_csl_SRCS := csl.c txgate.c mac.c ccm.c
 test_relay_SRCS := relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
-test_link_SRCS := link.c pair.c pair_found.c pair_remote.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
+test_link_SRCS := link.c zone.c members.c pair.c pair_found.c pair_remote.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
 # The zone plane (#65): the decision whether a device's context-0 push gets
 # the bridge's empty 2.04, the answer's bytes against freedo's
 # BuildContextAck, and the log line.

@@ -16,6 +16,7 @@
 #include "log.h"
 #include "mac.h"
 #include "timebase.h"
+#include "zone.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -561,6 +562,14 @@ static void frame_done(void) {
         len > 2 ? mac[2] : 0,
         link_rx_name[what],
         acked ? ", acked" : "");
+    /* A datagram not relayed (#65): what it was and whether it was answered.
+     * No address, payload, token or key (src/zone.h). */
+    const struct zone_note *zn = link_zone_note();
+    if (zn) {
+        static char zt[ZONE_TEXT_MAX]; /* radio task only; off its stack */
+        zone_note_text(zn, zt, sizeof zt);
+        LOG("rx: dgram not relayed: %s", zt);
+    }
 }
 
 /* Drain the RX FIFO (radio-runtime.md "Receive", freedo .ino:772-816). Never

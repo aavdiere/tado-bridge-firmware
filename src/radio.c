@@ -249,14 +249,16 @@ static void log_minute(void) {
         lbt_rssi_seen = false;
     }
     LOG("link: totals: to server %lu, dup %lu, mic fail %lu, dropped %lu, downlinks %lu refused "
-        "%lu, RA %lu",
+        "%lu, RA %lu, zone acks %lu dropped %lu",
         (unsigned long)ls->rx[LINK_RX_FORWARDED],
         (unsigned long)ls->rx[LINK_RX_DUPLICATE],
         (unsigned long)ls->rx[LINK_RX_MIC_FAIL],
         (unsigned long)ls->rx[LINK_RX_DROPPED],
         (unsigned long)ls->down_queued,
         (unsigned long)(ls->down_refused + ls->down_full),
-        (unsigned long)ls->ra_queued);
+        (unsigned long)ls->ra_queued,
+        (unsigned long)ls->zone_acks_queued,
+        (unsigned long)ls->zone_acks_dropped);
     const struct pair_stats *ps = pair_stats();
     if (ps->windows) {
         LOG("pair: 60 s: beacons sent %lu, not sent: end not live %lu, busy %lu, late %lu, failed "

@@ -114,6 +114,11 @@ struct relay_uplink {
     uint16_t       port;     /* its UDP source port */
     const uint8_t *coap; /* in d's buffer or in the reassembly buffer: use before the next call */
     size_t         coap_len;
+    /* The whole datagram (reassembled if it came in fragments), likewise;
+     * set for RELAY_UP_FORWARD, RELAY_UP_NOT_OURS and RELAY_UP_NOT_UDP,
+     * for the zone plane and its log line (src/zone.h, #65). */
+    const uint8_t *dgram;
+    size_t         dgram_len;
 };
 
 /* One decrypted unicast Data frame addressed to us. */

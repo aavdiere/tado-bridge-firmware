@@ -414,6 +414,7 @@ add_executable(${BINARY}
     ../src/msgq.c
     ../src/relay.c
     ../src/link.c
+    ../src/zone.c
     ../src/pair.c
     ../src/pair_remote.c
     ../src/pair_found.c

@@ -3,10 +3,13 @@
 
 #include "csl.h"
 #include "lowpan.h"
+#include "members.h"
 #include "msgq.h"
 #include "pair.h"
 #include "pair_found.h"
 #include "relay.h"
+#include "txgate.h"
+#include "zone.h"
 
 #include "mbedtls/platform_util.h"
 
@@ -98,10 +101,27 @@ static volatile uint32_t router_gw, router_dns; /* written by the net task */
 static uint32_t          ra_due_ms, ra_last_ms, heard_ms;
 static bool              ra_armed, ra_sent_once, heard;
 
-/* Datagram ids of the link's own frames, above the relay's (relay.h). */
-#define ID_RA    0xFFFFu
-#define ID_DPAIR 0xFFFEu
+/* Datagram ids of the link's own frames, above the relay's (relay.h). The
+ * zone answers (#65) take one of their own each, in turn, so that a failed
+ * one takes no other queued with it (csl_enqueue_data()). */
+#define ID_RA         0xFFFFu
+#define ID_DPAIR      0xFFFEu
+#define ID_ZONE_FIRST 0xFFF0u
+#define ID_ZONE_LAST  0xFFFDu
 _Static_assert(ID_DPAIR > RELAY_ID_LAST, "d/pair id not used by the relay");
+_Static_assert(ID_ZONE_FIRST > RELAY_ID_LAST && ID_ZONE_LAST < ID_DPAIR, "zone ids are the link's");
+
+/* The devices of our network, as the radio task knows them (#65): the same
+ * evidence as the net task's set (src/members.h), fed here at the same
+ * events: an uplink queued for the server, a joiner paired. A zone push is
+ * answered only for a member. Radio task only. */
+static struct members members;
+
+/* The last frame's datagram that was not relayed, for its log line
+ * (link_zone_note()), and the next zone answer's datagram id. */
+static struct zone_note zone_last;
+static bool             zone_last_valid;
+static uint16_t         zone_next_id = ID_ZONE_FIRST;
 
 /* The Enhanced Beacon prepared for the last Beacon Request of the window's
  * target, and that request's header. */
@@ -116,6 +136,8 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
         memcpy(own, own_wire, MAC_EUI_LEN);
     }
     relay_init(&relay, own);
+    members_init(&members);
+    zone_last_valid = false;
     pair_init();
     beacon_len = 0;
     link_clear_key();
@@ -232,6 +254,50 @@ static enum link_rx on_pairing(bool rs, uint32_t now_ms) {
     return LINK_RX_PAIRING;
 }
 
+/* A datagram of a device that is not relayed (#65, src/zone.h): described
+ * for the log line, and a zone push to our own context-0 address answered
+ * with an empty 2.04. Runs in frame_done() (src/radio_rx.c), after the
+ * Enhanced ACK of this frame went out from the CRC-OK interrupt: nothing
+ * here is on that path or delays it. The answer is an ordinary downlink:
+ * queued with the coordinator, which sends it on the device's next sample
+ * behind a wake-up train, through the transmit gate like every frame. */
+static void zone_datagram(const struct mac_data *d, const struct relay_uplink *up) {
+    uint8_t ll[16];
+    relay_ipv6_from_wire(d->src, ll);
+    zone_inspect(up->dgram, up->dgram_len, d->src, own, members_has(&members, ll), &zone_last);
+    zone_last_valid = true;
+    if (zone_last.verdict != ZONE_ANSWER) {
+        return;
+    }
+#if TXGATE_NET_ON_PROTECTED
+    /* Channel-26 build: the named spare only, as relay_downlink(). */
+    if (!txgate_unicast_allowed(d->src)) {
+        zone_last.verdict = ZONE_NOT_PEER;
+        return;
+    }
+#endif
+    uint8_t pkt[ZONE_ACK_MAX];
+    size_t  n = zone_build_ack(&zone_last, own, d->src, pkt, sizeof pkt);
+    if (n == 0) {
+        zone_last.verdict = ZONE_BUILD_FAILED;
+        return;
+    }
+    uint16_t id = zone_next_id;
+    if (!csl_enqueue_data(d->src, pkt, n, id, 0, CSL_KEY_NETWORK)) {
+        zone_last.verdict = ZONE_QUEUE_FULL;
+        stats.zone_acks_dropped++;
+        return;
+    }
+    zone_next_id        = id < ID_ZONE_LAST ? (uint16_t)(id + 1u) : (uint16_t)ID_ZONE_FIRST;
+    zone_last.verdict   = ZONE_QUEUED;
+    zone_last.answer_id = id;
+    stats.zone_acks_queued++;
+}
+
+const struct zone_note *link_zone_note(void) {
+    return zone_last_valid ? &zone_last : NULL;
+}
+
 static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
     if (len < MAC_HDR_LEN || memcmp(frame + 3, own, MAC_EUI_LEN) != 0) {
         return LINK_RX_NOT_FOR_US;
@@ -267,17 +333,22 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                     bool    hk = pair_net_key(k);
                     (void)pair_found_post(up.ipv6, hk ? k : NULL);
                     mbedtls_platform_zeroize(k, sizeof k);
+                    members_heard(&members, up.ipv6, now_ms);
                     return LINK_RX_PAIRED;
                 }
                 case PAIR_REPLY_OTHER:
+                    zone_datagram(&d, &up);
                     return LINK_RX_NOT_RELAYED;
                 case PAIR_REPLY_NONE:
                     break;
             }
             uint8_t hdr[RELAY_HDR_LEN];
             relay_frame_header(hdr, up.ipv6, up.port, up.coap_len);
-            return msgq_put(&up_q, hdr, sizeof hdr, up.coap, up.coap_len) ? LINK_RX_FORWARDED
-                                                                          : LINK_RX_DROPPED;
+            if (!msgq_put(&up_q, hdr, sizeof hdr, up.coap, up.coap_len)) {
+                return LINK_RX_DROPPED;
+            }
+            members_heard(&members, up.ipv6, now_ms);
+            return LINK_RX_FORWARDED;
         }
         case RELAY_UP_HELD:
             return LINK_RX_HELD;
@@ -287,6 +358,10 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
             if (is_router_solicitation(d.dgram, d.dgram_len)) {
                 solicit(now_ms);
             }
+            zone_datagram(&d, &up);
+            return LINK_RX_NOT_RELAYED;
+        case RELAY_UP_NOT_OURS:
+            zone_datagram(&d, &up);
             return LINK_RX_NOT_RELAYED;
         default:
             return LINK_RX_NOT_RELAYED;
@@ -373,7 +448,8 @@ bool link_rx_from_network(enum link_rx r) {
 
 enum link_rx
 link_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us, uint32_t now_ms) {
-    enum link_rx r = LINK_RX_OTHER;
+    enum link_rx r  = LINK_RX_OTHER;
+    zone_last_valid = false;
     /* The coordinator sees every frame while it waits for an Enhanced ACK:
      * a bad CRC there may be the ACK, damaged. */
     bool taken = csl_on_frame(frame, len, crc_ok, end_us);
