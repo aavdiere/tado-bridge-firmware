@@ -2,7 +2,7 @@
 
 Master list of what is still required. Details and citations are in `hardware.md`, `server-api.md` and `radio.md`. `wiki/` means `Tado_Hardware_Teardown.wiki/`.
 
-## Status (2026-12-07)
+## Status (2026-12-10)
 
 Enough is known to start building. What remains is gathered during the build:
 
@@ -14,7 +14,7 @@ Enough is known to start building. What remains is gathered during the build:
 3e. **Own PAN ID (#43, 2026-11-23):** answered, closed [V]: the spare accepts only PAN `0xABCD`; fixed PAN kept, gate rule 7 and the record-sourced PAN stay; stock devices cannot be spared from our broadcast wake trains this way (row 33, `pan43-results.md`).
 3d. **Crystal offset (#11, row 7):** decided by the owner 2026-11-20: no per-unit trim; a run-time drift warning at 15 kHz instead, built and host-tested; closed 2026-11-21. The 60 s report line "our network N frames, mean +H Hz" is verified on the bench [V] (mean about +4.8 kHz, far below 15 kHz); triggering the warning would need test-only code, which the no-test-code rule forbids (`docs/README.md`, 2026-11-11), so it stays host-tested only [D] (`radio-runtime.md`, "Frequency offset warning (#11)").
 3f. **P8 (2026-11-24):** done, #32, #33, #34 closed, milestones P8 and P5 closed.
-3g. **P8.1 (#44, 2026-11-24):** stage 0 stopped at the gate: the tado cloud stayed silent to a serial-only auth/key (four probe variants, 190 s waits; `docs/direct-cloud-plan.md`). Owner decision 2026-12-07: capture a stock bridge's uplink through the proxy by running the stock firmware (stage P8.2, `docs/stock-capture-plan.md`, #50-#59; capture C is #56). #45-#49 wait. P8.2 steps 0-3 (#50-#53) done 2026-12-07: stock image running on the bench bridge (`docs/stock-capture-results.md`). **Captures A and B (#54, #55) done 2026-12-07 [V]:** the cloud accepts the bench bridge's stock login, `POST auth/token` with TLV 0x0260 + TLV 0x0007 (16 B, per device), with no `auth/key`; our serial-only `auth/key` explains the silence of #44 (`server-api.md`, "Stock bridge behaviour"). **Capture C (#56) done 2026-12-08 [V]** (owner approval "Do C", 15 min): the cloud accepted the stock login, sent only `d/rfkey` and three close-pairing requests, nothing firmware-related; the stock bridge relays server requests to a sleeping device with MID and token unchanged (`stock-capture-results.md`, "Capture C (#56)"). **Step 6 (#58) done 2026-12-09 [V]:** bench bridge back on our firmware (bootloader `ed7fce09`, app `71c9d0cc`), external flash restored, pairing on channel 16 worked, nothing of ours on channel 26 (`stock-capture-results.md`, "Step 6 (#58)"). Next: step 7 (#59), remaining items.
+3g. **P8.1 (#44, 2026-11-24):** stage 0 stopped at the gate: the tado cloud stayed silent to a serial-only auth/key (four probe variants, 190 s waits; `docs/direct-cloud-plan.md`). Owner decision 2026-12-07: capture a stock bridge's uplink through the proxy by running the stock firmware (stage P8.2, `docs/stock-capture-plan.md`, #50-#59; capture C is #56). #45-#49 wait. P8.2 steps 0-3 (#50-#53) done 2026-12-07: stock image running on the bench bridge (`docs/stock-capture-results.md`). **Captures A and B (#54, #55) done 2026-12-07 [V]:** the cloud accepts the bench bridge's stock login, `POST auth/token` with TLV 0x0260 + TLV 0x0007 (16 B, per device), with no `auth/key`; our serial-only `auth/key` explains the silence of #44 (`server-api.md`, "Stock bridge behaviour"). **Capture C (#56) done 2026-12-08 [V]** (owner approval "Do C", 15 min): the cloud accepted the stock login, sent only `d/rfkey` and three close-pairing requests, nothing firmware-related; the stock bridge relays server requests to a sleeping device with MID and token unchanged (`stock-capture-results.md`, "Capture C (#56)"). **Step 6 (#58) done 2026-12-09 [V]:** bench bridge back on our firmware (bootloader `ed7fce09`, app `71c9d0cc`), external flash restored, pairing on channel 16 worked, nothing of ours on channel 26 (`stock-capture-results.md`, "Step 6 (#58)"). Step 7 (#59) closed 2026-12-10: all items built and bench-checked; open points are rows 34-38 below.
 3h. **Re-pair of a known device (#42, 2026-12-07):** fixed and checked on the bench [V]: the bridge drops the target's CSL anchor when a re-pair exchange starts, so the first `d/pair` goes on a full train; the one attempt-1 miss was on the spare's side. A full train about 40 ms longer was considered and not built (owner, 2026-12-07; `repair42-results.md`).
 4. **Optional:** stock capture (section C); pair button pin at firmware stage.
 
@@ -84,6 +84,16 @@ Because tanoclo is the compatibility target and accepts zeros for #10, the firmw
 | # | Missing | Pointer |
 | :-- | :-- | :-- |
 | 23 | Device firmware serving over `d/fw/rq` | FID tables are placeholders (`tanoclo/docs/coap_tlv.md:283-319`), no tanoclo handler. Can be deferred. P8.2 capture C observes it (`stock-capture-plan.md`). **Still open (2026-12-08):** capture C (#56) saw no `d/fw`, `fw/rq` or Block transfer in 15 min, only the bridge's own `fw/state` [V]; an offer may need a longer session or an outdated version [I] (`stock-capture-results.md`, "Capture C (#56)") |
+
+Open points left by #59 (closed 2026-12-10, owner approved; `stock-capture-results.md`, "Step 7 (#59), bench check 2026-12-10, third part"):
+
+| # | Missing | Pointer |
+| :-- | :-- | :-- |
+| 34 | Stock's behaviour on a re-pair of a known neighbour: `neighbors` run or not (ours starts none) | Needs the stock image on the bench again (owner approval first) [I] |
+| 35 | 0x016a never-applied not seen live: tanoclo's encoder never sends it to the bridge | Needs the tado cloud or a patched tanoclo; covered by `tests/host/test_config_isolation.sh` [V] |
+| 36 | Stock's `GET config` retry delay after a failure (ours 60 s doubling to 3600 s) | Unknown [I] |
+| 37 | Meaning of the 0x0143 bits and the consumers of 0x015c, 0x0158, 0x021b, 0x0221; slot status bit semantics for our slots | Config TLVs are logged only [I] |
+| 38 | How the tado cloud reacts to `fw/state` version 1000.x | Only tanoclo seen [I] |
 
 ## Closed
 
