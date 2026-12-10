@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Live watch: our frames on channel 16 and on the protected channel 26.
+
+Receive-only, offline per segment. Follows a tools/sdr/segcap.py capture of
+one view that holds both channels (fc 867.32395 MHz, midway, at 2.88 MS/s:
+channel 16 at -1.0 MHz, channel 26 at +1.0 MHz), decodes each finished
+segment with demod.py (--channels 16,26 --csv, CSVs next to the capture,
+outside git) and rewrites a summary file after each segment and once a
+minute. Prints no address; roles come from config/local.cmake (gitignored).
+
+A CRC-OK frame counts as OURS when
+  src is the bridge (BRIDGE_EUI64, long, or its short form), or
+  it is a wake-up in a train whose median step is --step-us +-15 us
+  (ours ~4051 us, stock 3993 us; at least 5 CRC-OK wake-ups, same seq, gaps
+  of missed wake-ups up to 25 ms bridged), or a wake-up to the spare's short
+  address, or a train followed within 20 ms by a frame of the bridge.
+Frames addressed TO the bridge, and frames at the bridge's carrier offset
+(median of its own frames on 16, +-1.5 kHz) are listed for review, not
+counted. A frame of ours on 26 within 20 us of a channel-16 frame and
+25 dB or more weaker is the dongle's IQ image (channel 26 mirrors 16 about
+fc) and listed, not alerted. Any other frame of ours on 26 writes a line
+"ALERT CH26 <UTC>" to the summary, kept in every later rewrite.
+
+Timing: demod.py sync fits at 576 kS/s (decim 5, 1.736 us per sample),
+well under 1 us; UTC from segcap's host-time log, good to tens of ms.
+
+  python3 -I tools/sdr/watch26.py --dir ~/ib01-captures/p81/stage4-sdr \\
+      --cmake config/local.cmake
+"""
+import argparse
+import collections
+import csv
+import datetime
+import os
+import re
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--dir", required=True)
+ap.add_argument("--prefix", default="seg")
+ap.add_argument("--cmake", required=True)
+ap.add_argument("--fc", type=float, default=867323950)
+ap.add_argument("--fs", type=float, default=2.88e6)
+ap.add_argument("--seg-s", type=float, default=300.0)
+ap.add_argument("--step-us", type=float, default=4051.0)
+ap.add_argument("--summary", default="summary.txt")
+a = ap.parse_args()
+D = os.path.expanduser(a.dir)
+P = os.path.join(D, a.prefix)
+
+
+def wire(txt, key):
+    m = re.search(key + r'\s+"?([0-9A-Fa-f:\- ]+)"?\s*\)', txt)
+    e = re.sub(r"[: -]", "", m.group(1)).lower()
+    return "".join(e[i:i + 2] for i in range(14, -2, -2))
+
+
+txt = open(os.path.expanduser(a.cmake)).read()
+BR, SP = wire(txt, "BRIDGE_EUI64"), wire(txt, "PAIR_TARGET_EUI64")
+short = lambda w: w[2:4] + w[0:2]
+BR_S, SP_S = short(BR), short(SP)
+BR_ADDR = {BR, BR_S}
+
+
+def host0():
+    with open(P + ".times.csv") as f:
+        r = next(csv.DictReader(f))
+    return float(r["host_time"]) - int(r["byte_offset"]) / 2 / a.fs
+
+
+def utc(t):
+    try:
+        h = host0()
+    except Exception:
+        return "?"
+    return datetime.datetime.fromtimestamp(h + t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")[:-4]
+
+
+def load(k):
+    rows = []
+    with open("%s_%03d.csv" % (P, k)) as f:
+        for r in csv.DictReader(f):
+            r["ch"] = int(r["ch"])
+            for x in ("t_pre", "t_sync", "t_end", "rssi_dbfs", "off_hz"):
+                r[x] = float(r[x])
+            r["t"] = r["t_sync"] + k * a.seg_s
+            r["ok"] = r["crc_ok"] == "True"
+            r["seg"] = k
+            rows.append(r)
+    rows.sort(key=lambda r: r["t"])
+    return rows
+
+
+def trains(rows):
+    """Groups of consecutive wake-ups on one channel, gaps under 10 ms."""
+    out, cur = [], []
+    for r in rows:
+        if r["type"] != "wake-up":
+            continue
+        if cur and (r["t"] - cur[-1]["t"] > 0.025 or r["seq"] != cur[-1]["seq"]):
+            out.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def median(v):
+    s = sorted(v)
+    return s[len(s) // 2] if s else None
+
+
+state = dict(segs=[], rows={16: [], 26: []})
+alerts = []          # persistent ALERT lines
+review = []          # lines for review (images, offset matches, frames to the bridge)
+
+
+def analyse():
+    res = {}
+    br_off = median([r["off_hz"] for r in state["rows"][16] if r["ok"] and r["src"] in BR_ADDR])
+    for ch in (16, 26):
+        rows = state["rows"][ch]
+        ok = [r for r in rows if r["ok"]]
+        ours, to_br, stock = [], [], []
+        ours_ids = set()
+        tr = trains(ok)
+        n_our_tr = n_stock_tr = n_other_tr = 0
+        idx = {id(r): i for i, r in enumerate(ok)}
+        for g in tr:
+            # a CRC-failed wake-up leaves a gap of 2 or 3 steps: count whole steps
+            steps = []
+            for i in range(len(g) - 1):
+                dt = (g[i + 1]["t"] - g[i]["t"]) * 1e6
+                steps.append(dt / max(1, round(dt / 4020.0)))
+            m = median(steps)
+            to_spare = any(r["dst"] == SP_S for r in g)
+            j = idx[id(g[-1])] + 1
+            nxt = ok[j] if j < len(ok) and ok[j]["t_pre"] - g[-1]["t_end"] + (ok[j]["seg"] - g[-1]["seg"]) * a.seg_s < 0.02 else None
+            nxt_src = nxt["src"] if nxt is not None and nxt["type"] not in ("enh-ack", "wake-up") else None
+            if nxt_src and nxt_src not in BR_ADDR and nxt_src != SP:
+                ours_by_step = False          # followed by another sender's frame: not our train
+            else:
+                ours_by_step = m is not None and len(g) >= 5 and abs(m - a.step_us) <= 15
+            if ours_by_step or to_spare or (nxt_src in BR_ADDR):
+                n_our_tr += 1
+                for r in g:
+                    ours_ids.add(id(r))
+            elif m is not None and abs(m - 3993) <= 15:
+                n_stock_tr += 1
+            else:
+                n_other_tr += 1
+        for r in ok:
+            if r["src"] in BR_ADDR:
+                ours_ids.add(id(r))
+            if id(r) in ours_ids:
+                ours.append(r)
+            else:
+                stock.append(r)
+                if r["dst"] in BR_ADDR:
+                    to_br.append(r)
+        res[ch] = dict(n_rows=len(rows), n_ok=len(ok), ours=ours, stock=stock, to_br=to_br,
+                       n_our_tr=n_our_tr, n_stock_tr=n_stock_tr, n_other_tr=n_other_tr,
+                       types=collections.Counter(r["type"] for r in ours))
+    # channel 26: image check and offset matches
+    c16 = [r for r in state["rows"][16]]
+    t16 = sorted((r["t"], r["rssi_dbfs"]) for r in c16)
+    import bisect
+    keys = [t for t, _ in t16]
+
+    def image_of(r):
+        i = bisect.bisect_left(keys, r["t"] - 20e-6)
+        while i < len(keys) and keys[i] <= r["t"] + 20e-6:
+            if t16[i][1] - r["rssi_dbfs"] >= 25:
+                return True
+            i += 1
+        return False
+
+    real26, img26 = [], []
+    for r in res[26]["ours"]:
+        (img26 if image_of(r) else real26).append(r)
+    res[26]["real"], res[26]["img"] = real26, img26
+    offm = []
+    if br_off is not None:
+        offm = [r for r in res[26]["stock"] if abs(r["off_hz"] - br_off) <= 1500]
+    res["br_off"], res["offm"] = br_off, offm
+    return res
+
+
+def write_summary(res, note=""):
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        with open(P + ".times.csv") as f:
+            last = f.read().strip().splitlines()[-1].split(",")
+        cap_s = int(last[1]) / 2 / a.fs
+        cap_age = time.time() - float(last[0])
+    except Exception:
+        cap_s, cap_age = 0, -1
+    dec_s = len(state["segs"]) * a.seg_s
+    L = []
+    for line in alerts:
+        L.append(line)
+    try:
+        L += [l.rstrip("\n") for l in open(os.path.join(D, "notes.txt"))]
+    except FileNotFoundError:
+        pass
+    L.append(f"updated {now}  capture start {utc(0)}  captured {cap_s:.0f} s (last data {cap_age:.0f} s ago)  "
+             f"decoded {len(state['segs'])} segments = {min(dec_s, cap_s):.0f} s")
+    L.append(f"view: fc 867.32395 MHz, 2.88 MS/s, gain 8.7 dB, channels 16 and 26 both 100 % of the time {note}")
+    if res:
+        L.append("bridge carrier offset on 16 (median of its own frames): "
+                 + (f"{res['br_off']:+.0f} Hz" if res["br_off"] is not None else "n/a"))
+        for ch in (16, 26):
+            r = res[ch]
+            L.append(f"ch{ch}: frames decoded {r['n_rows']} (CRC OK {r['n_ok']}); OURS {len(r['ours'])} "
+                     f"({dict(r['types'])}), our wake-up trains {r['n_our_tr']}; other CRC-OK {len(r['stock'])}, "
+                     f"stock-step (3993 us) trains {r['n_stock_tr']}, other trains {r['n_other_tr']}; "
+                     f"frames to the bridge {len(r['to_br'])}")
+        L.append(f"OURS ON CH26 (real, not image): {len(res[26]['real'])}; IQ images of ch16 on ch26: {len(res[26]['img'])}; "
+                 f"ch26 frames at the bridge's offset +-1.5 kHz (review, not counted): {len(res['offm'])}")
+        for r in res[26]["img"][:20]:
+            L.append(f"  image ch26 {utc(r['t'])} {r['type']} {r['rssi_dbfs']:.1f} dBFS")
+        for r in res["offm"][:0]:
+            L.append(f"  offset-match ch26 {utc(r['t'])} {r['type']} {r['rssi_dbfs']:.1f} dBFS off {r['off_hz']:+.0f} Hz")
+        for r in res[26]["to_br"][:20]:
+            L.append(f"  to-bridge ch26 {utc(r['t'])} {r['type']} {r['rssi_dbfs']:.1f} dBFS")
+        per = collections.Counter((r["seg"], 16) for r in res[16]["ours"])
+        per.update((r["seg"], 26) for r in res[26]["real"])
+        st = collections.Counter(r["seg"] for r in res[26]["stock"])
+        L.append("per segment (5 min): seg start-UTC ours16 ours26 stock26")
+        for k in state["segs"]:
+            L.append(f"  {k:03d} {utc(k * a.seg_s)} {per[(k, 16)]:5d} {per[(k, 26)]:5d} {st[k]:6d}")
+    tmp = os.path.join(D, a.summary + ".tmp")
+    with open(tmp, "w") as f:
+        f.write("\n".join(L) + "\n")
+    os.replace(tmp, os.path.join(D, a.summary))
+
+
+res = None
+last_write = 0
+while True:
+    try:
+        done = [l.strip() for l in open(P + ".done") if l.strip()]
+    except FileNotFoundError:
+        done = []
+    todo = [d for d in done if int(d.rsplit("_", 1)[1].split(".")[0]) not in state["segs"]]
+    for d in todo:
+        k = int(d.rsplit("_", 1)[1].split(".")[0])
+        if not os.path.exists("%s_%03d.csv.ok" % (P, k)):    # a restart reuses finished decodes
+            subprocess.run([sys.executable, "-I", os.path.join(HERE, "demod.py"), "--fc", str(a.fc), "--fs", str(a.fs),
+                            "--channels", "16,26", "--file", os.path.join(D, d), "--quiet",
+                            "--csv", "%s_%03d.csv" % (P, k)], stdout=subprocess.DEVNULL, check=True)
+            open("%s_%03d.csv.ok" % (P, k), "w").close()
+        rows = load(k)
+        for ch in (16, 26):
+            state["rows"][ch] += [r for r in rows if r["ch"] == ch]
+            state["rows"][ch].sort(key=lambda r: r["t"])
+        state["segs"].append(k)
+        res = analyse()
+        seen = {l for l in alerts}
+        for r in res[26]["real"]:
+            line = f"ALERT CH26 {utc(r['t'])} our frame on channel 26: {r['type']} seq {r['seq']} {r['rssi_dbfs']:.1f} dBFS (segment {k:03d}, t {r['t']:.6f} s)"
+            if line not in seen:
+                alerts.append(line)
+        write_summary(res)
+        last_write = time.time()
+    if time.time() - last_write >= 60:
+        write_summary(res, "(heartbeat)")
+        last_write = time.time()
+    finished = os.path.exists(P + ".done") and os.path.exists(os.path.join(D, "capture.start")) \
+        and "end " in open(os.path.join(D, "capture.start")).read()
+    if finished and not todo and len(state["segs"]) == len(done):
+        write_summary(res, "(final)")
+        print("watch26: done", len(state["segs"]), "segments")
+        break
+    time.sleep(5)
