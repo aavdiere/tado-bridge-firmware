@@ -27,13 +27,13 @@ static const uint8_t tok[4]     = {0xa1, 0xb2, 0xc3, 0xd4};
 static const uint8_t session[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 #define SERIAL "IB1234567890"
 
-static const uint8_t key[16]    = {0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
-                                   0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f};
+static const uint8_t key[16] = {
+    0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f};
 
 #define PAYLOAD_ADDR                                                                          \
     0xff, 0x05, 0x10, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x1b, 0xc5, 0x00, \
         0x01, 0x02, 0x03, 0x04
-#define PAYLOAD                                                                                  \
+#define PAYLOAD                                                                                 \
     PAYLOAD_ADDR, 0x06, 0x10, 0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, \
         0xcb, 0xdc, 0xed, 0xfe, 0x0f
 /* Header, token, Uri-Path d / I / IB0000FT01001234567890 / pair / found. */
@@ -60,8 +60,21 @@ static const uint8_t req_session[] = {REQ_HEAD,
                                       0x08,
                                       PAYLOAD};
 /* A report without the key (its window had closed): 05 10 <address> only. */
-static const uint8_t req_no_key[] = {
-    REQ_HEAD, 0x11, 0x2a, 0xe8, 0x06, 0xe7, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, PAYLOAD_ADDR};
+static const uint8_t req_no_key[] = {REQ_HEAD,
+                                     0x11,
+                                     0x2a,
+                                     0xe8,
+                                     0x06,
+                                     0xe7,
+                                     0x01,
+                                     0x02,
+                                     0x03,
+                                     0x04,
+                                     0x05,
+                                     0x06,
+                                     0x07,
+                                     0x08,
+                                     PAYLOAD_ADDR};
 /* buildAck(m, CODE_VALID): no device row with a factory key. */
 static const uint8_t ack_203[] = {0x64, 0x43, 0x12, 0x34, 0xa1, 0xb2, 0xc3, 0xd4};
 /* buildAck(m): the router's answer to a resent copy (coap-helpers.js sendCoAPAck). */
@@ -274,10 +287,103 @@ static void test_queue(void) {
     CHECK_EQ(pair_found_full_count(), 1);
 }
 
+/* #62 review L1: several joiners a few seconds apart. Every report's first
+ * copy goes before any second copy, and a device's uplinks are held while
+ * its report's first copy has not gone (pair_found_unsent()). The calls
+ * follow src/session.c found_poll(): one copy in flight at a time. */
+static void test_order(void) {
+    struct pair_found_report got;
+    CHECK(!pair_found_peek(&got) && !pair_found_second_peek(&got));
+    CHECK_EQ(pair_found_next(0), PAIR_FOUND_NEXT_NONE);
+    pair_found_first_done(true, 0); /* nothing queued: no effect */
+    pair_found_second_done();
+    CHECK_EQ(pair_found_next(0), PAIR_FOUND_NEXT_NONE);
+    CHECK(!pair_found_unsent(ipv6, false));
+
+    /* A pairs at 0: its first copy is next; its uplinks wait until sent. */
+    CHECK_EQ(pair_found_post(ipv6, key), PAIR_FOUND_QUEUED);
+    CHECK_EQ(pair_found_next(0), PAIR_FOUND_NEXT_FIRST);
+    CHECK(pair_found_unsent(ipv6, false));
+    CHECK(!pair_found_unsent(ipv6_b, false));
+    CHECK(!pair_found_unsent(ipv6, true)); /* A's first copy in flight */
+    /* Answered at 200: A waits for its second copy, due 10 s after the send. */
+    pair_found_first_done(true, 0u + PAIR_FOUND_AGAIN_MS);
+    CHECK(!pair_found_peek(&got));
+    CHECK(!pair_found_unsent(ipv6, false));
+    CHECK_EQ(pair_found_next(200), PAIR_FOUND_NEXT_NONE);
+    CHECK_EQ(pair_found_next(PAIR_FOUND_AGAIN_MS - 1u), PAIR_FOUND_NEXT_NONE);
+
+    /* B pairs at 9.5 s; at 10 s A's second copy is due, but B's first goes
+     * first, and B's uplinks wait for it. */
+    CHECK_EQ(pair_found_post(ipv6_b, key), PAIR_FOUND_QUEUED);
+    CHECK(pair_found_unsent(ipv6_b, false));
+    CHECK(!pair_found_unsent(ipv6, false));
+    CHECK_EQ(pair_found_next(PAIR_FOUND_AGAIN_MS), PAIR_FOUND_NEXT_FIRST);
+    CHECK(pair_found_peek(&got) && memcmp(got.ipv6, ipv6_b, 16) == 0);
+    CHECK(!pair_found_unsent(ipv6_b, true)); /* sent at 10 s */
+    pair_found_first_done(true, PAIR_FOUND_AGAIN_MS + PAIR_FOUND_AGAIN_MS);
+    CHECK(!pair_found_unsent(ipv6_b, false));
+    /* Then A's second copy, with its key; then B's once due. */
+    CHECK_EQ(pair_found_next(PAIR_FOUND_AGAIN_MS + 300u), PAIR_FOUND_NEXT_SECOND);
+    CHECK(pair_found_second_peek(&got) && memcmp(got.ipv6, ipv6, 16) == 0 && got.has_key);
+    CHECK_MEM(got.key, key, 16);
+    /* A third device pairs while A's second copy is in flight: held until
+     * its own first copy went, which comes before B's second copy. */
+    uint8_t c[16];
+    memcpy(c, ipv6_b, 16);
+    c[15] = 0x33;
+    CHECK_EQ(pair_found_post(c, NULL), PAIR_FOUND_QUEUED);
+    CHECK(pair_found_unsent(c, false));
+    pair_found_second_done(); /* A answered: A is done */
+    CHECK_EQ(pair_found_next(2u * PAIR_FOUND_AGAIN_MS), PAIR_FOUND_NEXT_FIRST);
+    CHECK(pair_found_peek(&got) && got.ipv6[15] == 0x33 && !got.has_key);
+    /* Refused: no second copy for it. */
+    pair_found_first_done(false, 0);
+    CHECK(!pair_found_unsent(c, false));
+    CHECK_EQ(pair_found_next(2u * PAIR_FOUND_AGAIN_MS - 1u), PAIR_FOUND_NEXT_NONE);
+    CHECK_EQ(pair_found_next(2u * PAIR_FOUND_AGAIN_MS), PAIR_FOUND_NEXT_SECOND);
+    CHECK(pair_found_second_peek(&got) && memcmp(got.ipv6, ipv6_b, 16) == 0);
+    pair_found_second_done();
+    CHECK_EQ(pair_found_next(UINT32_MAX), PAIR_FOUND_NEXT_NONE);
+    CHECK(!pair_found_second_peek(&got));
+
+    /* The second copies full (8 waiting, far from due): a new report's
+     * first copy waits until one of them has gone. */
+    uint32_t t0 = UINT32_MAX - 1000u; /* due times across the clock's wrap */
+    for (unsigned i = 0; i < PAIR_FOUND_SECONDS; i++) {
+        c[15] = (uint8_t)(0x40 + i);
+        CHECK_EQ(pair_found_post(c, key), PAIR_FOUND_QUEUED);
+        CHECK_EQ(pair_found_next(t0), PAIR_FOUND_NEXT_FIRST);
+        pair_found_first_done(true, t0 + PAIR_FOUND_AGAIN_MS + i);
+    }
+    c[15] = 0x50;
+    CHECK_EQ(pair_found_post(c, key), PAIR_FOUND_QUEUED);
+    CHECK_EQ(pair_found_next(t0), PAIR_FOUND_NEXT_NONE);
+    CHECK(pair_found_unsent(c, false));
+    CHECK_EQ(pair_found_next(t0 + PAIR_FOUND_AGAIN_MS), PAIR_FOUND_NEXT_SECOND);
+    CHECK(pair_found_second_peek(&got) && got.ipv6[15] == 0x40);
+    pair_found_second_done();
+    CHECK_EQ(pair_found_next(t0 + PAIR_FOUND_AGAIN_MS), PAIR_FOUND_NEXT_FIRST);
+    pair_found_first_done(true, t0 + 2u * PAIR_FOUND_AGAIN_MS);
+    /* The rest in order: 0x41 ... 0x47, then 0x50. */
+    for (unsigned i = 1; i < PAIR_FOUND_SECONDS; i++) {
+        CHECK_EQ(pair_found_next(t0 + PAIR_FOUND_AGAIN_MS + i), PAIR_FOUND_NEXT_SECOND);
+        CHECK(pair_found_second_peek(&got) && got.ipv6[15] == 0x40 + i);
+        pair_found_second_done();
+    }
+    CHECK_EQ(pair_found_next(t0 + 2u * PAIR_FOUND_AGAIN_MS - 1u), PAIR_FOUND_NEXT_NONE);
+    CHECK_EQ(pair_found_next(t0 + 2u * PAIR_FOUND_AGAIN_MS), PAIR_FOUND_NEXT_SECOND);
+    CHECK(pair_found_second_peek(&got) && got.ipv6[15] == 0x50);
+    pair_found_second_done();
+    CHECK_EQ(pair_found_next(t0), PAIR_FOUND_NEXT_NONE);
+    memset(&got, 0, sizeof got);
+}
+
 int main(void) {
     test_build();
     test_answer();
     test_retransmit();
     test_queue();
+    test_order();
     return TEST_REPORT("test_pair_found");
 }

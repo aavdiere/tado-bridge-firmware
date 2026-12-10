@@ -219,9 +219,10 @@ static struct pair_remote_seen pr_seen;
 /* The joiner report in flight (#41, src/pair_found.h): the request's bytes
  * for its resends (they hold the network key: wiped once the exchange is
  * over). Only while the session is ready; the report itself stays in the
- * queue until both its copies are answered or given up, so a session's
- * end only means the copy in flight goes again, with a new Message ID, on
- * the next one. Net task only. */
+ * queue until its first copy is answered, then among the second copies
+ * until that one is answered (or either is given up), so a session's end
+ * only means the copy in flight goes again, with a new Message ID, on the
+ * next one. Net task only. */
 static struct pair_found_tx found_tx;
 static uint8_t              found_msg[PAIR_FOUND_COAP_MAX];
 static size_t               found_len;
@@ -233,9 +234,10 @@ static bool     found_held;
 static bool     found_key; /* the built report carries the network key */
 static uint16_t found_mid;
 static uint8_t  found_tok[PAIR_FOUND_TOKEN_LEN];
-/* Copies of the queue's first report sent (or in flight): 0, 1 or 2. The
- * second goes PAIR_FOUND_AGAIN_MS after the first one's send, as stock
- * (#59, owner decision 3). */
+/* The copy built (found_held) or in flight: 0 none, 1 the first copy of
+ * the queue's oldest report, 2 the oldest second copy (pair_found_next()).
+ * The second goes PAIR_FOUND_AGAIN_MS after the first one's send, as stock
+ * (#59, owner decision 3): found_again_ms, set at that send. */
 static unsigned found_copy;
 static uint32_t found_again_ms;
 
@@ -811,10 +813,16 @@ static void found_wipe(void) {
     found_len = 0;
 }
 
-/* The report is done (both copies, a refusal, or given up): the next one. */
-static void found_done(void) {
+/* The copy built or in flight is over (answered, or given up): second, a
+ * first copy was answered and its report's second copy follows; otherwise
+ * that report is done. */
+static void found_end(bool second) {
     found_wipe();
-    pair_found_pop();
+    if (found_copy == 1u) {
+        pair_found_first_done(second, found_again_ms);
+    } else if (found_copy == 2u) {
+        pair_found_second_done();
+    }
     found_copy = 0;
 }
 
@@ -836,11 +844,7 @@ static void on_found_answer(const struct coap_msg *m) {
     unsigned               copy  = found_copy;
     bool                   again = copy == 1u && a != PAIR_FOUND_ANS_REFUSED;
     found_tx.active              = false;
-    if (again) {
-        found_wipe(); /* the second copy is built again, new Message ID and token */
-    } else {
-        found_done();
-    }
+    found_end(again); /* a second copy is built again, new Message ID and token */
     LOG("session: POST found (mid %04x, copy %u of 2): %s %u.%02u after %lu ms (send %u): %s%s",
         (unsigned)m->mid,
         copy,
@@ -855,10 +859,13 @@ static void on_found_answer(const struct coap_msg *m) {
 
 /* Starts the next copy once the session is ready, resends it on RFC 7252
  * timeouts, gives the report up after PAIR_FOUND_SENDS sends of a copy.
- * One copy at a time. Returns true while a copy waits for its first send
- * (the send queue was full): session_poll() then holds the uplinks back,
- * so that the joiner's first auth request never reaches the server before
- * its report (#41 review L1). */
+ * One copy at a time, every report's first copy before any second copy
+ * (pair_found_next(), #62 review L1). Returns true while a copy waits for
+ * its first send (the send queue was full): session_poll() then holds the
+ * uplinks back, so that the joiner's first auth request never reaches the
+ * server before its report (#41 review L1); relay_uplinks() holds them
+ * back too while the oldest one comes from a device whose report's first
+ * copy has not gone yet (pair_found_unsent()). */
 static bool found_poll(void) {
     uint32_t full = pair_found_full_count();
     if (full != found_full_seen) {
@@ -868,32 +875,32 @@ static bool found_poll(void) {
         found_full_seen = full;
     }
     if (phase != P_READY) {
-        if (found_held) {
-            found_held = false; /* built again, with the next session's token */
-            found_copy--;
-            found_wipe();
-        }
         if (found_tx.active) {
-            found_tx.active = false;
-            found_copy--; /* that copy goes again */
-            found_wipe();
             LOG("session: POST found (mid %04x): the session ended before an answer; sent again "
                 "once the next one is ready",
                 (unsigned)found_tx.mid);
+        }
+        if (found_held || found_tx.active) {
+            /* That copy goes again, with the next session's token: its
+             * report stays where it is. */
+            found_held      = false;
+            found_tx.active = false;
+            found_copy      = 0;
+            found_wipe();
         }
         return false;
     }
     if (!found_tx.active) {
         if (!found_held) {
             struct pair_found_report r;
-            if (!pair_found_peek(&r)) {
+            enum pair_found_next     nx = pair_found_next(now_ms());
+            if (nx == PAIR_FOUND_NEXT_NONE
+                || !(nx == PAIR_FOUND_NEXT_FIRST ? pair_found_peek(&r)
+                                                 : pair_found_second_peek(&r))) {
                 return false;
             }
-            if (found_copy == 1u && (int32_t)(now_ms() - found_again_ms) < 0) {
-                mbedtls_platform_zeroize(&r, sizeof r);
-                return false; /* the second copy is not due yet */
-            }
-            found_mid = mid++;
+            found_copy = nx == PAIR_FOUND_NEXT_FIRST ? 1u : 2u;
+            found_mid  = mid++;
             rng_bytes(found_tok, sizeof found_tok);
             found_len = pair_found_build(found_msg,
                                          sizeof found_msg,
@@ -903,7 +910,7 @@ static bool found_poll(void) {
                                          serial(),
                                          &r);
             found_key = r.has_key;
-            if (found_copy == 0u) {
+            if (found_copy == 1u) {
                 report_heard(&rep, r.ipv6, now_ms()); /* a neighbour from now on (#59) */
                 /* It paired with us: a device of our network
                  * (src/members.h). */
@@ -913,10 +920,9 @@ static bool found_poll(void) {
             if (found_len == 0u) {
                 /* Never: PAIR_FOUND_COAP_MAX holds it, and the identity
                  * record's serial always gives a path segment. */
-                found_done();
+                found_end(false);
                 return false;
             }
-            found_copy++;
         }
         if (!send_coap(found_msg, found_len)) {
             if (!found_held) {
@@ -960,7 +966,7 @@ static bool found_poll(void) {
                 PAIR_FOUND_SENDS,
                 (unsigned long)((now_ms() - found_tx.first_ms) / 1000u),
                 found_copy == 1u ? TXT_FOUND_GIVE_UP : "");
-            found_done();
+            found_end(false);
             break;
         default:
             break;
@@ -1435,8 +1441,24 @@ static void identity_led(void) {
  * Enhanced ACK has gone out, and it is CoAP that repeats a confirmable
  * message [I] (what stock does without its cloud is not known). */
 static void relay_uplinks(void) {
-    size_t n;
+    static bool held_told;
+    size_t      n;
     while ((n = link_uplink_peek(up_msg, sizeof up_msg)) != 0) {
+        /* From a device whose joiner report's first copy has not gone yet
+         * (several joiners, #62 review L1): it and the uplinks behind it
+         * wait for that copy, which found_poll() sends first (normally
+         * within one answer's time, under a second [I]). Its source, the
+         * frame header's link-local address, is the address the report
+         * carries (src/pair_found.h). */
+        if (phase == P_READY
+            && pair_found_unsent(up_msg + 3, found_copy == 1u && found_tx.active)) {
+            if (!held_told) {
+                held_told = true;
+                LOG("session: uplink from a joiner held until its POST found is sent");
+            }
+            return;
+        }
+        held_told = false;
         /* Its source, link-local, is a neighbour (#59, src/report.h). */
         report_heard(&rep, up_msg + 3, now_ms());
         /* It opened under our network key: a device of our network

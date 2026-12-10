@@ -61,6 +61,66 @@ uint32_t pair_found_full_count(void) {
     return __atomic_load_n(&full, __ATOMIC_RELAXED);
 }
 
+/* --- Order of the copies (net task only) --------------------------------------- */
+static struct {
+    struct pair_found_report r;
+    uint32_t                 due_ms;
+} sec[PAIR_FOUND_SECONDS];
+static unsigned sec_first, sec_n;
+
+enum pair_found_next pair_found_next(uint32_t now_ms) {
+    if (__atomic_load_n(&head, __ATOMIC_ACQUIRE) != tail && sec_n < PAIR_FOUND_SECONDS) {
+        return PAIR_FOUND_NEXT_FIRST;
+    }
+    if (sec_n != 0u && (int32_t)(now_ms - sec[sec_first].due_ms) >= 0) {
+        return PAIR_FOUND_NEXT_SECOND;
+    }
+    return PAIR_FOUND_NEXT_NONE;
+}
+
+void pair_found_first_done(bool second, uint32_t due_ms) {
+    uint32_t t = tail;
+    if (__atomic_load_n(&head, __ATOMIC_ACQUIRE) == t) {
+        return;
+    }
+    if (second && sec_n < PAIR_FOUND_SECONDS) {
+        unsigned i    = (sec_first + sec_n) % PAIR_FOUND_SECONDS;
+        sec[i].r      = q[t % PAIR_FOUND_QUEUE];
+        sec[i].due_ms = due_ms;
+        sec_n++;
+    }
+    pair_found_pop();
+}
+
+bool pair_found_second_peek(struct pair_found_report *r) {
+    if (sec_n == 0u) {
+        return false;
+    }
+    *r = sec[sec_first].r;
+    return true;
+}
+
+void pair_found_second_done(void) {
+    if (sec_n == 0u) {
+        return;
+    }
+    mbedtls_platform_zeroize(&sec[sec_first], sizeof sec[0]);
+    sec_first = (sec_first + 1u) % PAIR_FOUND_SECONDS;
+    sec_n--;
+}
+
+bool pair_found_unsent(const uint8_t ipv6[16], bool first_sent) {
+    uint32_t t = tail;
+    uint32_t h = __atomic_load_n(&head, __ATOMIC_ACQUIRE);
+    /* Slots from tail to head are the poster's no more: read safely. */
+    for (uint32_t i = t + (first_sent ? 1u : 0u); i - t < h - t; i++) {
+        if (memcmp(q[i % PAIR_FOUND_QUEUE].ipv6, ipv6, 16) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* --- The request and its answer ---------------------------------------------- */
 size_t pair_found_build(uint8_t                        *out,
                         size_t                          cap,

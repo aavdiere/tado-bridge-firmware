@@ -87,9 +87,10 @@ struct pair_found_report {
 /* Single producer, single consumer, no lock and no critical section: the
  * radio task's ACK interrupt is never masked, and neither side waits. */
 /* 8 since #62 (4 before, one named device): any device may pair in a
- * window, one after another (about 10 s apart at best [I]), and each
- * report takes at least PAIR_FOUND_AGAIN_MS for its two copies, more while
- * the session is down. 8 slots of 33 bytes. */
+ * window, one after another (about 10 s apart at best [I]); a report
+ * stays here until its first copy is answered (then it waits among the
+ * second copies, below), longer while the session is down. 8 slots of 33
+ * bytes. */
 #define PAIR_FOUND_QUEUE 8u
 _Static_assert((PAIR_FOUND_QUEUE & (PAIR_FOUND_QUEUE - 1u)) == 0u, "a power of two");
 
@@ -111,6 +112,43 @@ bool pair_found_peek(struct pair_found_report *r);
 void pair_found_pop(void);
 /* Any task. Reports refused because the queue was full, since boot. */
 uint32_t pair_found_full_count(void);
+
+/* --- Order of the copies, net task (#62 review L1) ---------------------------
+ * Several devices may pair a few seconds apart (#62), and tanoclo refuses
+ * a device's auth request that comes before its report (#41 review L1,
+ * docs/server-api.md "Joiner report"). So every report's first copy goes
+ * before any report's second copy: a report whose first copy was answered
+ * leaves the queue for the second copies, each due PAIR_FOUND_AGAIN_MS
+ * after its first copy's send. One copy is in flight at a time (the
+ * caller's business), and the net task holds back a device's uplinks while
+ * its report's first copy has not been sent (pair_found_unsent()). */
+#define PAIR_FOUND_SECONDS PAIR_FOUND_QUEUE
+
+enum pair_found_next {
+    PAIR_FOUND_NEXT_NONE,   /* nothing to send now */
+    PAIR_FOUND_NEXT_FIRST,  /* the queue's oldest report (pair_found_peek()): its first copy */
+    PAIR_FOUND_NEXT_SECOND, /* the oldest second copy (pair_found_second_peek()), due */
+};
+/* Which copy goes next: a first copy while the queue has a report and the
+ * second copies have room for it, else the oldest second copy once due. */
+enum pair_found_next pair_found_next(uint32_t now_ms);
+
+/* The first copy of the queue's oldest report is over. second: it was
+ * answered (not refused), so the report moves to the second copies, due
+ * at due_ms (pair_found_next() chose it, so there is room); otherwise it
+ * is dropped. Its queue slot is wiped either way. */
+void pair_found_first_done(bool second, uint32_t due_ms);
+
+/* The oldest second copy, copied to r (the caller wipes r): false if none. */
+bool pair_found_second_peek(struct pair_found_report *r);
+/* Its copy is over (answered or given up): dropped, its entry wiped. */
+void pair_found_second_done(void);
+
+/* A report for the device at ipv6 waits for its first copy's send: in the
+ * queue, the oldest one excepted if first_sent (its first copy is in
+ * flight). While true, the device's uplinks are held back, so that its
+ * auth request never reaches the server before its report. */
+bool pair_found_unsent(const uint8_t ipv6[16], bool first_sent);
 
 /* --- The request and its answer --------------------------------------------- */
 /* CON POST d/I/<the bridge's segment>/pair/found (pair_remote_segment()
