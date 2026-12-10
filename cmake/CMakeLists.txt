@@ -433,6 +433,11 @@ add_executable(${BINARY}
     ${LWIP_SRCS}
     ${MBEDTLS_SRCS}
 )
+# Tado mode only (#46, src/cloud_guard.h): what the bridge refuses from the
+# cloud. The tanoclo image does not compile it.
+if(SERVER_MODE_TADO_DEF)
+    target_sources(${BINARY} PRIVATE ../src/cloud_guard.c)
+endif()
 
 target_include_directories(${BINARY} PRIVATE
     ${OPENCM3_DIR}/include

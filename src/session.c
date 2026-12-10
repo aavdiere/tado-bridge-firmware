@@ -25,7 +25,15 @@
  * src/pair_found.h), and sends its own uplinks as stock, GET d/<IB>/config
  * among them (#59, src/report.h, src/config_get.h). The config's TLVs are
  * only logged: nothing here or below acts on them (owner decision
- * 2026-12-09; never a channel from 0x016a). */
+ * 2026-12-09; never a channel from 0x016a).
+ *
+ * Tado mode (SERVER_MODE=tado, P8.1 stage 2, #46; src/server_mode.h): the
+ * same session with tado's cloud, plus what tanoclo or its proxy did for
+ * the bridge (src/cloud_guard.h): firmware messages get no action in either
+ * direction and b/fw is not built in, so only OpenOCD or a tanoclo-mode
+ * image updates the bridge; downlinks go only to devices of our network;
+ * the login needs the identity record's credential. The texts that name
+ * tanoclo say what the cloud's answer means instead. */
 #include "session.h"
 
 #include "board.h"
@@ -45,10 +53,14 @@
 #include "relay.h"
 #include "report.h"
 #include "rng.h"
+#include "server_mode.h"
 #include "session_req.h"
 #include "tls.h"
 #include "watchdog.h"
 #include "ws.h"
+#if SERVER_MODE_TADO
+#include "cloud_guard.h"
+#endif
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -135,12 +147,40 @@ static bool    have_token;
 static uint32_t up_relayed, up_dropped, down_relayed, down_dropped;
 static uint8_t  up_msg[RELAY_MSG_MAX];
 
+#if SERVER_MODE_TADO
+/* The devices of our network seen in this boot, and what the cloud guard
+ * refused in the last minute (src/cloud_guard.h). Net task only. */
+_Static_assert(CLOUD_GUARD_MEMBERS == RELAY_PEERS, "as many members as the relay's devices");
+static struct cloud_members members;
+static uint32_t             down_not_ours, down_fw, up_fw, own_fw;
+#endif
+
+/* Texts that differ by mode: what a refused or unanswered login, and a
+ * refused or unanswered joiner report, mean. */
+#if SERVER_MODE_TADO
+#define TXT_UNAUTH                                                                           \
+    "auth/token refused with 4.01 (tado's cloud: the serial and credential of the identity " \
+    "record were not accepted)"
+#define TXT_NO_LOGIN_REPLY "; tado's cloud does not answer a login it does not accept"
+#define TXT_FOUND_REFUSED  "REFUSED by tado's cloud"
+#define TXT_FOUND_GIVE_UP  "; the cloud never answered it"
+#else
+#define TXT_UNAUTH \
+    "auth/token refused with 4.01 (tanoclo: serial or home not in websocket_whitelist)"
+#define TXT_NO_LOGIN_REPLY "; is the serial a device in tanoclo's database?"
+#define TXT_FOUND_REFUSED  "REFUSED: register the device in tanoclo by hand"
+#define TXT_FOUND_GIVE_UP  "; register the device in tanoclo by hand"
+#endif
+
 static bool       time_valid;
 static uint32_t   time_unix;
 static TickType_t time_tick;
 
+#if !SERVER_MODE_TADO
 /* The POST b/fw request whose block the update task has (#24): it is
- * answered once the block is in flash. Net task only. */
+ * answered once the block is in flash. Net task only. Not in tado mode
+ * (#46): there b/fw is a firmware path the cloud guard refuses, and nothing
+ * hands the update task a block (src/fwupd_task.h fwupd_task_submit()). */
 static struct {
     bool     pending;
     uint16_t mid;
@@ -149,6 +189,7 @@ static struct {
     bool     more;
     unsigned szx;
 } fw;
+#endif
 
 /* The server's pair request (#40) the radio task has: answered when its
  * outcome is back (pair_poll()), or with 5.03 if the radio task has not
@@ -216,7 +257,9 @@ static void set_phase(enum phase p) {
          * work gets no answer. The own report in flight is dropped; what
          * was due stays due. */
         fwupd_task_abort();
+#if !SERVER_MODE_TADO
         fw.pending = false;
+#endif
         report_session(&rep, false, now_ms());
     } else if (p == P_READY && phase != P_READY) {
         /* Logged in: the neighbors run and an err report start, and
@@ -412,8 +455,7 @@ static void on_reply(const struct coap_msg *m) {
                 /* Not whitelisted (tanoclo), or the login refused: wait the
                  * longest backoff. */
                 backoff_ms = BACKOFF_MAX_MS;
-                give_up("auth/token refused with 4.01 (tanoclo: serial or home not in "
-                        "websocket_whitelist)");
+                give_up(TXT_UNAUTH);
                 return;
             }
             const uint8_t *lt;
@@ -507,6 +549,7 @@ static void on_config(const struct coap_msg *m) {
 }
 
 /* --- Firmware update, b/fw (#24, docs/design.md "Delivery") ------------------ */
+#if !SERVER_MODE_TADO
 /* A piggybacked answer (RFC 7252 5.2.1) to a b/fw request: code, the
  * request's Block1 echoed on 2.31 and 2.04 (RFC 7959 2.3), and text as a
  * diagnostic payload except on 2.31, which carries none (RFC 7959 2.9.1).
@@ -605,6 +648,7 @@ static void on_fw(const struct coap_msg *m) {
         (void)fw_answer(m->mid, m->token, m->tkl, COAP_UNAVAILABLE, false, "update task busy");
     }
 }
+#endif
 
 /* --- Remote pairing trigger, POST d/I/<serial>/pair (#40) -------------------- */
 /* Answered as the stock bridge answers it (P8.2 capture B, #55): a
@@ -776,7 +820,7 @@ static void on_found_answer(const struct coap_msg *m) {
                                    "not used, not logged)",
         [PAIR_FOUND_ANS_NO_KEY]  = "taken",
         [PAIR_FOUND_ANS_EMPTY]   = "empty ACK: taken",
-        [PAIR_FOUND_ANS_REFUSED] = "REFUSED: register the device in tanoclo by hand",
+        [PAIR_FOUND_ANS_REFUSED] = TXT_FOUND_REFUSED,
     };
     enum pair_found_answer a     = pair_found_answer(m);
     unsigned               copy  = found_copy;
@@ -851,6 +895,11 @@ static bool found_poll(void) {
             found_key = r.has_key;
             if (found_copy == 0u) {
                 report_heard(&rep, r.ipv6, now_ms()); /* a neighbour from now on (#59) */
+#if SERVER_MODE_TADO
+                /* It paired with us: a device of our network
+                 * (src/cloud_guard.h rule 2). */
+                cloud_members_heard(&members, r.ipv6, now_ms());
+#endif
             }
             mbedtls_platform_zeroize(&r, sizeof r);
             if (found_len == 0u) {
@@ -902,7 +951,7 @@ static bool found_poll(void) {
                 found_copy,
                 PAIR_FOUND_SENDS,
                 (unsigned long)((now_ms() - found_tx.first_ms) / 1000u),
-                found_copy == 1u ? "; register the device in tanoclo by hand" : "");
+                found_copy == 1u ? TXT_FOUND_GIVE_UP : "");
             found_done();
             break;
         default:
@@ -1238,6 +1287,29 @@ static void on_message(const uint8_t *d, size_t n) {
          * src/link.h). The CoAP bytes go unchanged. Before everything the
          * bridge reads for itself below, so that no message for a device is
          * taken as the bridge's own reply or time. */
+#if SERVER_MODE_TADO
+        /* Tado mode: firmware for no device, and only devices of our
+         * network (src/cloud_guard.h). Refused here, before the radio
+         * task's queue: nothing is sent, no wake-up train. */
+        enum cloud_down v = cloud_guard_downlink(&members, d + 3, &m);
+        if (v != CLOUD_DOWN_RELAY) {
+            char path[40];
+            coap_path(&m, path, sizeof path);
+            if (v == CLOUD_DOWN_FIRMWARE) {
+                down_fw++;
+            } else {
+                down_not_ours++;
+            }
+            LOG("session: downlink for a device (mid %04x, /%s): %s: not relayed, nothing sent",
+                (unsigned)m.mid,
+                path,
+                v == CLOUD_DOWN_FIRMWARE
+                    ? "firmware, refused in tado mode"
+                    : "not a device of our network (no frame under our key, no pairing, in "
+                      "this boot)");
+            return;
+        }
+#endif
         bool queued = link_downlink_put(d, FRAME_HDR + clen);
         radio_notify_link();
         down_relayed += queued;
@@ -1267,14 +1339,35 @@ static void on_message(const uint8_t *d, size_t n) {
         && take_time(m.payload, m.payload_len, "broadcast")) {
         return;
     }
+#if SERVER_MODE_TADO
+    if (to_us && cloud_guard_fw_path(&m)) {
+        /* d/fw, fw/rq, b/fw and the like from the cloud: no answer and
+         * nothing done (src/cloud_guard.h rule 1); a CON comes again a few
+         * times, then the cloud gives up. */
+        char path[40];
+        coap_path(&m, path, sizeof path);
+        own_fw++;
+        LOG("session: firmware request for the bridge type %u code %u.%02u mid %04x /%s (%u bytes "
+            "payload): refused in tado mode, no answer",
+            (unsigned)m.type,
+            (unsigned)(m.code >> 5),
+            (unsigned)(m.code & 31u),
+            (unsigned)m.mid,
+            path,
+            (unsigned)m.payload_len);
+        return;
+    }
+#endif
     if (to_us && m.type == COAP_CON && m.code == COAP_PUT && coap_path_is(&m, "d/config")) {
         on_config(&m);
         return;
     }
+#if !SERVER_MODE_TADO
     if (to_us && m.type == COAP_CON && coap_path_is(&m, "b/fw")) {
         on_fw(&m);
         return;
     }
+#endif
     if (to_us && m.type == COAP_CON && pair_remote_path(&m)) {
         on_pair(&m);
         return;
@@ -1336,6 +1429,26 @@ static void relay_uplinks(void) {
     while ((n = link_uplink_peek(up_msg, sizeof up_msg)) != 0) {
         /* Its source, link-local, is a neighbour (#59, src/report.h). */
         report_heard(&rep, up_msg + 3, now_ms());
+#if SERVER_MODE_TADO
+        /* It opened under our network key: a device of our network
+         * (src/cloud_guard.h rule 2). A firmware request from it does not
+         * go to the cloud (rule 1), as the proxy did not let it through. */
+        cloud_members_heard(&members, up_msg + 3, now_ms());
+        struct coap_msg um;
+        size_t          ul = (size_t)(up_msg[26] << 8 | up_msg[27]);
+        if (n >= FRAME_HDR && ul <= n - FRAME_HDR && coap_parse(up_msg + FRAME_HDR, ul, &um)
+            && cloud_guard_fw_path(&um)) {
+            char path[40];
+            coap_path(&um, path, sizeof path);
+            up_fw++;
+            LOG("session: uplink from a device (mid %04x, /%s): firmware, not sent to the cloud "
+                "in tado mode",
+                (unsigned)um.mid,
+                path);
+            link_uplink_pop();
+            continue;
+        }
+#endif
         if (phase == P_READY) {
             if (!ws_send(up_msg, n)) {
                 return; /* send queue full: keep it for the next pass */
@@ -1356,6 +1469,16 @@ void session_log_minute(void) {
         (unsigned long)down_relayed,
         (unsigned long)down_dropped);
     up_relayed = up_dropped = down_relayed = down_dropped = 0;
+#if SERVER_MODE_TADO
+    LOG("session: 60 s, tado mode refused: downlinks for devices not of our network %lu, "
+        "firmware downlinks for devices %lu, firmware uplinks from devices %lu, firmware "
+        "requests for the bridge %lu",
+        (unsigned long)down_not_ours,
+        (unsigned long)down_fw,
+        (unsigned long)up_fw,
+        (unsigned long)own_fw);
+    down_not_ours = down_fw = up_fw = own_fw = 0;
+#endif
 }
 
 void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
@@ -1373,7 +1496,9 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
     }
     report_pairing(&rep, radio_pairing_open());
     report_poll_tx();
+#if !SERVER_MODE_TADO
     fw_poll();
+#endif
     pair_poll();
     reboot_poll();
     if (!started) {
@@ -1385,10 +1510,23 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
         started       = true;
         have_identity = identity_init();
         stock_login   = have_identity && identity()->has_cred;
-        bool tls      = have_identity && tls_setup();
+#if SERVER_MODE_TADO
+        /* Tado's cloud takes only the stock login; it does not answer
+         * auth/key with the serial alone (#44, docs/server-api.md), so
+         * without the credential nothing goes to it at all. */
+        bool tls = have_identity && stock_login && tls_setup();
+#else
+        bool tls = have_identity && tls_setup();
+#endif
         if (!have_identity) {
             LOG("session: no bridge identity (no valid identity record in flash, src/identity.h): "
                 "not connecting, no server auth");
+#if SERVER_MODE_TADO
+        } else if (!stock_login) {
+            LOG("session: tado mode needs the identity record's auth/token credential (TLV 0x0007, "
+                "record version 3); this one has none: not connecting");
+            have_identity = false;
+#endif
         } else if (!tls) {
             have_identity = false; /* tls.c logged why */
         } else {
@@ -1478,7 +1616,7 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
                  "no reply to %s in %u s%s",
                  phase_name[phase],
                  REQUEST_TIMEOUT_MS / 1000u,
-                 first ? "; is the serial a device in tanoclo's database?" : "");
+                 first ? TXT_NO_LOGIN_REPLY : "");
         give_up(b);
     }
     leds();
