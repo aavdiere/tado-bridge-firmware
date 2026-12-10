@@ -24,3 +24,9 @@
 # Trust anchor for the server certificate: the public CA certificate only,
 # never a key. The bench CA: docs/test-bench.md "Bench certificate".
 set(SERVER_CA_PEM "$ENV{HOME}/tanoclo-bench/certs/bench-ca.pem")
+
+# Direct tado cloud (SERVER_MODE=tado, P8.1, docs/build.md "Build options"):
+# not set here. Give tado's root CA on the command line, which wins over the
+# set() above: `make SERVER_MODE=tado SERVER_CA_PEM=<tado root PEM>`. The
+# root comes from your own P0 backup and stays outside git; CMake checks
+# that it is tado's root.
