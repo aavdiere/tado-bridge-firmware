@@ -50,6 +50,29 @@ Decisions (owner, this session): selection is a **build option**, no storage for
 ### Stage 5: docs
 - `docs/server-api.md` (cloud behaviour with [V] tags), `docs/build.md` (the option), `docs/design.md` (sizes), `docs/open-questions.md` (rows 10-14), `docs/README.md` project decisions (owner: build option, capture first), root `README.md` stage table, GitHub issue and milestone per stage; commits with `Closes #N`. Use `docs-keeper`.
 
+## Stage 0 result, rerun with the stock login (#44, 2026-12-10)
+
+Owner go-ahead 2026-12-10 (`docs/README.md`, "Project decisions"). Firmware `a2ab227` unchanged, nothing flashed, test channel 16 only. Private logs: `~/ib01-captures/p81/` (`timeline.txt`, `tanoclo.log`, `rtt-stage0.log`, `tls-*.txt`, `chain*.pem`), outside git.
+
+**Setup [V].** Proxy on 2026-12-10 10:34:26 UTC (home 1 `is_proxied=1`, `proxy_logging=1`, server log level debug; proxy lines are debug level, `tanoclo/ws-server/lib/proxy-manager.js:345`), `tanoclo-ws` restarted 10:34:27; reverted 10:48:59 (0/0/0, info), restarted 10:49:00; the bridge was session-ready on tanoclo again at 10:49:03. Bench note: `TADO_ROOT_CA_PATH` of the bench override pointed at `/certs/tadoRootCA.cer`, which held a copy of the bench CA, not tado's root; for the run the real root from the P0 backup (outside git) was copied in and the bench copy restored afterwards.
+
+**Gate: holds [V].** The cloud accepted our firmware's stock login `POST auth/token` (TLV 0x0260 + 0x0007, no `auth/key`): 2.05, 8-byte token, lifetime 1440 min; 36-42 ms at the proxy, 240/279 ms in the RTT log. `GET time` 2.05 (bridge clock 2 s off). The session stayed up for the whole ~14.5 min, no 4.01 on the bridge's token, no close by the cloud. So stages 1-5 (#45-#49) may proceed, subject to the owner's go-ahead per stage.
+
+**Session behaviour [V].**
+- Reconnect without reset: our firmware sends only `neighbors` and `err` (2.04). After an OpenOCD reset at 10:34:53 the burst at 10:35:00 was answered in 36-44 ms each: `neighbors` 2.04; `fw/state` (run 1000.0/14, cand/prev 1000.0/10, build `a2ab227`) 2.04 and no push; `GET config` 2.05 (the proxy strips our ETag, so always full), one 20 B block, TLVs 0x0143=0, 0x015c (the owner's imported home id), 0x016a=26, 0x0158=0 and an 8 B ETag (same value stock got in P8.2), stored; tanoclo's own local 2.03 suppressed ("Skipping local WS send because connection is proxied"); `sen` 2.04; `err` 2.04 (0x00200000 on the reconnect, 0 after the reset).
+- Config 0x016a=26 live: RTT "RF channel: logged only, never applied" (`src/session.c:1145-1148`, `src/config_get.c:183`); no channel change; radio TX only relays to the spare (10:36:32, 10:36:36, 10:38:46) and our RA broadcast at 10:43:31, all on the test channel; the spare kept working [V]/[I].
+- `fw/state` 1000.x: the cloud answered 2.04 and pushed nothing in 15 min.
+- Cloud push: one `GET d/rfkey` (MID 4cf3) sent 5 times (10:35:01.96, then +6.4, +19.2, +44.8, +95.9 s) and then given up, as in capture C. Our firmware answered 2.05 with the key each time, but the proxy forwards only the bridge's requests (`tanoclo/ws-server/lib/message-router/index.js:236`), so the key did not reach the cloud [V from code and resends]. No `d/fw`, `fw/rq`, pair, no other ETag push; zero PROXY BLOCK lines.
+- Idle: `neighbors` every 10 s until 10:38:31, then stopped as designed; the bridge pings every 30 s; the proxy pings the cloud every 30 s itself (`proxy-manager.js:222`).
+- The spare: its relayed `GET lock` got 4.01 from the cloud at 10:36:31 (tanoclo token); it logged in to the cloud by itself at 10:36:35 (2.05), as in capture C, its 0x0007 going to the cloud; its `sen` got 2.04 at 10:38:45. After the revert tanoclo will answer it 4.01 until it logs in again [I].
+
+**TLS of `ingress.tado.com:443` [V]** (`openssl s_client` from the host, no serial or credential sent): TLS 1.2 only (1.3-only refused); suite ECDHE-ECDSA-AES128-GCM-SHA256 (0xC02B), also chosen from the bridge's one-suite offer; ECDHE P-256; signature ecdsa_secp256r1_sha256; SNI not required (same chain, verifies with `-noservername`); chain sent: leaf CN=ingress.tado.com (valid 2026-02-23 to 2027-03-05) + "tado Ingress IntermediateCA" (to 2029-02-04); root CN=tado RootCA (2019-2039) matches the P0 backup root. `max_fragment_length` is ignored (ServerHello has only EC point formats, extended master secret, renegotiation info), so records up to 16 KB are possible; largest handshake record 1496 B (Certificate). Session tickets are offered; EMS is supported. The proxy's own upgrade was HTTP/1.1 with `Sec-WebSocket-Protocol: binary`, path `/hw/v2`; a direct upgrade was not tested.
+
+**What stages 1 and 2 must change [I].**
+- Stage 1: no SNI, no new suite, curve or SHA-384 needed (the plan's gaps 1 and 2 drop). Record size: the cloud ignores MFL, so decide on RAM: keep the 2048 B record buffer and treat an oversized record as error plus reconnect, or enlarge it after measuring the heap. Pin the root, not the leaf (leaf valid only to 2027-03-05). Send `Sec-WebSocket-Protocol: binary` in the upgrade to be safe. Host header with port 443 omitted as now. No nonce is needed.
+- Stage 2: the login is the one we already send, so no `auth/key` and no nonce work. In direct mode the cloud requests `d/rfkey` at every login and `found` carries the key: **owner decision pending** (asked 2026-12-10) on whether direct mode answers them. Config 0x016a stays log-only. The "Keep `d/rfkey` unanswered" line above stays the default until the owner decides.
+- Still unanswered: firmware push by the cloud (row 23), and the direct (non-proxy) WebSocket upgrade.
+
 ## Critical files
 `cmake/CMakeLists.txt`, `config/local.cmake.example`, `src/tls.c`, `src/ws.c`, `src/session.c`, `src/net.c`, `src/tado_mbedtls_config.h`, `tests/host/test_coap.c`; sibling `tanoclo/ws-server/lib/proxy-manager.js` (read only).
 

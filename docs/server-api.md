@@ -282,3 +282,15 @@ So our fixed mbedTLS suite, curve and SHA-256 signature match the cloud **[I]**;
 - **For stage 1:** a direct cloud mode cannot be developed against the cloud from a serial-only `auth/key`. Stage 1 can only proceed on the transport (TLS 1.2, WebSocket, ping keepalive: all verified) with the CoAP session logic unproven; the next evidence would have to come from a stock bridge's own first frames (needs the owner), not from more probes **[I]**.
 
 **Bench side effects [V].** The first proxy start created a local state snapshot (empty, no cloud data). Bridge back on local tanoclo: `ready` with auth/token accepted. The bench override now mounts the four patched tanoclo files from `~/tanoclo-bench/prev-files/` (the found-register worktree was rebased onto upstream during the run and its new `handlers.js` needs a module the image lacks).
+
+### Rerun with the stock login, through the proxy (#44, 2026-12-10)
+
+Full account in `direct-cloud-plan.md`, "Stage 0 result, rerun with the stock login"; logs in `~/ib01-captures/p81/`, outside git. Cloud behaviour seen, all **[V]**:
+- `POST auth/token` (0x0260 + 0x0007, no `auth/key`): 2.05, 8-byte token, lifetime 1440 min, in 36-42 ms at the proxy. `GET time` 2.05. The session token in option 2048 was accepted for about 14.5 min; no 4.01, no close.
+- The cloud answers with header 4/2/5683/5 (its own answers and its `d/rfkey` push); its `GET` carries option 7 = `ffff`.
+- `neighbors`, `fw/state`, `sen` and `err` answered 2.04 in 36-44 ms; `GET config` 2.05 with one 20 B block (TLVs 0x0143, 0x015c, 0x016a=26, 0x0158) and an 8 B ETag; the proxy strips our ETag, so the answer is always full.
+- `fw/state` version 1000.x: answered 2.04, nothing pushed in 15 min.
+- Push: only `GET d/rfkey`, a CON resent 5 times (first timeout about 6.4 s, doubling: +6.4, +19.2, +44.8, +95.9 s), then dropped. The proxy forwards only the bridge's requests (`tanoclo/ws-server/lib/message-router/index.js:236`), so our 2.05 answers never reached the cloud. No `d/fw`, `fw/rq`, pair or other ETag push.
+- Idle session held about 14 min; the proxy pings the cloud every 30 s (`tanoclo/ws-server/lib/proxy-manager.js:222`) and the bridge every 30 s.
+- TLS: as in the table above, plus: SNI not required, TLS 1.2 only, root matches the P0 backup, `max_fragment_length` ignored, largest handshake record 1496 B.
+
