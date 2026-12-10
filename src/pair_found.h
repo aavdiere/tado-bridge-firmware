@@ -86,7 +86,11 @@ struct pair_found_report {
 /* --- Queue, radio task (poster) to net task (sender) ------------------------ */
 /* Single producer, single consumer, no lock and no critical section: the
  * radio task's ACK interrupt is never masked, and neither side waits. */
-#define PAIR_FOUND_QUEUE 4u
+/* 8 since #62 (4 before, one named device): any device may pair in a
+ * window, one after another (about 10 s apart at best [I]), and each
+ * report takes at least PAIR_FOUND_AGAIN_MS for its two copies, more while
+ * the session is down. 8 slots of 33 bytes. */
+#define PAIR_FOUND_QUEUE 8u
 _Static_assert((PAIR_FOUND_QUEUE & (PAIR_FOUND_QUEUE - 1u)) == 0u, "a power of two");
 
 enum pair_found_post {

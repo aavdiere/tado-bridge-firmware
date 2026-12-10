@@ -23,10 +23,26 @@ static unsigned dl_calls;
 static uint8_t  dl_ipv6[16];
 static bool     dl_paired;
 
+/* Every paired device, in order, for several joiners in one window (#62). */
+static uint8_t  dl_paired_log[8][16];
+static unsigned dl_n_paired;
+/* devlist_room(): false makes the list full for every device (#62). */
+static bool     dl_room = true;
+static unsigned dl_room_calls;
+
 void devlist_heard(const uint8_t ipv6[16], bool paired) {
     dl_calls++;
     memcpy(dl_ipv6, ipv6, 16);
     dl_paired = paired;
+    if (paired && dl_n_paired < 8) {
+        memcpy(dl_paired_log[dl_n_paired++], ipv6, 16);
+    }
+}
+
+bool devlist_room(const uint8_t ipv6[16]) {
+    (void)ipv6;
+    dl_room_calls++;
+    return dl_room;
 }
 
 /* --- CSL port: counts what would go on the air ------------------------------- */
@@ -138,6 +154,21 @@ static size_t frame_from(uint8_t *f, const uint8_t *src, const struct ccm_key *k
     return mac_build_data(k, f, MAC_FRAME_MAX, false, seq, own, src, seq, dg, dl);
 }
 
+/* A Beacon Request of dev answered and its beacon on the air: an exchange
+ * with dev starts (or goes on). */
+static void beacon_to(const uint8_t *dev_wire, uint8_t seq, uint32_t now_ms) {
+    uint8_t        f[MAC_FRAME_MAX];
+    size_t         n = beacon_request(f, dev_wire, seq), bl = 0;
+    const uint8_t *ans;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, now_ms), LINK_RX_BEACON_ANSWER);
+    const uint8_t *b = link_beacon(&bl, &ans);
+    CHECK(b != NULL);
+    if (b) {
+        CHECK_MEM(b + 5, dev_wire, 8);
+    }
+    link_beacon_done(true, now_ms);
+}
+
 static unsigned count_pending_bcasts(unsigned from) {
     unsigned n = 0;
     for (unsigned i = from; i < n_bcast_log; i++) {
@@ -159,9 +190,9 @@ static void test_pairing(uint32_t *now_ms) {
      * each frame against it). */
     sim_pan = 0x4E43u;
 
-    /* No key, no window; never for ourselves. */
+    /* No key, no window; never one named for ourselves. */
     link_init(own);
-    CHECK(!link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    CHECK(!link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     link_set_key(sim_pan, v_key.p, 2000, UINT32_MAX);
     CHECK(!link_pair_open(own, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     CHECK(!link_pair_active(*now_ms));
@@ -172,9 +203,10 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
     CHECK(link_beacon(&bl, &ans) == NULL);
 
-    /* The window opens; its first advertisement pair goes a second later:
-     * 59 e8 under the network key, then 49 e8 under the pairing key. */
-    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    /* The window opens, for any device (#62: no device named); its first
+     * advertisement pair goes a second later: 59 e8 under the network key,
+     * then 49 e8 under the pairing key. */
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     CHECK(link_pair_active(*now_ms));
     n_bcast_log = 0;
     run_ms(now_ms, 3000);
@@ -190,13 +222,27 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK_MEM(body + 2, body1 + 2, LOWPAN_RA_LEN);
     CHECK_EQ(link_stats()->ra_pairs_queued, 1);
 
-    /* Another device's request: ignored. The target's: a beacon, with the
-     * bridge's next seq and counter, that the transmit gate passes only as
-     * a pairing frame answering that request. */
+    /* Any device's request is answered (#62): a stranger's too, here with
+     * a beacon that is not sent (busy channel), which starts nothing. With
+     * the device list full (#62), it gets no beacon at all; the check is
+     * asked once per request. A request with a bad CRC: nothing. */
     n = beacon_request(f, stranger, 1);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
+    CHECK(link_beacon(&bl, &ans) != NULL);
+    link_beacon_done(false, *now_ms);
+    CHECK(!link_pair_engaged(*now_ms));
+    CHECK(link_beacon(&bl, &ans) == NULL);
+    dl_room            = false;
+    unsigned room_asks = dl_room_calls;
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
     CHECK(link_beacon(&bl, &ans) == NULL);
+    CHECK_EQ(dl_room_calls, room_asks + 1u);
+    CHECK_EQ(pair_stats()->req[PAIR_REQ_FULL], 1);
+    dl_room = true;
     CHECK_EQ(link_on_frame(f, n, false, now_us, *now_ms), LINK_RX_BAD_CRC);
+    /* The joiner's: a beacon, with the bridge's next seq and counter, that
+     * the transmit gate passes only as a pairing frame answering that
+     * request. */
     uint32_t ctr = link_counter();
     n            = beacon_request(f, joiner, 0x7b);
     CHECK_EQ(link_on_frame(f, n, false, now_us, *now_ms), LINK_RX_BAD_CRC);
@@ -226,9 +272,13 @@ static void test_pairing(uint32_t *now_ms) {
     link_beacon_done(true, *now_ms);
     CHECK(link_beacon(&bl, &ans) == NULL);
     CHECK_EQ(link_stats()->beacons_sent, 1);
-    CHECK(link_pair_engaged(*now_ms)); /* the exchange with the target */
+    CHECK(link_pair_engaged(*now_ms)); /* the exchange with the joiner */
+    /* Meanwhile the stranger is not answered: one exchange at a time. */
+    n = beacon_request(f, stranger, 2);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
+    CHECK(link_beacon(&bl, &ans) == NULL);
 
-    /* The target's Router Solicitation under the pairing key; a stranger's
+    /* The joiner's Router Solicitation under the pairing key; a stranger's
      * is not even tried under it. Neither goes to the server. */
     n = mac_build_broadcast(&pk, f, sizeof f, false, 8, stranger, 17, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_MIC_FAIL);
@@ -321,28 +371,39 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK(link_beacon(&bl, &ans) == NULL);
     run_ms(now_ms, 20000);
 
-    /* A new window: at most PAIR_RA_PAIRS_MAX advertisement pairs however
-     * often the target asks. Once they are used up, its Router
-     * Solicitations under the pairing key send nothing at all: no lone
-     * advertisement under the network key, which it cannot read (#19
-     * review M2). The window ends on its own. */
-    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
-    unsigned from      = n_bcast_log;
-    uint32_t rs_before = link_stats()->rs_seen;
-    for (unsigned i = 0; i < 9; i++) {
-        n = mac_build_broadcast(&pk, f, sizeof f, false, (uint8_t)(20 + i), joiner, 30 + i, rs,
-                                sizeof rs);
+    /* A new window: its first advertisement pair, then at most
+     * PAIR_EX_RA_PAIRS_MAX pairs and PAIR_EX_DPAIR_MAX d/pair datagrams per
+     * exchange however often the joiner asks. Once the pairs are used up,
+     * its Router Solicitations under the pairing key send nothing at all:
+     * no lone advertisement under the network key, which it cannot read
+     * (#19 review M2). Nobody answers in this port, so the exchange fails
+     * once its last d/pair failed. */
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    unsigned from = n_bcast_log;
+    run_ms(now_ms, 3000); /* the window's first pair */
+    CHECK_EQ(count_pending_bcasts(from), 1);
+    uint32_t rs_before = link_stats()->rs_seen, dp_before = pair_stats()->dpair_sent;
+    uint32_t exf = pair_stats()->ex_failed, exs = pair_stats()->exchanges;
+    beacon_to(joiner, 0x20, *now_ms);
+    unsigned rounds = 0;
+    while (link_pair_engaged(*now_ms) && rounds < 20) {
+        n = mac_build_broadcast(&pk, f, sizeof f, false, (uint8_t)(20 + rounds), joiner,
+                                30 + rounds, rs, sizeof rs);
         CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
         run_ms(now_ms, 12000);
+        rounds++;
     }
+    CHECK(rounds < 20);
     CHECK(link_pair_active(*now_ms));
-    CHECK(!pair_ra_pairs_left(*now_ms));
-    CHECK_EQ(count_pending_bcasts(from), PAIR_RA_PAIRS_MAX);
-    CHECK_EQ(n_bcast_log - from, 2 * PAIR_RA_PAIRS_MAX); /* the pairs, nothing else */
-    CHECK_EQ(link_stats()->rs_seen - rs_before, PAIR_RA_PAIRS_MAX);
-    CHECK_EQ(pair_stats()->dpair_sent, 2 + PAIR_DPAIR_MAX);
-    /* A network device's solicitation is still answered as outside a
-     * window: one advertisement under the network key. */
+    CHECK(!pair_ra_pair_wanted(*now_ms));
+    CHECK_EQ(count_pending_bcasts(from), 1 + PAIR_EX_RA_PAIRS_MAX);
+    CHECK_EQ(n_bcast_log - from, 2 * (1 + PAIR_EX_RA_PAIRS_MAX)); /* the pairs, nothing else */
+    CHECK_EQ(link_stats()->rs_seen - rs_before, PAIR_EX_RA_PAIRS_MAX);
+    CHECK_EQ(pair_stats()->dpair_sent - dp_before, PAIR_EX_DPAIR_MAX);
+    CHECK_EQ(pair_stats()->ex_failed, exf + 1u);
+    CHECK_EQ(pair_stats()->exchanges, exs + 1u);
+    /* Between exchanges a network device's solicitation is answered as
+     * outside a window: one advertisement under the network key. */
     from = n_bcast_log;
     n    = mac_build_broadcast(&key, f, sizeof f, false, 0x50, dev, 0x5000, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
@@ -351,6 +412,16 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK_EQ(bcast_log[from][0], 0x49);
     CHECK_EQ(mac_open(&key, bcast_log[from], bcast_log_len[from], body, sizeof body, &b0),
              MAC_OPEN_OK);
+    /* The failed joiner's next frame under the pairing key starts a new
+     * exchange with limits of its own (#62: the airtime budget, not the
+     * window, bounds a device that keeps failing). */
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 0x60, joiner, 0x60, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    CHECK(link_pair_engaged(*now_ms));
+    CHECK_EQ(pair_stats()->exchanges, exs + 2u);
+    from = n_bcast_log;
+    run_ms(now_ms, 12000); /* the 10 s hold-off after the lone advertisement */
+    CHECK_EQ(count_pending_bcasts(from), 1);
     run_ms(now_ms, PAIR_WINDOW_MS);
     CHECK(!link_pair_active(*now_ms));
     n = beacon_request(f, joiner, 0x7d);
@@ -364,7 +435,7 @@ static void test_pairing(uint32_t *now_ms) {
     uint32_t             ras     = link_stats()->ra_queued;
     link_set_key(sim_pan, v_key.p, link_counter(), link_counter());
     CHECK(csl_enqueue_broadcast(other, sizeof other, 7, 0, CSL_KEY_NETWORK));
-    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     from = n_bcast_log;
     run_ms(now_ms, 3000);
     CHECK_EQ(n_bcast_log - from, 0);
@@ -387,8 +458,9 @@ static void test_pairing(uint32_t *now_ms) {
      * a new window's pairing key (#19 review L3). Without the pairing key
      * its next attempt fails and drops it, sending nothing. */
     CHECK(!link_pair_frames_queued());
-    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     run_ms(now_ms, 1500);
+    beacon_to(joiner, 0x39, *now_ms);
     n = mac_build_broadcast(&pk, f, sizeof f, false, 40, joiner, 60, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
     uint32_t dq = link_stats()->dpair_queued, failed = pair_stats()->dpair_failed;
@@ -397,23 +469,22 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK(link_pair_frames_queued()); /* in its retry gap */
     link_pair_close();
     unsigned nd = n_data;
-    CHECK(!link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    CHECK(!link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     CHECK(!link_pair_active(*now_ms));
     run_ms(now_ms, 3000);
     CHECK(!link_pair_frames_queued());
     CHECK_EQ(n_data, nd);
     CHECK_EQ(pair_stats()->dpair_failed, failed + 1);
-    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     link_pair_close();
 
-    /* Between exchanges the 10-minute window keeps its pairs for the
-     * target: the periodic advertisement goes as outside a window, once,
-     * under the network key, to the network's devices. During an exchange
-     * the target's solicitation gets a pair again. */
+    /* Between exchanges the periodic advertisement goes as outside a
+     * window, once, under the network key, to the network's devices.
+     * During an exchange the joiner's solicitation gets a pair again. */
     n = mac_build_broadcast(&key, f, sizeof f, false, 0x51, dev, 0x5001, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST); /* a device heard */
     run_ms(now_ms, 12000);
-    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     run_ms(now_ms, 3000); /* the window's first pair */
     pairs           = link_stats()->ra_pairs_queued;
     ras             = link_stats()->ra_queued;
@@ -426,7 +497,9 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK_EQ(n_bcast - before, 1);
     CHECK_EQ(last_bcast[0], 0x49);
     CHECK_EQ(mac_open(&key, last_bcast, last_bcast_len, body, sizeof body, &b0), MAC_OPEN_OK);
-    CHECK(pair_ra_pairs_left(*now_ms));
+    CHECK(!pair_ra_pair_wanted(*now_ms));
+    beacon_to(joiner, 0x40, *now_ms);
+    CHECK(pair_ra_pair_wanted(*now_ms));
     n = mac_build_broadcast(&pk, f, sizeof f, false, 41, joiner, 61, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
     CHECK(link_pair_engaged(*now_ms));
@@ -441,13 +514,13 @@ static void test_pairing(uint32_t *now_ms) {
     uint8_t k[16];
     CHECK(link_net_key(k));
     CHECK_MEM(k, v_key.p, 16);
-    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     link_set_key(sim_pan, v_key2.p, 1, UINT32_MAX);
     CHECK(!link_pair_active(*now_ms));
     CHECK(!pair_key()->set);
     CHECK(link_net_key(k));
     CHECK_MEM(k, v_key2.p, 16);
-    CHECK(link_pair_open(joiner, v_key2.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    CHECK(link_pair_open(NULL, v_key2.p, rnd, *now_ms, PAIR_WINDOW_MS));
     link_clear_key();
     CHECK(!link_pair_active(*now_ms));
     memset(k, 0xee, sizeof k);
@@ -491,7 +564,7 @@ static void test_repair_anchor(uint32_t *now_ms) {
     for (unsigned i = 0; i < sizeof rnd; i++) {
         rnd[i] = (uint8_t)(i * 11u);
     }
-    _Static_assert(CSL_ATTEMPTS >= 3u && PAIR_DPAIR_MAX >= 3u, "at least 3 d/pair attempts");
+    _Static_assert(CSL_ATTEMPTS >= 3u && PAIR_EX_DPAIR_MAX >= 1u, "at least 3 d/pair attempts");
     ccm_set_key(&pk, pair_static_key);
     link_init(own);
     link_set_key(sim_pan, v_key.p, 3000, UINT32_MAX);
@@ -502,14 +575,16 @@ static void test_repair_anchor(uint32_t *now_ms) {
     csl_anchor_store(joiner, 100, now_us);
     csl_anchor_store(dev, 200, now_us);
 
-    /* A window names the target, but it does not pair: no exchange, and its
-     * anchor stays. A stranger's request, the target's request whose beacon
-     * was not sent, the target's uplink under the network key. */
-    CHECK(link_pair_open(joiner, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    /* A window for any device, but the device does not pair: no exchange,
+     * and its anchor stays. A stranger's request and the device's request
+     * whose beacons were not sent, the device's uplink under the network
+     * key. */
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     run_ms(now_ms, 3000); /* the window's first advertisement pair */
     size_t         n = beacon_request(f, stranger, 1), bl = 0;
     const uint8_t *ans;
-    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
+    link_beacon_done(false, *now_ms);
     n = beacon_request(f, joiner, 2);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
     CHECK(link_beacon(&bl, &ans) != NULL);
@@ -558,8 +633,9 @@ static void test_repair_anchor(uint32_t *now_ms) {
     run_ms(now_ms, 3000);
     CHECK(!link_pair_frames_queued());
 
-    /* The other way in: a new window, and the target's first frame under
-     * the pairing key starts the exchange and drops the anchor. An anchor
+    /* The other way in: a new window named for the device (a channel-26
+     * build's), and its first frame under the pairing key starts the
+     * exchange and drops the anchor. An anchor
      * placed during the exchange (the d/pair's Enhanced ACK would) stays
      * when more of its pairing-key frames come: the exchange goes on, it
      * does not start again. */
@@ -581,6 +657,128 @@ static void test_repair_anchor(uint32_t *now_ms) {
     run_ms(now_ms, PAIR_DPAIR_DELAY_MS + 2000);
     CHECK(reports_of(TEST_ID_DPAIR, from, r, 4) >= 1);
     CHECK(r[0].anchored && r[0].attempt == 1);
+    link_pair_close();
+    run_ms(now_ms, 15000);
+    CHECK(!link_pair_frames_queued());
+}
+
+/* The d/pair datagram last sent (last_data): its destination and MID. */
+static uint16_t last_dpair(const uint8_t *want_dst) {
+    static uint8_t  body[MAC_FRAME_MAX];
+    struct mac_data d;
+    CHECK_EQ(mac_open_data(&pk, last_data, last_data_len, body, sizeof body, &d), MAC_OPEN_OK);
+    CHECK_MEM(d.dst, want_dst, 8);
+    struct lowpan_udp u;
+    CHECK(lowpan_parse_udp(d.dgram, d.dgram_len, &u));
+    CHECK_EQ(u.payload_len, PAIR_COAP_LEN);
+    if (u.payload_len != PAIR_COAP_LEN) {
+        return 0;
+    }
+    CHECK_EQ(u.payload[25], 0x12);
+    CHECK_MEM(u.payload + 27, v_key.p, 16);
+    return (uint16_t)(u.payload[2] << 8 | u.payload[3]);
+}
+
+/* Several devices pair in one window opened with no device named (#62,
+ * owner decision 2026-12-10, as stock): one exchange at a time; each gets
+ * its d/pair, each 2.04 is a PAIRED with its own joiner report (address and
+ * network key) and its own device list entry, in the order they paired;
+ * the second device's request during the first's exchange is not
+ * answered. A third device while the list is full gets no beacon. */
+static void test_several_joiners(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX];
+    static const uint8_t rs[]   = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t devc[8] = {0x0b, 0xb1, 0xce, 0xfa, 0x0c, 0xc5, 0x1b, 0x00};
+    uint8_t              rnd[PAIR_RAND_LEN];
+    for (unsigned i = 0; i < sizeof rnd; i++) {
+        rnd[i] = (uint8_t)(i * 13u);
+    }
+    ccm_set_key(&pk, pair_static_key);
+    link_init(own);
+    link_set_key(sim_pan, v_key.p, 5000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    struct pair_found_report found;
+    while (pair_found_peek(&found)) {
+        pair_found_pop();
+    }
+    dl_n_paired    = 0;
+    uint32_t paired = pair_stats()->paired;
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    run_ms(now_ms, 3000);
+
+    /* A: beacon, solicitation, d/pair. B asks meanwhile: not answered. */
+    beacon_to(joiner, 1, *now_ms);
+    size_t         n = beacon_request(f, stranger, 2), bl = 0;
+    const uint8_t *ans;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
+    CHECK(link_beacon(&bl, &ans) == NULL);
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 3, joiner, 3, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    unsigned nd = n_data;
+    run_ms(now_ms, PAIR_DPAIR_DELAY_MS + 1500);
+    CHECK(n_data > nd);
+    uint16_t mid_a = last_dpair(joiner);
+    /* A's 2.04 (nobody ACKs in this port, so its d/pair is still being
+     * retried). */
+    uint8_t reply[4] = {0x60, 0x44, (uint8_t)(mid_a >> 8), (uint8_t)mid_a};
+    n                = frame_from(f, joiner, &key, 0x41, reply, sizeof reply);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRED);
+    CHECK(!link_pair_engaged(*now_ms));
+
+    /* B asks again: answered, its exchange; its d/pair waits until A's
+     * retries are over, then goes to B. */
+    beacon_to(stranger, 4, *now_ms);
+    CHECK(link_pair_engaged(*now_ms));
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 5, stranger, 5, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    /* A's frames under the pairing key are no longer tried. */
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 6, joiner, 6, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_MIC_FAIL);
+    uint32_t dq = link_stats()->dpair_queued;
+    run_ms(now_ms, 15000);
+    CHECK_EQ(link_stats()->dpair_queued, dq + 1u);
+    uint16_t mid_b = last_dpair(stranger);
+    CHECK(mid_b != mid_a);
+    reply[2] = (uint8_t)(mid_b >> 8);
+    reply[3] = (uint8_t)mid_b;
+    /* B's MID from A is no answer of B's (relayed as any uplink). */
+    n = frame_from(f, joiner, &key, 0x42, reply, sizeof reply);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED);
+    link_uplink_pop();
+    n = frame_from(f, stranger, &key, 0x43, reply, sizeof reply);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRED);
+    CHECK(!link_pair_engaged(*now_ms));
+    CHECK(link_pair_active(*now_ms));
+    CHECK_EQ(pair_stats()->paired, paired + 2u);
+
+    /* Each its own report, A first, both with the key; each in the device
+     * list as paired. */
+    uint8_t ip_a[16], ip_b[16];
+    relay_ipv6_from_wire(joiner, ip_a);
+    relay_ipv6_from_wire(stranger, ip_b);
+    CHECK(pair_found_peek(&found));
+    CHECK_MEM(found.ipv6, ip_a, 16);
+    CHECK(found.has_key);
+    CHECK_MEM(found.key, v_key.p, 16);
+    pair_found_pop();
+    CHECK(pair_found_peek(&found));
+    CHECK_MEM(found.ipv6, ip_b, 16);
+    CHECK(found.has_key);
+    pair_found_pop();
+    CHECK(!pair_found_peek(&found));
+    CHECK_EQ(dl_n_paired, 2);
+    CHECK_MEM(dl_paired_log[0], ip_a, 16);
+    CHECK_MEM(dl_paired_log[1], ip_b, 16);
+
+    /* A third device with the device list full: no beacon, no exchange. */
+    dl_room = false;
+    n       = beacon_request(f, devc, 7);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
+    CHECK(link_beacon(&bl, &ans) == NULL);
+    CHECK(!link_pair_engaged(*now_ms));
+    dl_room = true;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
+    link_beacon_done(false, *now_ms);
     link_pair_close();
     run_ms(now_ms, 15000);
     CHECK(!link_pair_frames_queued());
@@ -944,6 +1142,7 @@ int main(void) {
 
     test_pairing(&now_ms);
     test_repair_anchor(&now_ms);
+    test_several_joiners(&now_ms);
     test_from_network();
     test_zone(&now_ms);
     test_member_add(&now_ms);

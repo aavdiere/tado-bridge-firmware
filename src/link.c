@@ -127,8 +127,8 @@ static struct zone_note zone_last;
 static bool             zone_last_valid;
 static uint16_t         zone_next_id = ID_ZONE_FIRST;
 
-/* The Enhanced Beacon prepared for the last Beacon Request of the window's
- * target, and that request's header. */
+/* The Enhanced Beacon prepared for the last Beacon Request answered (#19,
+ * #62: any tado device's in a window), and that request's header. */
 static uint8_t beacon[PAIR_BEACON_LEN], beacon_req[MAC_HDR_LEN];
 static size_t  beacon_len;
 
@@ -231,26 +231,26 @@ static void solicit(uint32_t now_ms) {
     }
 }
 
-/* An exchange with the pairing window's target has just started (#42): the
- * window accepts it, maybe again. A device that pairs again moves its CSL
+/* An exchange with a joiner has just started (#42): the window accepts it,
+ * maybe again. A device that pairs again moves its CSL
  * sample grid (bench, 4 re-pairs: the anchor of its earlier membership was
  * 186-490 ms off, against a guard of about 46 ms each side: 40 ms plus
  * 30 ppm of the anchor's age, src/csl.h), and its
  * uplinks carry no phase; only an Enhanced ACK places a new anchor. So its
  * old anchor goes, and its first d/pair takes the full train, as for a new
- * device; the d/pair's Enhanced ACK places the new anchor. A device the
- * window names but that does not pair (no beacon sent to it, no frame of
- * it under the pairing key) starts no exchange and keeps its anchor. */
+ * device; the d/pair's Enhanced ACK places the new anchor. A device that
+ * does not pair (no beacon sent to it, no frame of it under the pairing
+ * key) starts no exchange and keeps its anchor. */
 static void exchange_started(void) {
-    uint8_t target[MAC_EUI_LEN];
-    if (pair_target(target)) {
-        csl_anchor_forget(target);
+    uint8_t joiner[MAC_EUI_LEN];
+    if (pair_joiner(joiner)) {
+        csl_anchor_forget(joiner);
     }
 }
 
-/* A frame of the pairing window's target under the pairing key (#19): it
- * has taken our beacon. Its Router Solicitation asks for an advertisement
- * pair, while the window has one left; once they are used up it asks for
+/* A frame of the window's joiner under the pairing key (#19, #62): it has
+ * taken our beacon. Its Router Solicitation asks for an advertisement
+ * pair, while the exchange has one left; once they are used up it asks for
  * nothing: a lone advertisement under the network key is of no use to the
  * joiner and would only cost airtime. Nothing of it goes to the server.
  * Frames of any other device are not tried under the pairing key. */
@@ -258,7 +258,7 @@ static enum link_rx on_pairing(bool rs, uint32_t now_ms) {
     if (pair_note_joiner(now_ms)) {
         exchange_started();
     }
-    if (rs && pair_ra_pairs_left(now_ms)) {
+    if (rs && pair_ra_pair_wanted(now_ms)) {
         solicit(now_ms);
     }
     return LINK_RX_PAIRING;
@@ -320,7 +320,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
         uint8_t src[MAC_EUI_LEN];
         memcpy(src, frame + 11, 5);
         memcpy(src + 5, mac_eui_suffix, 3);
-        if (pair_is_target(src)
+        if (pair_is_joiner(src)
             && mac_open_data(pair_key(), frame, len, plain, sizeof plain, &d) == MAC_OPEN_OK) {
             return on_pairing(is_router_solicitation(d.dgram, d.dgram_len), now_ms);
         }
@@ -332,7 +332,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
     struct relay_uplink up;
     switch (relay_uplink(&relay, &d, now_ms, &up)) {
         case RELAY_UP_FORWARD: {
-            /* The target's answer to d/pair is the window's, not the server's. */
+            /* A joiner's answer to d/pair is the window's, not the server's. */
             switch (pair_reply(d.src, up.coap, up.coap_len)) {
                 case PAIR_REPLY_PAIRED: {
                     /* For the net task to report it to the server (#41): the
@@ -387,7 +387,7 @@ static enum link_rx on_broadcast(const uint8_t *frame, size_t len, uint32_t now_
     size_t n = 0;
     if (mac_open(&net_key, frame, len, plain, sizeof plain, &n) != MAC_OPEN_OK || n < 2u) {
         /* 49 e8 seq | ff ff | src(8) | ...: the source is in the clear. */
-        if (len >= MAC_HDR_LEN && pair_is_target(frame + 5)
+        if (len >= MAC_HDR_LEN && pair_is_joiner(frame + 5)
             && mac_open(pair_key(), frame, len, plain, sizeof plain, &n) == MAC_OPEN_OK
             && n >= 2u) {
             return on_pairing(is_router_solicitation(plain + 2, n - 2u), now_ms);
@@ -402,15 +402,26 @@ static enum link_rx on_broadcast(const uint8_t *frame, size_t len, uint32_t now_
     return LINK_RX_BROADCAST;
 }
 
-/* A Beacon Request: answered only for the pairing window's target, with
- * the bridge's next seq and frame counter (freedo docs/PROTOCOL.md:
- * 651-656). The beacon is built here, before the radio task's wait, so
- * nothing but the transmission itself is left for the deadline. */
+/* A Beacon Request: answered only inside a pairing window, for a device
+ * the window takes now (src/pair.h: any tado device, one exchange at a
+ * time; a channel-26 build's named device only) that the device list holds
+ * or has room for (#62: a 65th device gets no beacon, so it never takes
+ * the network key; devlist_room(), src/devlist.h), with the bridge's next
+ * seq and frame counter (freedo docs/PROTOCOL.md:651-656). The beacon is
+ * built here, before the radio task's wait, so nothing but the
+ * transmission itself is left for the deadline; the room check is a scan
+ * of at most 64 entries of 8 bytes [I]. */
 static enum link_rx on_beacon_request(const uint8_t *frame, size_t len, uint32_t now_ms) {
     beacon_len   = 0;
     uint8_t  seq = 0;
     uint32_t ctr = 0;
-    if (!net_key.set || pair_check_request(frame, len, now_ms) != PAIR_REQ_OK
+    uint8_t  ip[16];
+    bool     room = true;
+    if (len >= MAC_HDR_LEN) {
+        relay_ipv6_from_wire(frame + 7, ip);
+        room = devlist_room(ip);
+    }
+    if (!net_key.set || pair_check_request(frame, len, room, now_ms) != PAIR_REQ_OK
         || !csl_take_seq_counter(&seq, &ctr)) {
         return LINK_RX_BEACON_REQ;
     }
@@ -432,7 +443,7 @@ void link_beacon_done(bool sent, uint32_t now_ms) {
     if (beacon_len) {
         if (sent) {
             stats.beacons_sent++;
-            if (pair_beacon_sent(now_ms)) {
+            if (pair_beacon_sent(beacon + 5, now_ms)) { /* its destination */
                 exchange_started();
             }
         } else {
@@ -508,13 +519,12 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
         return;
     }
     ra_due_ms = now_ms + RA_MIN_MS + rnd % RA_SPAN_MS;
-    /* In a pairing window with an advertisement pair left, the window's
-     * first advertisement and every one during an exchange with the target
-     * go as a pair, or wait until one fits: never as a lone copy that the
-     * joiner cannot read, so a window sends at most PAIR_RA_PAIRS_MAX pairs
-     * and nothing else in their place. Between exchanges the periodic ones
-     * go as outside a window (pair_ra_pair_wanted()), so that the 10-minute
-     * window keeps its pairs for the target. */
+    /* In a pairing window, the window's first advertisement and every one
+     * during an exchange (while it has a pair left) go as a pair, or wait
+     * until one fits: never as a lone copy that the joiner cannot read, so
+     * an exchange sends at most PAIR_EX_RA_PAIRS_MAX pairs and nothing else
+     * in their place. Between exchanges the periodic ones go as outside a
+     * window (pair_ra_pair_wanted()). */
     bool pairing = pair_ra_pair_wanted(now_ms);
     if (!pairing && (!heard || (uint32_t)(now_ms - heard_ms) > RA_LISTENER_MS)) {
         return; /* nobody to hear it; a pair is for the joiner */
@@ -553,10 +563,11 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
 
 /* d/pair, when the window says it is due: a link-local UDP datagram from
  * port 5683 to 5683 (freedo tado/build_resources.go:476-478) under the
- * pairing key, ahead of nothing (the joiner has no other downlinks yet). */
+ * pairing key to the exchange's joiner, ahead of nothing (the joiner has
+ * no other downlinks yet). */
 static void pair_downlink(uint32_t now_ms) {
     uint8_t target[MAC_EUI_LEN];
-    if (csl_free_jobs() == 0 || !pair_target(target)) {
+    if (csl_free_jobs() == 0 || !pair_joiner(target)) {
         return;
     }
     uint8_t coap[PAIR_COAP_LEN];
@@ -574,7 +585,7 @@ static void pair_downlink(uint32_t now_ms) {
     if (ok) {
         stats.dpair_queued++;
     } else {
-        pair_dpair_done(false);
+        pair_dpair_done(target, false);
     }
 }
 
@@ -617,20 +628,20 @@ advertise:
 }
 
 void link_on_report(const struct csl_report *r) {
-    uint8_t target[MAC_EUI_LEN];
-    if (r->id == ID_DPAIR && r->final && pair_target(target)
-        && memcmp(r->dst, target, MAC_EUI_LEN) == 0) {
-        pair_dpair_done(r->outcome == CSL_DELIVERED);
+    /* The window's datagram in flight, whichever exchange it belongs to
+     * (pair_dpair_done() checks its destination). */
+    if (r->id == ID_DPAIR && r->final) {
+        pair_dpair_done(r->dst, r->outcome == CSL_DELIVERED);
     }
 }
 
-bool link_pair_open(const uint8_t target[MAC_EUI_LEN],
-                    const uint8_t key[CCM_KEY_LEN],
-                    const uint8_t rnd[PAIR_RAND_LEN],
-                    uint32_t      now_ms,
-                    uint32_t      window_ms) {
-    if (!link_ready() || memcmp(target, own, MAC_EUI_LEN) == 0 || link_pair_frames_queued()
-        || !pair_open(target, key, rnd, now_ms, window_ms)) {
+bool link_pair_open(const uint8_t *only,
+                    const uint8_t  key[CCM_KEY_LEN],
+                    const uint8_t  rnd[PAIR_RAND_LEN],
+                    uint32_t       now_ms,
+                    uint32_t       window_ms) {
+    if (!link_ready() || (only && memcmp(only, own, MAC_EUI_LEN) == 0) || link_pair_frames_queued()
+        || !pair_open(only, key, rnd, now_ms, window_ms)) {
         return false;
     }
     /* The window's first advertisement pair goes a second from now, before

@@ -21,7 +21,12 @@
  *      frame classes a coordinator sends are let through.
  *   5. Pairing frames (the Enhanced Beacon, and anything flagged as part of
  *      pairing) go out on the test channel only, and a beacon only as the
- *      answer to a Beacon Request.
+ *      answer to a Beacon Request, to its sender. A Beacon Request is a
+ *      broadcast: since #62 (owner decision 2026-12-10, CLAUDE.md) the
+ *      bridge answers any tado device's inside a pairing window the owner
+ *      opened, as stock does; the window is the caller's (src/pair.h; the
+ *      gate cannot see it), and so is the choice of device. Channel-26
+ *      builds: the named device's only (rule 6).
  *   6. Channel-26 build only (TXGATE_NET_ON_PROTECTED, stage P7.1): unicast
  *      goes to the named spare device only, the build's pairing target
  *      (PAIR_TARGET_EUI64 in config/local.cmake, PROVISION_PAIR_EUI64). A

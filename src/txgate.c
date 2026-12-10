@@ -231,9 +231,11 @@ enum txgate_verdict txgate_check_frame(const struct txgate_radio *r,
              * counter(4) | FCS || MIC, answering 0b e8 seq | ff ff | ff ff |
              * src(8) | 04 || ... (freedo tado/beacon.go:17-23). Only the first
              * three bytes of our address are in the clear; the rest is
-             * sealed with the frame counter. Pairing only; the caller (#19)
-             * also checks that the joiner is the device named for the
-             * window (src/pair.c). */
+             * sealed with the frame counter. Pairing only; the caller
+             * checks that a window is open and takes this joiner now
+             * (src/pair.c: any tado device since #62, one exchange at a
+             * time; a channel-26 build's named device only, also rule 6
+             * below). */
             static const uint8_t bcast[4] = {0xFF, 0xFF, 0xFF, 0xFF};
             if (len != BEACON_LEN) {
                 return TXGATE_BAD_LENGTH;

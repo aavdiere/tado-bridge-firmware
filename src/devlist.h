@@ -106,6 +106,16 @@ void devlist_publish(void);
  * status polls). */
 void devlist_heard(const uint8_t ipv6[16], bool paired);
 
+/* Pairing (#62): a device at ipv6 may pair without overflowing the list:
+ * it is listed already, or the list has room, or no list is bound (no
+ * network: nothing is added anyway). False only for a device not listed
+ * while the list holds STORE_DEVLIST_MAX devices: such a device gets no
+ * beacon (src/link.c), so a 65th device never takes the network key and
+ * the tables sized like the list (members, relay peers, CSL anchors,
+ * neighbours, 64 each) never have to drop a paired device for it. No
+ * flash access; radio task (it is the list's writer). */
+bool devlist_room(const uint8_t ipv6[16]);
+
 /* A write is wanted and may start now (see "Writes and wear" above). No
  * flash access. While true, the radio task holds the coordinator for the
  * write, as for its other flash work. pairing: an exchange with a joiner

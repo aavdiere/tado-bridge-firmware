@@ -892,6 +892,36 @@ static void test_module(void) {
     CHECK(!fm.area);
 }
 
+/* Several devices pairing in one window (#62): each PAIRED is written at
+ * the next quiet moment, one write each, also while the next device's
+ * exchange goes on; a boot loads them all. */
+static void test_module_several_paired(void) {
+    fm.rnd = 13;
+    flash_fresh();
+    struct devlist_boot_info info;
+    uint8_t                  id[8], a[16];
+    uint32_t                 t = 100u, seq;
+    unsigned                 n;
+    bool                     found;
+    devlist_net_id(0xABCD, 16, KEY_A, id);
+    boot(true, t, &info);
+    CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
+    devlist_publish();
+    for (unsigned i = 0; i < 5u; i++) {
+        ip(a, 6, i);
+        CHECK(devlist_room(a));
+        devlist_heard(a, true);
+        CHECK(devlist_due(t + i, true));
+        CHECK_EQ(devlist_run(t + i, true, &n, &seq), DEVLIST_RUN_WRITTEN);
+        CHECK(n == i + 1u && seq == i + 1u);
+        CHECK(!devlist_due(t + i, true));
+    }
+    struct store_devlist got = boot_load(&found, &seq);
+    CHECK(found && got.n == 5 && seq == 5);
+    ip(a, 6, 4);
+    CHECK_MEM(got.iid[4], a + 8, 8);
+}
+
 /* 64 devices (owner decision 2026-12-10): the 65th is not listed and
  * counted; the full list is written and loads. */
 static void test_module_full(void) {
@@ -905,13 +935,23 @@ static void test_module_full(void) {
     bool                     found;
     devlist_net_id(0xABCD, 16, KEY_A, id);
     boot(true, t, &info);
+    ip(a, 4, 0);
+    CHECK(devlist_room(a)); /* not bound yet: nothing to protect */
     CHECK_EQ(devlist_bind(id), DEVLIST_BIND_NONE);
     devlist_publish();
+    /* Room for a joiner's beacon (#62): until the list is full. */
     for (unsigned i = 0; i < STORE_DEVLIST_MAX; i++) {
         ip(a, 4, i);
+        CHECK(devlist_room(a));
         devlist_heard(a, false);
     }
     CHECK_EQ(devlist_count(), 64);
+    ip(a, 4, 64);
+    CHECK(!devlist_room(a)); /* a 65th device: no beacon */
+    ip(a, 4, 0);
+    CHECK(devlist_room(a)); /* a listed one may pair again */
+    ip(a, 4, 63);
+    CHECK(devlist_room(a));
     ip(a, 4, 64);
     devlist_heard(a, true);
     devlist_heard(a, false);
@@ -1046,6 +1086,7 @@ int main(void) {
     test_erase();
     test_module();
     test_module_full();
+    test_module_several_paired();
     test_module_writes();
     return TEST_REPORT(TEST_NAME);
 }

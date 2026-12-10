@@ -142,6 +142,10 @@ void devlist_heard(const uint8_t ipv6[16], bool paired) {
     }
 }
 
+bool devlist_room(const uint8_t ipv6[16]) {
+    return !bound || list.n < STORE_DEVLIST_MAX || listed(ipv6 + 8);
+}
+
 bool devlist_due(uint32_t now_ms, bool pairing) {
     return flash && bound && list.n != saved
            && ((paired_hi > saved && !failed) || (!pairing && now_ms - last_ms >= DEVLIST_GAP_MS));

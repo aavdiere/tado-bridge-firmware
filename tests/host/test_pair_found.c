@@ -232,6 +232,13 @@ static void test_queue(void) {
     memcpy(c, ipv6_b, 16);
     c[15] = 0x0a;
     CHECK_EQ(pair_found_post(c, key), PAIR_FOUND_QUEUED);
+    /* Several devices of one window (#62): each its own report, up to
+     * PAIR_FOUND_QUEUE (8). */
+    CHECK_EQ(PAIR_FOUND_QUEUE, 8);
+    for (unsigned i = 4; i < PAIR_FOUND_QUEUE; i++) {
+        c[15] = (uint8_t)(0x20 + i);
+        CHECK_EQ(pair_found_post(c, key), PAIR_FOUND_QUEUED);
+    }
     /* Full at PAIR_FOUND_QUEUE: counted, nothing replaced. */
     c[15] = 0x0b;
     CHECK_EQ(pair_found_full_count(), 0);
@@ -249,6 +256,10 @@ static void test_queue(void) {
     pair_found_pop();
     CHECK(pair_found_peek(&got) && got.ipv6[15] == 0x0a && got.has_key);
     pair_found_pop();
+    for (unsigned i = 4; i < PAIR_FOUND_QUEUE; i++) {
+        CHECK(pair_found_peek(&got) && got.ipv6[15] == 0x20 + i && got.has_key);
+        pair_found_pop();
+    }
     CHECK(!pair_found_peek(&got));
 
     /* Many rounds: the counters run on, the ring wraps; the slots popped

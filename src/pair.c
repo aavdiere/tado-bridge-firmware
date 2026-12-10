@@ -9,22 +9,25 @@
  *
  * Changes for this project:
  * - C, no allocation; the CCM* is src/ccm.c through src/mac.c.
- * - The window names its target when it opens and answers no other device
- *   (docs/test-bench.md rule 5); freedo records every joiner and lets the
- *   operator pick one.
+ * - Any tado device may join, one exchange at a time (#62, owner decision
+ *   2026-12-10); a channel-26 build's window names its one device and
+ *   answers no other (#19, docs/test-bench.md). freedo records every
+ *   joiner and lets the operator pick one.
  * - The bridge is on its own: d/pair is sent by the window itself, a few
- *   seconds after the target has taken the beacon, not on an operator's
+ *   seconds after the joiner has taken the beacon, not on an operator's
  *   request, and always under the pairing key.
- * - The window counts what it sends (beacons, advertisement pairs, d/pair
- *   datagrams) and stops at fixed limits (pair.h).
- * - The window lasts 10 minutes and holds any number of exchanges with its
- *   target; a 2.04 ends an exchange, not the window (owner spec
- *   2026-11-17).
+ * - Each exchange counts what it sends (beacons, advertisement pairs,
+ *   d/pair datagrams) and stops at fixed limits (pair.h).
+ * - The window lasts 10 minutes and holds any number of exchanges; a 2.04
+ *   ends an exchange, not the window (owner spec 2026-11-17).
+ * - d/pair's session values are derived from a random seed per window
+ *   (SHA-256), not drawn one by one.
  * - The beacon carries the network record's PAN (#43), not freedo's
  *   constant cd ab. */
 #include "pair.h"
 
 #include "mbedtls/platform_util.h"
+#include "mbedtls/sha256.h"
 
 #include <string.h>
 
@@ -57,51 +60,62 @@ const uint8_t pair_static_key[CCM_KEY_LEN] = {
 #define MID_SPAN            0x2000u
 
 static struct {
-    bool           open, have_target;
+    bool           open, named, have_joiner;
     uint32_t       opened_ms, window_ms;
-    uint8_t        target[MAC_EUI_LEN];
+    uint8_t        joiner[MAC_EUI_LEN]; /* the named device, or the current or last exchange's */
     uint8_t        net_key[CCM_KEY_LEN];
     struct ccm_key key; /* the pairing key's schedule */
-    uint8_t        rnd[PAIR_RAND_LEN];
-    uint16_t       mid_base;
+    uint8_t        seed[PAIR_SEED_LEN];
+    uint16_t       mid_off;
+    bool           first_pair; /* the window's first advertisement pair went */
 
-    unsigned beacons, ra_pairs;
-    /* The exchange with the target (pair.h): going on, its number in this
-     * window (from 1), and the time of its last progress. */
+    /* The exchange (pair.h): going on, its number in this window (from 1),
+     * the time of its last progress, and what it sent. */
     bool     engaged;
     unsigned exchange;
     uint32_t progress_ms;
-    /* d/pair: due at due_ms once armed; one datagram in flight at most.
-     * Per datagram: the exchange it was sent in, and whether its 2.04
-     * came. */
+    unsigned ex_beacons, ex_ra_pairs, ex_dpairs;
+    /* d/pair: due at due_ms once armed; one datagram in flight at most, to
+     * flight_dst, of exchange flight_ex. dpair_n: datagrams of the window
+     * (their MIDs and session values). */
     bool     armed, in_flight;
     uint32_t due_ms;
-    unsigned dpair_sent;
-    unsigned dpair_ex[PAIR_DPAIR_MAX];
-    bool     dpair_paired[PAIR_DPAIR_MAX];
+    uint8_t  flight_dst[MAC_EUI_LEN];
+    unsigned flight_ex;
+    uint32_t dpair_n;
+    /* The last PAIR_DPAIR_LOG datagrams, for their answers. */
+    struct {
+        bool     used, paired;
+        uint16_t mid;
+        unsigned ex;
+        uint8_t  dst[MAC_EUI_LEN];
+    } log[PAIR_DPAIR_LOG];
 } w;
 
 static struct pair_stats stats;
 
 void pair_init(void) {
     pair_close();
-    w.have_target = false;
-    w.dpair_sent  = 0;
+    w.named       = false;
+    w.have_joiner = false;
+    w.dpair_n     = 0;
     w.in_flight   = false;
     w.exchange    = 0;
-    memset(w.dpair_ex, 0, sizeof w.dpair_ex);
-    memset(w.dpair_paired, 0, sizeof w.dpair_paired);
+    memset(w.log, 0, sizeof w.log);
 }
 
-bool pair_open(const uint8_t target[MAC_EUI_LEN],
-               const uint8_t net_key[CCM_KEY_LEN],
-               const uint8_t rnd[PAIR_RAND_LEN],
-               uint32_t      now_ms,
-               uint32_t      window_ms) {
+static bool node_address(const uint8_t wire[MAC_EUI_LEN]) {
+    static const uint8_t zero[5];
+    return memcmp(wire + 5, mac_eui_suffix, 3) == 0 && memcmp(wire, zero, 5) != 0;
+}
+
+bool pair_open(const uint8_t *only,
+               const uint8_t  net_key[CCM_KEY_LEN],
+               const uint8_t  rnd[PAIR_RAND_LEN],
+               uint32_t       now_ms,
+               uint32_t       window_ms) {
     pair_init();
-    static const uint8_t zero[MAC_EUI_LEN];
-    if (memcmp(target + 5, mac_eui_suffix, 3) != 0 || memcmp(target, zero, 5) == 0
-        || window_ms == 0) {
+    if ((only && !node_address(only)) || window_ms == 0) {
         return false;
     }
     ccm_set_key(&w.key, pair_static_key);
@@ -109,16 +123,19 @@ bool pair_open(const uint8_t target[MAC_EUI_LEN],
         pair_close();
         return false;
     }
-    memcpy(w.target, target, MAC_EUI_LEN);
+    if (only) {
+        memcpy(w.joiner, only, MAC_EUI_LEN);
+        w.named       = true;
+        w.have_joiner = true;
+    }
     memcpy(w.net_key, net_key, CCM_KEY_LEN);
-    memcpy(w.rnd, rnd, PAIR_RAND_LEN);
+    memcpy(w.seed, rnd + 2, PAIR_SEED_LEN);
     /* Below the server's 0x7000-0xFFFF (tanoclo ws-server/lib/coap-transport.js:39-44),
      * so an answer to the server's request is never taken for ours. */
-    w.mid_base    = (uint16_t)(MID_FIRST + ((rnd[0] << 8 | rnd[1]) % MID_SPAN));
-    w.have_target = true;
-    w.open        = true;
-    w.opened_ms   = now_ms;
-    w.window_ms   = window_ms < PAIR_WINDOW_MS ? window_ms : PAIR_WINDOW_MS;
+    w.mid_off   = (uint16_t)((rnd[0] << 8 | rnd[1]) % MID_SPAN);
+    w.open      = true;
+    w.opened_ms = now_ms;
+    w.window_ms = window_ms < PAIR_WINDOW_MS ? window_ms : PAIR_WINDOW_MS;
     stats.windows++;
     return true;
 }
@@ -126,28 +143,31 @@ bool pair_open(const uint8_t target[MAC_EUI_LEN],
 void pair_close(void) {
     ccm_clear_key(&w.key);
     mbedtls_platform_zeroize(w.net_key, sizeof w.net_key);
-    mbedtls_platform_zeroize(w.rnd, sizeof w.rnd);
-    w.open     = false;
-    w.engaged  = false;
-    w.armed    = false;
-    w.beacons  = 0;
-    w.ra_pairs = 0;
+    mbedtls_platform_zeroize(w.seed, sizeof w.seed);
+    w.open       = false;
+    w.engaged    = false;
+    w.armed      = false;
+    w.first_pair = false;
 }
 
 /* The exchange is over (paired, failed or idle): no d/pair is due any more
- * until the target shows up again. */
+ * until a joiner shows up again. */
 static void end_exchange(void) {
     w.engaged = false;
     w.armed   = false;
 }
 
-/* An exchange starts (true), or the one going on made progress. */
+/* An exchange with the joiner starts (true), or the one going on made
+ * progress. */
 static bool progress(uint32_t now_ms) {
     if (!w.engaged) {
         w.engaged = true;
         w.exchange++;
         stats.exchanges++;
         w.progress_ms = now_ms;
+        w.ex_beacons  = 0;
+        w.ex_ra_pairs = 0;
+        w.ex_dpairs   = 0;
         return true;
     }
     if ((int32_t)(now_ms - w.progress_ms) > 0) {
@@ -193,21 +213,24 @@ bool pair_net_key(uint8_t out[CCM_KEY_LEN]) {
     return true;
 }
 
-bool pair_is_target(const uint8_t wire[MAC_EUI_LEN]) {
-    return w.open && memcmp(wire, w.target, MAC_EUI_LEN) == 0;
+bool pair_is_joiner(const uint8_t wire[MAC_EUI_LEN]) {
+    return w.open && w.have_joiner && memcmp(wire, w.joiner, MAC_EUI_LEN) == 0;
 }
 
-bool pair_target(uint8_t wire[MAC_EUI_LEN]) {
-    if (w.have_target) {
-        memcpy(wire, w.target, MAC_EUI_LEN);
+bool pair_joiner(uint8_t wire[MAC_EUI_LEN]) {
+    if (w.have_joiner) {
+        memcpy(wire, w.joiner, MAC_EUI_LEN);
     }
-    return w.have_target;
+    return w.have_joiner;
 }
 
-/* d/pair becomes due at `at`, unless one is in flight, all were sent, or
- * one is due sooner already. */
+/* d/pair becomes due at `at`, unless one of this exchange is in flight,
+ * the exchange sent all of its own, or one is due sooner already. One of
+ * an earlier exchange still in flight (its 2.04 came before the
+ * coordinator's final report) does not stop the arming: pair_dpair_due()
+ * waits for it to end, then this exchange's goes. */
 static void arm(uint32_t at) {
-    if (w.in_flight || w.dpair_sent >= PAIR_DPAIR_MAX) {
+    if ((w.in_flight && w.flight_ex == w.exchange) || w.ex_dpairs >= PAIR_EX_DPAIR_MAX) {
         return;
     }
     if (!w.armed || (int32_t)(at - w.due_ms) < 0) {
@@ -217,21 +240,24 @@ static void arm(uint32_t at) {
 }
 
 /* --- Enhanced Beacon -------------------------------------------------------- */
-static enum pair_req check_request(const uint8_t *req, size_t len, uint32_t now_ms) {
+static enum pair_req check_request(const uint8_t *req, size_t len, bool room, uint32_t now_ms) {
     static const uint8_t bcast[4] = {0xFF, 0xFF, 0xFF, 0xFF};
     if (!pair_active(now_ms)) {
         return PAIR_REQ_CLOSED;
     }
     if (!req || len != PAIR_REQUEST_LEN || mac_classify(req, len) != MAC_BEACON_REQUEST
-        || memcmp(req + 3, bcast, sizeof bcast) != 0 || req[15] != SEC_CTRL) {
+        || memcmp(req + 3, bcast, sizeof bcast) != 0 || req[15] != SEC_CTRL
+        || !node_address(req + 7)) {
         return PAIR_REQ_MALFORMED;
     }
-    /* The address first: nothing from another device is decrypted. */
-    if (memcmp(req + 7, w.target, MAC_EUI_LEN) != 0) {
+    /* The address first: nothing from a device that is not answered now
+     * is decrypted. */
+    bool same = w.have_joiner && memcmp(req + 7, w.joiner, MAC_EUI_LEN) == 0;
+    if (w.named && !same) {
         return PAIR_REQ_NOT_TARGET;
     }
-    if (w.beacons >= PAIR_BEACONS_MAX) {
-        return PAIR_REQ_LIMIT;
+    if (w.engaged && !same) {
+        return PAIR_REQ_BUSY;
     }
     uint8_t body[REQ_BODY_LEN + MAC_FCS_LEN];
     size_t  n = 0;
@@ -244,12 +270,17 @@ static enum pair_req check_request(const uint8_t *req, size_t len, uint32_t now_
     if (cmd != MAC_CMD_BEACON_REQ) {
         return PAIR_REQ_NOT_BEACON_REQ;
     }
-    w.beacons++;
+    if (!room) {
+        return PAIR_REQ_FULL;
+    }
+    if (w.engaged && w.ex_beacons >= PAIR_EX_BEACONS_MAX) {
+        return PAIR_REQ_LIMIT;
+    }
     return PAIR_REQ_OK;
 }
 
-enum pair_req pair_check_request(const uint8_t *req, size_t len, uint32_t now_ms) {
-    enum pair_req r = check_request(req, len, now_ms);
+enum pair_req pair_check_request(const uint8_t *req, size_t len, bool room, uint32_t now_ms) {
+    enum pair_req r = check_request(req, len, room, now_ms);
     stats.req[r]++;
     return r;
 }
@@ -277,18 +308,25 @@ size_t pair_build_beacon(uint8_t       out[PAIR_BEACON_LEN],
     return n == PAIR_BEACON_LEN ? n : 0;
 }
 
-bool pair_beacon_sent(uint32_t now_ms) {
-    if (!pair_active(now_ms)) {
+bool pair_beacon_sent(const uint8_t dst[MAC_EUI_LEN], uint32_t now_ms) {
+    if (!pair_active(now_ms) || !node_address(dst)) {
         return false;
     }
-    bool started = progress(now_ms);
+    bool same = w.have_joiner && memcmp(dst, w.joiner, MAC_EUI_LEN) == 0;
+    if ((w.named || w.engaged) && !same) {
+        return false; /* never: pair_check_request() refused its request */
+    }
+    memcpy(w.joiner, dst, MAC_EUI_LEN);
+    w.have_joiner = true;
+    bool started  = progress(now_ms);
+    w.ex_beacons++;
     arm(now_ms + PAIR_DPAIR_FALLBACK_MS);
     return started;
 }
 
-/* --- The target's other frames ---------------------------------------------- */
+/* --- The joiner's other frames ---------------------------------------------- */
 bool pair_note_joiner(uint32_t now_ms) {
-    if (!pair_active(now_ms)) {
+    if (!pair_active(now_ms) || !w.have_joiner) {
         return false;
     }
     stats.joiner_frames++;
@@ -297,19 +335,19 @@ bool pair_note_joiner(uint32_t now_ms) {
     return started;
 }
 
-bool pair_ra_pairs_left(uint32_t now_ms) {
-    return pair_active(now_ms) && w.ra_pairs < PAIR_RA_PAIRS_MAX;
-}
-
 bool pair_ra_pair_wanted(uint32_t now_ms) {
-    return pair_ra_pairs_left(now_ms) && (w.engaged || w.ra_pairs == 0);
+    return pair_active(now_ms)
+           && (w.engaged ? w.ex_ra_pairs < PAIR_EX_RA_PAIRS_MAX : !w.first_pair);
 }
 
 bool pair_take_ra_pair(uint32_t now_ms) {
-    if (!pair_ra_pairs_left(now_ms)) {
+    if (!pair_ra_pair_wanted(now_ms)) {
         return false;
     }
-    w.ra_pairs++;
+    if (w.engaged) {
+        w.ex_ra_pairs++;
+    }
+    w.first_pair = true;
     stats.ra_pairs++;
     return true;
 }
@@ -349,55 +387,83 @@ size_t pair_build_coap(uint8_t      *out,
     return (size_t)(p - out);
 }
 
+/* Session value of the window's datagram n (pair.h, PAIR_RAND_LEN). */
+static void session_of(uint32_t n, uint8_t out[PAIR_SESSION_LEN]) {
+    static const char tag[] = "tado-bridge d/pair session";
+    uint8_t           in[sizeof tag - 1u + PAIR_SEED_LEN + 4u], h[32];
+    memcpy(in, tag, sizeof tag - 1u);
+    memcpy(in + sizeof tag - 1u, w.seed, PAIR_SEED_LEN);
+    for (unsigned i = 0; i < 4u; i++) {
+        in[sizeof tag - 1u + PAIR_SEED_LEN + i] = (uint8_t)(n >> (8u * i));
+    }
+    (void)mbedtls_sha256(in, sizeof in, h, 0);
+    memcpy(out, h, PAIR_SESSION_LEN);
+    mbedtls_platform_zeroize(in, sizeof in);
+    mbedtls_platform_zeroize(h, sizeof h);
+}
+
 size_t pair_dpair_due(uint8_t *coap, size_t cap, uint32_t now_ms) {
     if (!pair_active(now_ms) || !w.engaged || !w.armed || w.in_flight
-        || w.dpair_sent >= PAIR_DPAIR_MAX || (int32_t)(now_ms - w.due_ms) < 0) {
+        || w.ex_dpairs >= PAIR_EX_DPAIR_MAX || (int32_t)(now_ms - w.due_ms) < 0) {
         return 0;
     }
-    uint16_t mid = (uint16_t)(w.mid_base + w.dpair_sent);
-    size_t   n =
-        pair_build_coap(coap, cap, mid, w.rnd + 2 + PAIR_SESSION_LEN * w.dpair_sent, w.net_key);
+    uint16_t mid = (uint16_t)(MID_FIRST + (w.mid_off + w.dpair_n) % MID_SPAN);
+    uint8_t  session[PAIR_SESSION_LEN];
+    session_of(w.dpair_n, session);
+    size_t n = pair_build_coap(coap, cap, mid, session, w.net_key);
     if (n) {
-        w.dpair_ex[w.dpair_sent]     = w.exchange;
-        w.dpair_paired[w.dpair_sent] = false;
-        w.armed                      = false;
-        w.in_flight                  = true;
-        w.progress_ms                = now_ms;
-        w.dpair_sent++;
+        unsigned i      = w.dpair_n % PAIR_DPAIR_LOG;
+        w.log[i].used   = true;
+        w.log[i].paired = false;
+        w.log[i].mid    = mid;
+        w.log[i].ex     = w.exchange;
+        memcpy(w.log[i].dst, w.joiner, MAC_EUI_LEN);
+        memcpy(w.flight_dst, w.joiner, MAC_EUI_LEN);
+        w.flight_ex   = w.exchange;
+        w.armed       = false;
+        w.in_flight   = true;
+        w.progress_ms = now_ms;
+        w.dpair_n++;
+        w.ex_dpairs++;
         stats.dpair_sent++;
     }
     return n;
 }
 
-void pair_dpair_done(bool delivered) {
-    if (!w.in_flight) {
+void pair_dpair_done(const uint8_t dst[MAC_EUI_LEN], bool delivered) {
+    if (!w.in_flight || memcmp(dst, w.flight_dst, MAC_EUI_LEN) != 0) {
         return;
     }
     w.in_flight = false;
     if (delivered) {
         stats.dpair_delivered++;
-    } else {
-        stats.dpair_failed++;
-        if (w.engaged && w.dpair_sent >= PAIR_DPAIR_MAX) {
-            stats.ex_failed++; /* nothing left to send the key with */
-            end_exchange();
-        }
+        return;
+    }
+    stats.dpair_failed++;
+    if (w.engaged && w.flight_ex == w.exchange && w.ex_dpairs >= PAIR_EX_DPAIR_MAX) {
+        stats.ex_failed++; /* nothing left to send the key with */
+        end_exchange();
     }
 }
 
 enum pair_reply pair_reply(const uint8_t src[MAC_EUI_LEN], const uint8_t *coap, size_t len) {
-    if (!w.have_target || w.dpair_sent == 0 || len < 4u || memcmp(src, w.target, MAC_EUI_LEN) != 0
-        || (coap[0] >> 6) != 1u || ((coap[0] >> 4) & 3u) != COAP_ACK) {
+    if (len < 4u || (coap[0] >> 6) != 1u || ((coap[0] >> 4) & 3u) != COAP_ACK) {
         return PAIR_REPLY_NONE;
     }
     uint16_t mid = (uint16_t)(coap[2] << 8 | coap[3]);
-    unsigned i   = (uint16_t)(mid - w.mid_base);
-    if (i >= w.dpair_sent) {
+    unsigned i   = 0;
+    while (
+        i < PAIR_DPAIR_LOG
+        && !(w.log[i].used && w.log[i].mid == mid && memcmp(w.log[i].dst, src, MAC_EUI_LEN) == 0)) {
+        i++;
+    }
+    if (i == PAIR_DPAIR_LOG) {
         return PAIR_REPLY_NONE; /* an answer to the server's own request */
     }
     /* The answer to a d/pair of the exchange going on ends it; a late one,
-     * to an earlier exchange's d/pair, changes nothing but the count. */
-    bool current = w.open && w.engaged && w.dpair_ex[i] == w.exchange;
+     * to an earlier exchange's d/pair (this device's or another's),
+     * changes nothing but the count. */
+    bool current = w.open && w.engaged && w.log[i].ex == w.exchange;
     if (coap[1] != COAP_CHANGED) {
         if (current) {
             stats.ex_failed++;
@@ -407,10 +473,10 @@ enum pair_reply pair_reply(const uint8_t src[MAC_EUI_LEN], const uint8_t *coap, 
     }
     /* Counted once per exchange, also when it comes after the window. */
     bool counted = false;
-    for (unsigned j = 0; j < w.dpair_sent; j++) {
-        counted |= w.dpair_ex[j] == w.dpair_ex[i] && w.dpair_paired[j];
+    for (unsigned j = 0; j < PAIR_DPAIR_LOG; j++) {
+        counted |= w.log[j].used && w.log[j].ex == w.log[i].ex && w.log[j].paired;
     }
-    w.dpair_paired[i] = true;
+    w.log[i].paired = true;
     if (!counted) {
         stats.paired++;
     }

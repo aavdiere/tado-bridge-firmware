@@ -67,10 +67,10 @@ enum link_rx {
     LINK_RX_NO_KEY,        /* Data or broadcast, and no key set */
     LINK_RX_MIC_FAIL,      /* wrong key or damaged */
     LINK_RX_BROADCAST,     /* a device's broadcast (Router Solicitation, ...) */
-    LINK_RX_BEACON_REQ,    /* a joining device, not answered (no window, not its target, ...) */
-    LINK_RX_BEACON_ANSWER, /* the window's target: an Enhanced Beacon is ready (link_beacon()) */
-    LINK_RX_PAIRING,       /* a frame of the window's target under the pairing key */
-    LINK_RX_PAIRED,        /* the target's 2.04 to d/pair: paired (not relayed) */
+    LINK_RX_BEACON_REQ,    /* a joining device, not answered (no window, busy, full, ...) */
+    LINK_RX_BEACON_ANSWER, /* a joiner the window takes: an Enhanced Beacon is ready */
+    LINK_RX_PAIRING,       /* a frame of the window's joiner under the pairing key */
+    LINK_RX_PAIRED,        /* a joiner's 2.04 to d/pair: paired (not relayed) */
     LINK_RX_OTHER,         /* wake-up frame, beacon, unknown */
     LINK_RX_COUNT,
 };
@@ -113,24 +113,25 @@ const struct zone_note *link_zone_note(void);
 void link_on_report(const struct csl_report *r);
 
 /* --- Pairing (#19, src/pair.h) ------------------------------------------------- */
-/* Radio task. Opens a pairing window for the device whose wire EUI-64 is
- * target, to hand it net_key, which must be the key in use (link_set_key()),
- * for window_ms (pair_open(): 1 ms to PAIR_WINDOW_MS).
- * The window's first Router Advertisement pair is due a second later.
- * False if the link has no identity or key, target is ours or not a node
- * address, or frames of the last window are still queued
- * (link_pair_frames_queued()). rnd: PAIR_RAND_LEN random bytes. The caller
- * wipes its copies of net_key and rnd afterwards. */
-bool link_pair_open(const uint8_t target[MAC_EUI_LEN],
-                    const uint8_t net_key[CCM_KEY_LEN],
-                    const uint8_t rnd[PAIR_RAND_LEN],
-                    uint32_t      now_ms,
-                    uint32_t      window_ms);
+/* Radio task. Opens a pairing window to hand net_key, which must be the
+ * key in use (link_set_key()), to any tado device (only NULL; #62) or to
+ * the device whose wire EUI-64 is only (a channel-26 build's named
+ * device), for window_ms (pair_open(): 1 ms to PAIR_WINDOW_MS). The
+ * window's first Router Advertisement pair is due a second later. False if
+ * the link has no identity or key, only is ours or not a node address, or
+ * frames of the last window are still queued (link_pair_frames_queued()).
+ * rnd: PAIR_RAND_LEN random bytes. The caller wipes its copies of net_key
+ * and rnd afterwards. */
+bool link_pair_open(const uint8_t *only,
+                    const uint8_t  net_key[CCM_KEY_LEN],
+                    const uint8_t  rnd[PAIR_RAND_LEN],
+                    uint32_t       now_ms,
+                    uint32_t       window_ms);
 void link_pair_close(void);
 bool link_pair_active(uint32_t now_ms);
 /* Milliseconds until the open window closes by itself; 0 if closed. */
 uint32_t link_pair_left_ms(uint32_t now_ms);
-/* The window is open and an exchange with its target is going on: from a
+/* The window is open and an exchange with a joiner is going on: from a
  * beacon sent to it until its 2.04, a failure or no progress for
  * PAIR_EXCHANGE_IDLE_MS (src/pair.h). */
 bool link_pair_engaged(uint32_t now_ms);
@@ -148,9 +149,9 @@ bool link_pair_frames_queued(void);
  * none is ready. The radio task sends it 2.4-7.4 ms after the request
  * ended (pair.h, PAIR_BEACON_TX_AT_US), or not at all, then calls
  * link_beacon_done(); a beacon sent starts or continues the exchange with
- * the target (pair_beacon_sent()). An exchange that starts, on a beacon
- * sent or on the target's first frame under the pairing key, drops the
- * target's CSL anchor (#42, exchange_started() in src/link.c). */
+ * its destination (pair_beacon_sent()). An exchange that starts, on a
+ * beacon sent or on the joiner's first frame under the pairing key, drops
+ * the joiner's CSL anchor (#42, exchange_started() in src/link.c). */
 const uint8_t *link_beacon(size_t *len, const uint8_t **answered);
 void           link_beacon_done(bool sent, uint32_t now_ms);
 
