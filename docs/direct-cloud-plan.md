@@ -34,8 +34,8 @@ Decisions (owner, this session): selection is a **build option**, no storage for
 
 ### Stage 2: session behaviour in `tado` mode (`fw-critical` for anything touching radio or update, `fw-driver` otherwise)
 - `src/session.c`: wrap the tanoclo-specific parts in the mode: the give-up text at `:357` and mismatch log at `:1030`; nonce on `auth/token` if the cloud needs it; uplink `field_a/b/c` values if they matter; `GET time` and `auth/key` handling per the capture.
-- **Safety in direct mode**: refuse everything that changes the bridge from the cloud side. The cloud's `d/fw`, `fw/rq` and similar are ignored (no answer or a CoAP refusal, as the capture shows is safe); our `b/fw` handler is compiled out or refused, so only a local build and OpenOCD flash updates it. Do not send `POST found` unless Stage 0 gives the real URI. Keep `d/rfkey` unanswered.
-- Radio rules are unchanged: only the test channel, never answer frames not for our EUI-64. Cloud downlinks addressed to stock devices are not relayed to the radio in this mode (decision to confirm after Stage 0).
+- **Safety in direct mode**: refuse everything that changes the bridge from the cloud side. The cloud's `d/fw`, `fw/rq` and similar are ignored (no answer or a CoAP refusal, as the capture shows is safe); our `b/fw` handler is compiled out or refused, so only a local build and OpenOCD flash updates it. **Owner decisions 2026-12-10 (replace the earlier "do not send `POST found`, keep `d/rfkey` unanswered"):** in both modes answer `GET d/rfkey` with 2.05 + the network key and send the found report with the key, as stock (#59 decisions 2 and 3; full parity). Cloud firmware pushes stay refused.
+- Radio rules are unchanged: only the test channel, never answer frames not for our EUI-64. **Owner decision 2026-12-10:** cloud downlinks are relayed to devices of our own network only, exactly as tanoclo's downlinks today (same radio rules, test channel only, never to devices not paired with us).
 - Print no serial, key or token in logs beyond what the code logs now; commit nothing from the capture.
 
 ### Stage 3: tests and review
@@ -70,7 +70,7 @@ Owner go-ahead 2026-12-10 (`docs/README.md`, "Project decisions"). Firmware `a2a
 
 **What stages 1 and 2 must change [I].**
 - Stage 1: no SNI, no new suite, curve or SHA-384 needed (the plan's gaps 1 and 2 drop). Record size: the cloud ignores MFL, so decide on RAM: keep the 2048 B record buffer and treat an oversized record as error plus reconnect, or enlarge it after measuring the heap. Pin the root, not the leaf (leaf valid only to 2027-03-05). Send `Sec-WebSocket-Protocol: binary` in the upgrade to be safe. Host header with port 443 omitted as now. No nonce is needed.
-- Stage 2: the login is the one we already send, so no `auth/key` and no nonce work. In direct mode the cloud requests `d/rfkey` at every login and `found` carries the key: **owner decision pending** (asked 2026-12-10) on whether direct mode answers them. Config 0x016a stays log-only. The "Keep `d/rfkey` unanswered" line above stays the default until the owner decides.
+- Stage 2: the login is the one we already send, so no `auth/key` and no nonce work. In direct mode the cloud requests `d/rfkey` at every login and `found` carries the key: **owner decided 2026-12-10: answer and send both, as stock** (see Stage 2 above). Config 0x016a stays log-only. The old "keep unanswered" default is replaced (2026-12-10).
 - Still unanswered: firmware push by the cloud (row 23), and the direct (non-proxy) WebSocket upgrade.
 
 ## Critical files
