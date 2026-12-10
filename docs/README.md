@@ -37,7 +37,7 @@ Citations such as `freedo/docs/PROTOCOL.md:1305` are relative to a working folde
 | [`pan43-results.md`](pan43-results.md) | Own PAN ID (#43) bench results: the spare accepts only PAN `0xABCD`; what stays in the code. |
 | [`repair42-results.md`](repair42-results.md) | Re-pair of a known device (#42): anchor drop on re-pair, bench run r4, the remaining attempt-1 miss. |
 | [`direct-cloud-plan.md`](direct-cloud-plan.md) | Plan (owner): build option to connect directly to the tado cloud instead of tanoclo; capture first, staged, not started. |
-| [`any-device-plan.md`](any-device-plan.md) | Plan (owner, 2026-12-10, P10): pair any device on channel 16 (as stock), persistent device list in flash; stages, risks, rule change. Not started. |
+| [`any-device-plan.md`](any-device-plan.md) | Plan (owner, 2026-12-10, P10): pair any device on channel 16 (as stock), persistent device list in flash; stages, risks, rule change. Stage 1 (device list, 64 devices, #61) built and host-tested 2026-12-10, not reviewed. |
 | [`stock-capture-plan.md`](stock-capture-plan.md) | Stage P8.2: run the bench bridge's stock firmware through tanoclo (local and proxy captures) to close the protocol gaps; owner decisions 2026-12-07. |
 | [`stock-capture-results.md`](stock-capture-results.md) | Stage P8.2 results: desk work, saved state, review (stock bootloader descriptor format, tanoclo CRC bug), flashing the stock image, captures A-C, step 6 and step 7 (#59) bench checks, write-up check (#57). |
 | [`prototype-plan.md`](prototype-plan.md) | Staged prototype plan P0-P9 (with P7.1 and P8.1) based on `stm-template`, with GitHub progress tracking. |
@@ -84,7 +84,7 @@ Citations such as `freedo/docs/PROTOCOL.md:1305` are relative to a working folde
 - HomeKit is out of scope for now. Device pairing does not need the HomeKit chip (project owner's decision); follow freedo and tanoclo for pairing.
 - Existing devices do not stay paired. They are re-paired to the new firmware.
 - Stay strictly compatible with tanoclo's frame format and auth flow, so tanoclo is the server and test harness.
-- Support 16 devices for now.
+- Support 16 devices for now. (Raised to 64 by the owner on 2026-12-10, "Pairing and devices" above; built in #61.)
 - 2026-11-11: test-only code paths (such as the P1 watchdog hang test) are removed once their test passes, not left in behind flags.
 - Power LED (2026-11-14): steady on while the bridge runs normally; on a fault it flashes a fault code (N short flashes, pause). Codes and behaviour: `hardware.md`, "LED roles" (#36).
 - Temporary exception to the USB-only supply (owner, 2026-11-14), used 2026-11-16 and finished: power the bench unit from the ST-Link 3V3 for the PA3 entropy checks 2 and 3 (#35). Conditions: swap order USB out then 3V3 wire in, and 3V3 wire out then USB in; never both supplies at once; never flash on it (VDDA 2.67-2.73 V is below the 2.7 V x32 programming needs); Ethernet failure expected. Results in `design.md`, "Entropy: implementation", and `test-bench.md`. The USB-only rule is back in force.

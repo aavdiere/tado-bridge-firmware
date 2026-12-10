@@ -41,7 +41,7 @@ TLV payloads: FID u16be, length u8, value (`docs/coap_tlv.md:183-197`). FID dict
 | `POST auth/key` | Serial `0x0260`; reply `0x0260` + 16-byte `0x0261` | `ws-server/lib/handlers.js:118-156` |
 | `POST auth/token` | Serial, optional nonce `0x0007`; reply token `0x025E`, lifetime `0x025F` minutes | `ws-server/lib/handlers.js:214-257` |
 | `GET time` | Reply `0D` + u32le Unix seconds | `ws-server/lib/coap.js:503-508` |
-| `PUT d/{id}/neighbors` | Block1 at 64 bytes | `docs/coap_tlv.md:600-618` |
+| `PUT d/{id}/neighbors` | Block1 at 64 bytes; ours up to 23 blocks for 64 devices, a two-byte Block1 value from NUM 16 on (#61, `design.md`, "Implementation: device list record (#61)", "Capacity 64") | `docs/coap_tlv.md:600-618` |
 | `POST found` | Joiner report after a pairing (#41): the new device's IPv6 address (`05 10` + 16 bytes); reply 2.05 with `06 10` + factory key, or 2.03. Stock URI: `d/I/IB0000FT0100<digits>/pair/found`, ours too since #59, and stock adds `06 10` + the network key (P8.2 [V], below; supersedes "unknown"); tanoclo routes any path with a segment `found`. **Sent since #41** (below, "Joiner report") | `ws-server/lib/handlers/path-classifier.js:59`, `ws-server/lib/handlers.js:158-212` |
 
 **Observed with our firmware against tanoclo (2026-11-14) [V]** (`build.md`, P4 TLS):

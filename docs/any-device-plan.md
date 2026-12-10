@@ -49,6 +49,8 @@ Each stage is a GitHub issue under a new milestone "P10 Any-device pairing and d
 
 ### Stage 1: persistent device list (`fw-driver`; `fw-reviewer` for the storage format)
 
+**Built and host-tested 2026-12-10 (#61), not reviewed or flashed:** `design.md`, "Implementation: device list record (#61)" (record at `0x10A000`/`0x10B000`, bound to the network by a cut SHA-256 of the key, 64 devices, two-byte Block1, RAM figures). Differs from the text below in one point: the CSL neighbour queues are sized by the job pool (25), not by the anchors; the anchors are 64. Open points: `open-questions.md` rows 39-40.
+
 - New slotted storage record in external flash, like the config ETag record (`docs/design.md`, "Implementation: config ETag record (#59)"): a list of devices of our network (EUI-64 or fe80 interface identifier), written when a device pairs (PAIRED) and, at most rarely, when a device not yet listed is heard under our key. Power-cut safe (old or new list always loads), wear-limited, its own write-guard area in free sectors after `0x109FFF`, ignored by older images, erased by the factory reset (it belongs to the network, like the network record).
 - Bound to the network: a list stored for one network key is not used with another (store a network id or the record sequence with it).
 - At boot, `members` (`src/members.c`) starts from the list, so server commands reach paired devices right after a restart. The uplink rule stays as a second source.
