@@ -28,7 +28,7 @@ Since P5 (#19) the bridge pairs only the one device named in the build (`PAIR_TA
 
 Earlier windows saw stock devices of the owner's real network send Beacon Requests on channel 16: they scan every channel when they search (`docs/test-bench.md:1090`; stock device 1 and 2, -56 to -80 dBm at the bridge, run 1 and run 2 of #41). The bridge ignored them because they were not the named target (`PAIR_REQ_NOT_TARGET`). With any-device pairing, **a stock device that happens to be searching while our window is open would join our network and leave the stock one.** Stock bridges have the same behaviour; it is the reason stock pairing is short and user-started.
 
-Mitigations, for the owner to choose in stage 0 (recommendation first):
+**Owner decision (2026-12-10): (b), as stock.** The options that were offered:
 
 - **(a) One join per window (recommended):** the window closes right after the first device pairs (PAIRED and the found report). The owner opens a new window for each device. A wrong join is then at most one device, seen at once in the log and in the app.
 - (b) Keep the stock behaviour: the window stays open for its 600 s and any number of devices may join.
@@ -43,9 +43,9 @@ Each stage is a GitHub issue under a new milestone "P9 Any-device pairing and de
 ### Stage 0: decisions and rules (`docs-keeper`, owner)
 
 - Record the decisions of 2026-12-10 in `docs/README.md` ("Project decisions") and this plan in the docs index.
-- Owner chooses the mitigation (a), (b) or (c) above.
+- Window behaviour decided (owner, 2026-12-10): as stock, 600 s, any number of devices; the risk above is accepted.
 - Update the rule text in `CLAUDE.md` ("Hard rules", channel paragraph) and `docs/test-bench.md` to the new pairing rule; owner confirms the wording.
-- Open question to settle in stage 1: how many devices the bridge must hold. Today 16 everywhere (`RELAY_PEERS` 16, owner decision, `src/relay.h:74`; `REPORT_NBR_MAX` 16, `src/report.h:130`; `MEMBERS_MAX` 16). The owner counts the devices to move.
+- Capacity: more than 16 devices (owner, 2026-12-10; exact number to come from the owner). Today 16 everywhere (`RELAY_PEERS` 16, owner decision, `src/relay.h:74`; `REPORT_NBR_MAX` 16, `src/report.h:130`; `MEMBERS_MAX` 16), so stage 1 raises the limits and checks RAM (88.4 KB bss of 128 KB, heap fixed at 32 KB; the tado image's lowest free heap is 6.3 KB).
 
 ### Stage 1: persistent device list (`fw-driver`; `fw-reviewer` for the storage format)
 
@@ -53,7 +53,7 @@ Each stage is a GitHub issue under a new milestone "P9 Any-device pairing and de
 - Bound to the network: a list stored for one network key is not used with another (store a network id or the record sequence with it).
 - At boot, `members` (`src/members.c`) starts from the list, so server commands reach paired devices right after a restart. The uplink rule stays as a second source.
 - Removal: a device leaves the list on a factory reset of the bridge. Whether the server can remove one device (a stock "unpair" command) is unknown; record it as an open question, not built.
-- Capacity: the record holds the stage-0 number (16 unless the owner needs more); raising `RELAY_PEERS`/`REPORT_NBR_MAX` is its own RAM check.
+- Capacity: the record and the tables (`RELAY_PEERS`, `REPORT_NBR_MAX`, `MEMBERS_MAX`, CSL anchors) hold the owner's number (more than 16); measure the RAM cost per device and report it before choosing the final number. A neighbours report with many devices takes more Block1 blocks (`src/report.h`).
 - Host tests as for the ETag record: power cuts at every step, bit flips, wear, wrong network.
 
 ### Stage 2: pair any device (`fw-critical`; `fw-reviewer`)
@@ -62,7 +62,7 @@ Each stage is a GitHub issue under a new milestone "P9 Any-device pairing and de
 - `PAIR_TARGET_EUI64` is no longer required to pair on channel 16. Decide in review whether it stays as an optional "named only" build option for channel-26 builds only (`txgate.h` rule 6) or goes entirely.
 - The found report, `act`, `d/rfkey` and the device list work for every joiner (the found report already carries the joiner's address).
 - Remote pair (tanoclo and the tado app) and the pair button open the same window. The texts that say "for the device named in the build only" change (`src/main.c:68`, `src/session.c`, `src/pair_remote.c:133-135`).
-- Host tests: two different devices pair in one window (if (b)), a second device is refused after the first (if (a)), a window opened with no device named, the device list written on PAIRED.
+- Host tests: several different devices pair in one window, a window opened with no device named, the device list written on each PAIRED, the list full.
 
 ### Stage 3: review and bench (`fw-reviewer`, `rf-bench`, owner)
 
