@@ -425,6 +425,7 @@ add_executable(${BINARY}
     ../src/relay.c
     ../src/link.c
     ../src/zone.c
+    ../src/extui.c
     ../src/pair.c
     ../src/pair_remote.c
     ../src/pair_found.c

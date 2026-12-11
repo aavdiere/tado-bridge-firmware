@@ -23,7 +23,8 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_mx25r test_button test_pair_led test_boot test_fwupd test_handoff test_pair_remote \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
-         test_cloud_guard test_members test_members_tado test_zone test_devlist test_uplink_hold
+         test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
+         test_uplink_hold
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -31,11 +32,14 @@ test_lowpan_SRCS := lowpan.c mac.c ccm.c
 test_txgate_SRCS := txgate.c mac.c ccm.c
 test_csl_SRCS := csl.c txgate.c mac.c ccm.c
 test_relay_SRCS := relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
-test_link_SRCS := link.c zone.c members.c pair.c pair_found.c pair_remote.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
+test_link_SRCS := link.c zone.c extui.c members.c pair.c pair_found.c pair_remote.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
 # The zone plane (#65): the decision whether a device's context-0 push gets
 # the bridge's empty 2.04, the answer's bytes against freedo's
 # BuildContextAck, and the log line.
 test_zone_SRCS := zone.c lowpan.c coap.c
+# z/extui (#65 step 2): the read and the write against freedo's builders,
+# the decision whether to write, and the exchanges' bounds and retries.
+test_extui_SRCS := extui.c lowpan.c coap.c
 # Pairing window, beacon and d/pair (#19).
 test_pair_SRCS := pair.c mac.c ccm.c
 # CoAP codec, the bridge's answer to PUT d/config (refs #19) and to the

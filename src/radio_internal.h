@@ -231,4 +231,7 @@ void devlist_flash_publish(uint32_t now_ms);
 void devlist_flash_run(uint32_t now_ms, bool pairing);
 void devlist_flash_minute(void);
 
+/* src/radio.c: the z/extui exchanges' waiting log lines (#65 step 2). */
+void radio_extui_log(void);
+
 #endif

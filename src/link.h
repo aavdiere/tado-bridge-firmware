@@ -71,6 +71,7 @@ enum link_rx {
     LINK_RX_BEACON_ANSWER, /* a joiner the window takes: an Enhanced Beacon is ready */
     LINK_RX_PAIRING,       /* a frame of the window's joiner under the pairing key */
     LINK_RX_PAIRED,        /* a joiner's 2.04 to d/pair: paired (not relayed) */
+    LINK_RX_EXTUI,         /* a device's answer to our z/extui request (#65, not relayed) */
     LINK_RX_OTHER,         /* wake-up frame, beacon, unknown */
     LINK_RX_COUNT,
 };
@@ -111,6 +112,16 @@ const struct zone_note *link_zone_note(void);
 
 /* Radio task: every report of the coordinator (csl_port_report()). */
 void link_on_report(const struct csl_report *r);
+
+/* Radio task: the next line of the z/extui exchanges' log (#65 step 2,
+ * src/extui.h), the text after "extui: "; false if none waits. Called
+ * after link_poll() and after a frame's log line, never before an ACK or
+ * a beacon. */
+bool link_extui_log(char *out, size_t cap);
+
+/* Port, src/radio.c (and the host tests): airtime charged in the last hour
+ * (src/airtime.h), asked before a z/extui request is queued. */
+uint32_t link_port_airtime_used_us(void);
 
 /* --- Pairing (#19, src/pair.h) ------------------------------------------------- */
 /* Radio task. Opens a pairing window to hand net_key, which must be the

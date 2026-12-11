@@ -3,7 +3,9 @@
  * uplink queue fills without overflowing, Router Advertisements. */
 #include "link.h"
 
+#include "airtime.h"
 #include "csl.h"
+#include "extui.h"
 #include "lowpan.h"
 #include "pair.h"
 #include "pair_found.h"
@@ -59,6 +61,12 @@ bool devlist_take(const uint8_t ipv6[16]) {
     return dl_take;
 }
 
+/* --- Airtime of the last hour (src/link.h port), for the z/extui gate ---------- */
+static uint32_t sim_airtime_us;
+uint32_t        link_port_airtime_used_us(void) {
+    return sim_airtime_us;
+}
+
 /* --- CSL port: counts what would go on the air ------------------------------- */
 static uint64_t now_us = 1000000;
 static unsigned n_wake, n_data, n_bcast;
@@ -89,6 +97,14 @@ void csl_port_listen_begin(void) {}
 bool csl_port_listen_busy(void) {
     return false;
 }
+/* Data frames, for the z/extui requests (#65 step 2), and the Enhanced ACK
+ * of the device auto_ack names (none: nobody answers, as before). */
+static uint8_t        data_log[16][MAC_FRAME_MAX];
+static size_t         data_log_len[16];
+static unsigned       n_data_log;
+static const uint8_t *auto_ack;
+static uint8_t        ack_frame[MAC_ACK_LEN];
+static bool           ack_due;
 /* Every report, for the trains of d/pair (#42). */
 static struct csl_report rep_log[256];
 static unsigned          n_rep;
@@ -120,6 +136,15 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
             n_data++;
             memcpy(last_data, frame, len);
             last_data_len = len;
+            if (n_data_log < 16) {
+                memcpy(data_log[n_data_log], frame, len);
+                data_log_len[n_data_log++] = len;
+            }
+            if (auto_ack && memcmp(frame + 3, auto_ack, 8) == 0) {
+                /* The device's Enhanced ACK, taken after this pass. */
+                mac_build_enh_ack(ack_frame, frame[2], own, auto_ack, 0);
+                ack_due = true;
+            }
             break;
     }
     return true;
@@ -131,6 +156,12 @@ static void run_ms(uint32_t *now_ms, uint32_t ms) {
         now_us += 1000;
         link_poll(*now_ms, 12345);
         while (csl_step() == 0) {
+        }
+        if (ack_due) {
+            ack_due = false;
+            now_us += 1000;
+            CHECK_EQ(link_on_frame(ack_frame, sizeof ack_frame, true, now_us, *now_ms),
+                     LINK_RX_ACK_TAKEN);
         }
     }
 }
@@ -1035,6 +1066,167 @@ static void test_member_add(uint32_t *now_ms) {
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_MEMBER);
 }
 
+/* z/extui (#65 step 2) through the link layer: a member's first uplink of
+ * the boot makes its read due; the GET goes out link-local from port 4005
+ * under the network key, not before EXTUI_HEARD_DELAY_MS, not while the
+ * airtime is above half the budget or the job pool is short; the device's
+ * fragmented 2.05 with another node's endpoints is taken (not for the
+ * server) and the PUT with ours follows in two fragments; its 2.04 ends
+ * it. A non-member gets nothing. */
+static void dev_frames(const uint8_t *src, uint8_t seq, const uint8_t *coap, size_t n, uint32_t now_ms,
+                       enum link_rx want_last) {
+    static uint8_t dg[LOWPAN_PKT_MAX], f[MAC_FRAME_MAX];
+    size_t         dl    = lowpan_build_udp_ll(dg, sizeof dg, src, own, 5683, RELAY_PORT_BRIDGE, coap, n);
+    unsigned       count = lowpan_frag_count(dg, dl);
+    CHECK(count >= 1u);
+    for (unsigned i = 0; i < count; i++) {
+        uint8_t body[LOWPAN_FRAME_MAX];
+        size_t  bl = count == 1u ? dl : lowpan_frag_body(dg, dl, 0x4242, i, body);
+        size_t  fl = mac_build_data(&key, f, sizeof f, false, (uint8_t)(seq + i), own, src,
+                                    (uint32_t)(seq + i), count == 1u ? dg : body, bl);
+        CHECK_EQ(link_on_frame(f, fl, true, now_us, now_ms),
+                 i + 1u < count ? LINK_RX_HELD : want_last);
+    }
+}
+
+/* The CoAP message of the datagram in data_log[from..] to dst. */
+static bool coap_sent(unsigned from, const uint8_t *dst, uint8_t *coap, size_t *n) {
+    static struct lowpan_reasm ra;
+    static uint8_t             b[MAC_FRAME_MAX];
+    memset(&ra, 0, sizeof ra);
+    for (unsigned i = from; i < n_data_log; i++) {
+        struct mac_data d;
+        if (mac_open_data(&key, data_log[i], data_log_len[i], b, sizeof b, &d) != MAC_OPEN_OK
+            || memcmp(d.dst, dst, 8) != 0) {
+            continue;
+        }
+        const uint8_t *dg = d.dgram;
+        size_t         dl = d.dgram_len;
+        if (lowpan_is_fragment(dg, dl)
+            && lowpan_reasm_add(&ra, d.src, d.dgram, d.dgram_len, 0, &dg, &dl) != LOWPAN_REASM_DONE) {
+            continue;
+        }
+        struct lowpan_udp u;
+        CHECK(lowpan_parse_udp(dg, dl, &u));
+        CHECK_EQ(u.sport, RELAY_PORT_BRIDGE);
+        CHECK_EQ(u.dport, 5683);
+        CHECK(u.ip.src.ctx == LOWPAN_CTX_STATELESS && u.ip.dst.ctx == LOWPAN_CTX_STATELESS);
+        memcpy(coap, u.payload, u.payload_len);
+        *n = u.payload_len;
+        return true;
+    }
+    return false;
+}
+
+static void test_extui_link(uint32_t *now_ms) {
+    static const uint8_t xdev[8] = {0x31, 0x32, 0x33, 0x34, 0x35, 0xC5, 0x1B, 0x00};
+    static const uint8_t ndev[8] = {0x41, 0x42, 0x43, 0x44, 0x45, 0xC5, 0x1B, 0x00};
+    static uint8_t       f[MAC_FRAME_MAX], out[RELAY_MSG_MAX], coap[RELAY_COAP_MAX];
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 21000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    uint32_t reads = extui_stats()->reads;
+
+    /* A non-member's zone push: nothing. */
+    size_t n = zone_push(f, ndev, 0x60, COAP_CON, 0x3001, NULL);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    run_ms(now_ms, 2 * EXTUI_HEARD_DELAY_MS);
+    CHECK_EQ(extui_stats()->reads, reads);
+
+    /* A member's first uplink; the read waits for the airtime gate. */
+    static const uint8_t up[] = {0x40, 0x02, 0x55, 0x67, 0xB1, 'x'};
+    uint8_t              dg[LOWPAN_FRAME_MAX];
+    size_t dl = lowpan_build_udp_ll(dg, sizeof dg, xdev, own, 5683, 5683, up, sizeof up);
+    n         = mac_build_data(&key, f, MAC_FRAME_MAX, false, 0x61, own, xdev, 0x61, dg, dl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED);
+    link_uplink_pop();
+    char     t[EXTUI_TEXT_MAX];
+    unsigned lines = 0;
+    while (link_extui_log(t, sizeof t)) {
+        lines++;
+    }
+    CHECK_EQ(lines, 1);
+    sim_airtime_us = AIRTIME_BUDGET_US / 2u + 1u;
+    run_ms(now_ms, EXTUI_HEARD_DELAY_MS + 2000u);
+    CHECK_EQ(extui_stats()->reads, reads);
+    /* The pool short of EXTUI_JOBS_SPARE + 2 free jobs: still nothing. */
+    sim_airtime_us = AIRTIME_BUDGET_US / 2u;
+    while (csl_free_jobs() >= 18u) {
+        CHECK(csl_enqueue_data(dev, dg, dl, 0x0200, 0, CSL_KEY_NETWORK));
+    }
+    unsigned from = n_data_log;
+    link_poll(*now_ms + 200u, 1);
+    CHECK_EQ(extui_stats()->reads, reads);
+    link_set_key(sim_pan, v_key.p, 22000, UINT32_MAX); /* drops the queue, and the read */
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+
+    /* Heard again after the new key: its read goes. */
+    n = mac_build_data(&key, f, MAC_FRAME_MAX, false, 0x62, own, xdev, 0x62, dg, dl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED);
+    link_uplink_pop();
+    auto_ack   = xdev;
+    n_data_log = 0;
+    from       = 0;
+    run_ms(now_ms, EXTUI_HEARD_DELAY_MS + 3000u);
+    CHECK_EQ(extui_stats()->reads, reads + 1u);
+    size_t cl = 0;
+    CHECK(coap_sent(from, xdev, coap, &cl));
+    struct coap_msg m;
+    CHECK(coap_parse(coap, cl, &m));
+    CHECK(m.type == COAP_CON && m.code == COAP_GET && coap_path_is(&m, "z/extui") && m.tkl == 4);
+    /* Its 2.05: the whole 134-byte buffer, another node's endpoints. */
+    uint8_t body[134] = {0};
+    memcpy(body, v_extui_other_body.p, v_extui_other_body.n);
+    uint8_t            a[200];
+    struct coap_writer w;
+    coap_begin(&w, a, sizeof a, COAP_ACK, COAP_CONTENT, m.mid, m.token, m.tkl);
+    uint8_t cf = COAP_CF_OCTET_STREAM;
+    coap_option(&w, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    coap_payload(&w, body, sizeof body);
+    unsigned dlq = dl_calls;
+    dev_frames(xdev, 0x70, a, w.len, *now_ms, LINK_RX_EXTUI);
+    CHECK_EQ(link_uplink_peek(out, sizeof out), 0); /* not for the server */
+    CHECK_EQ(dl_calls, dlq + 1u);                  /* evidence for the device list */
+    /* The write follows: two fragments, our endpoints. */
+    n_data_log = 0;
+    run_ms(now_ms, 3000);
+    CHECK_EQ(extui_stats()->writes, 1);
+    CHECK_EQ(n_data_log, 2);
+    CHECK(coap_sent(0, xdev, coap, &cl));
+    CHECK(coap_parse(coap, cl, &m));
+    CHECK(m.type == COAP_CON && m.code == COAP_PUT && coap_path_is(&m, "z/extui"));
+    enum extui_holds hs, hp;
+    CHECK(extui_body_holds(m.payload, m.payload_len, own, &hs, &hp));
+    /* Its 2.04 ends it; no more requests. */
+    coap_begin(&w, a, sizeof a, COAP_ACK, COAP_CHANGED, m.mid, m.token, m.tkl);
+    dev_frames(xdev, 0x78, a, w.len, *now_ms, LINK_RX_EXTUI);
+    CHECK_EQ(extui_stats()->written, 1);
+    /* Late copy: still ours. Another device's ACK with the same bytes: the
+     * server's. */
+    dev_frames(xdev, 0x79, a, w.len, *now_ms, LINK_RX_EXTUI);
+    dev_frames(ndev, 0x7A, a, w.len, *now_ms, LINK_RX_FORWARDED);
+    link_uplink_pop();
+    /* Nothing more for xdev; ndev, a member by that uplink, is read in its
+     * turn: three tries of three MAC attempts (it never ACKs here), then
+     * given up. */
+    n_data_log     = 0;
+    uint32_t gave  = extui_stats()->gave_up;
+    run_ms(now_ms, 200000);
+    CHECK(!coap_sent(0, xdev, coap, &cl));
+    CHECK(coap_sent(0, ndev, coap, &cl));
+    CHECK_EQ(n_data_log, 3u * CSL_ATTEMPTS);
+    CHECK_EQ(extui_stats()->gave_up, gave + 1u);
+    lines = 0;
+    while (link_extui_log(t, sizeof t)) {
+        lines++;
+        CHECK(strstr(t, "extui") != NULL || strstr(t, "device") != NULL);
+    }
+    CHECK(lines >= 5u);
+    auto_ack       = NULL;
+    sim_airtime_us = 0;
+}
+
 static void test_from_network(void) {
     static const bool want[LINK_RX_COUNT] = {
         [LINK_RX_BAD_CRC]       = false,
@@ -1053,6 +1245,7 @@ static void test_from_network(void) {
         [LINK_RX_BEACON_ANSWER] = false,
         [LINK_RX_PAIRING]       = false,
         [LINK_RX_PAIRED]        = true,
+        [LINK_RX_EXTUI]         = true,
         [LINK_RX_OTHER]         = false,
     };
     _Static_assert(LINK_RX_OTHER + 1 == LINK_RX_COUNT, "a row for every link_rx");
@@ -1218,5 +1411,6 @@ int main(void) {
     test_from_network();
     test_zone(&now_ms);
     test_member_add(&now_ms);
+    test_extui_link(&now_ms);
     return TEST_REPORT("test_link");
 }

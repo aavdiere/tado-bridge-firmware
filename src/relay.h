@@ -68,8 +68,9 @@ bool relay_wire_from_ipv6(const uint8_t ipv6[16], uint8_t wire[MAC_EUI_LEN]);
 
 /* --- Per-device state ------------------------------------------------------- */
 /* Downlink datagram ids run 0..RELAY_ID_LAST; the ids above are the link
- * layer's own (Router Advertisements, d/pair, #19). */
-#define RELAY_ID_LAST 0xFFEFu
+ * layer's own (Router Advertisements, d/pair, #19; zone answers, z/extui
+ * requests and zone relay hops, #65; src/link.c). */
+#define RELAY_ID_LAST 0xFEFFu
 
 /* Owner decision 2026-12-10: 64 devices (docs/any-device-plan.md, #61). */
 #define RELAY_PEERS         64u
@@ -137,7 +138,21 @@ enum relay_down {
 };
 
 /* One frame from the server. Queues the Data frames on the CSL coordinator
- * (csl_enqueue_data) under the network key. */
+ * (csl_enqueue_data) under the network key, with the relay's next datagram
+ * id (taken only when it is queued). */
 enum relay_down relay_downlink(struct relay *r, const uint8_t *msg, size_t len);
+
+/* A CoAP message of the bridge's own (#65: z/extui) to the device dst: a
+ * link-local datagram from sport to dport, fragmented if needed (the
+ * relay's fragment tags), queued under the network key with datagram id
+ * id, all fragments or none. RELAY_DOWN_QUEUED, _TOO_LARGE or _QUEUE_FULL.
+ * The caller checks dst (a device of our network, not our own address). */
+enum relay_down relay_send_ll(struct relay  *r,
+                              const uint8_t  dst[MAC_EUI_LEN],
+                              uint16_t       sport,
+                              uint16_t       dport,
+                              const uint8_t *coap,
+                              size_t         coap_len,
+                              uint16_t       id);
 
 #endif

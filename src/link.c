@@ -1,8 +1,10 @@
 /* Radio link layer (#17), and pairing (#19, src/pair.h). See link.h. */
 #include "link.h"
 
+#include "airtime.h"
 #include "csl.h"
 #include "devlist.h"
+#include "extui.h"
 #include "lowpan.h"
 #include "members.h"
 #include "msgq.h"
@@ -104,13 +106,35 @@ static bool              ra_armed, ra_sent_once, heard;
 
 /* Datagram ids of the link's own frames, above the relay's (relay.h). The
  * zone answers (#65) take one of their own each, in turn, so that a failed
- * one takes no other queued with it (csl_enqueue_data()). */
-#define ID_RA         0xFFFFu
-#define ID_DPAIR      0xFFFEu
-#define ID_ZONE_FIRST 0xFFF0u
-#define ID_ZONE_LAST  0xFFFDu
+ * one takes no other queued with it (csl_enqueue_data()). A z/extui request
+ * (#65 step 2) takes its device's own id, two per slot of src/extui.h. */
+#define ID_RA          0xFFFFu
+#define ID_DPAIR       0xFFFEu
+#define ID_ZONE_FIRST  0xFFF0u
+#define ID_ZONE_LAST   0xFFFDu
+#define ID_EXTUI_FIRST EXTUI_ID_FIRST
+#define ID_EXTUI_LAST  EXTUI_ID_LAST
 _Static_assert(ID_DPAIR > RELAY_ID_LAST, "d/pair id not used by the relay");
 _Static_assert(ID_ZONE_FIRST > RELAY_ID_LAST && ID_ZONE_LAST < ID_DPAIR, "zone ids are the link's");
+_Static_assert(ID_EXTUI_FIRST > RELAY_ID_LAST && ID_EXTUI_LAST < ID_ZONE_FIRST,
+               "z/extui ids are the link's");
+_Static_assert(EXTUI_DEVICES == MEMBERS_MAX, "a z/extui slot for every member");
+
+/* z/extui requests (#65 step 2, src/extui.h) leave this many jobs free for
+ * the server's downlinks and the zone answers, and start only while the
+ * hour's airtime is at most half the budget (src/airtime.h): a read of a
+ * device without an anchor costs a full 1 s train [I]. Two frames at most:
+ * the write is 9 + 93 bytes, the read 9 + 27 (tests/host/test_extui.c). */
+#define EXTUI_JOBS_SPARE  16u
+#define EXTUI_FRAMES_MAX  2u
+#define EXTUI_AIRTIME_MAX (AIRTIME_BUDGET_US / 2u)
+#define EXTUI_POLL_MS     100u
+_Static_assert(EXTUI_JOBS_SPARE + EXTUI_FRAMES_MAX < CSL_JOB_POOL, "room for a z/extui request");
+static uint32_t extui_polled_ms;
+static bool     extui_polled;
+/* The millisecond clock of the last link_poll() or link_on_frame(), for the
+ * coordinator's reports, which carry no time (link_on_report()). */
+static uint32_t link_ms;
 
 /* The devices of our network, as the radio task knows them (#65): the same
  * evidence as the net task's set (src/members.h), fed here at the same
@@ -141,6 +165,7 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
     }
     relay_init(&relay, own);
     members_init(&members);
+    extui_init(own);
     zone_last_valid = false;
     pair_init();
     beacon_len = 0;
@@ -175,6 +200,7 @@ void link_set_key(uint16_t      pan,
     ccm_set_key(&net_key, key);
     publish_key(key);
     csl_restart(first_counter, counter_limit);
+    extui_init(own); /* its queued requests went with the coordinator's queue */
     ra_armed = false;
 }
 
@@ -188,6 +214,7 @@ void link_clear_key(void) {
     publish_key(NULL);
     net_pan = MAC_PAN_NONE;
     csl_restart(0, 0);
+    extui_init(own);
     ra_armed = false;
 }
 
@@ -330,7 +357,18 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
     heard_ms = now_ms;
 
     struct relay_uplink up;
-    switch (relay_uplink(&relay, &d, now_ms, &up)) {
+    enum relay_up       ru = relay_uplink(&relay, &d, now_ms, &up);
+    if (ru != RELAY_UP_FORWARD) {
+        /* A member's frame of any kind: the first of this boot makes its
+         * z/extui read due (#65 step 2). A device that is not a member
+         * becomes one by its uplinks or its pairing, below. */
+        uint8_t ll[16];
+        relay_ipv6_from_wire(d.src, ll);
+        if (members_has(&members, ll)) {
+            extui_heard(d.src, false, now_ms);
+        }
+    }
+    switch (ru) {
         case RELAY_UP_FORWARD: {
             /* A joiner's answer to d/pair is the window's, not the server's. */
             switch (pair_reply(d.src, up.coap, up.coap_len)) {
@@ -345,6 +383,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                     mbedtls_platform_zeroize(k, sizeof k);
                     members_heard(&members, up.ipv6, now_ms);
                     devlist_heard(up.ipv6, true); /* written at once (#61) */
+                    extui_heard(d.src, true, now_ms);
                     return LINK_RX_PAIRED;
                 }
                 case PAIR_REPLY_OTHER:
@@ -353,6 +392,13 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                 case PAIR_REPLY_NONE:
                     break;
             }
+            /* The answer to our own z/extui request (#65 step 2) is ours,
+             * not the server's. Like an uplink, it is evidence of a member. */
+            if (extui_answer(d.src, up.coap, up.coap_len, now_ms)) {
+                members_heard(&members, up.ipv6, now_ms);
+                devlist_heard(up.ipv6, false);
+                return LINK_RX_EXTUI;
+            }
             uint8_t hdr[RELAY_HDR_LEN];
             relay_frame_header(hdr, up.ipv6, up.port, up.coap_len);
             if (!msgq_put(&up_q, hdr, sizeof hdr, up.coap, up.coap_len)) {
@@ -360,6 +406,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
             }
             members_heard(&members, up.ipv6, now_ms);
             devlist_heard(up.ipv6, false); /* written within DEVLIST_GAP_MS (#61) */
+            extui_heard(d.src, false, now_ms);
             return LINK_RX_FORWARDED;
         }
         case RELAY_UP_HELD:
@@ -462,6 +509,7 @@ bool link_rx_from_network(enum link_rx r) {
         case LINK_RX_NOT_RELAYED:
         case LINK_RX_DROPPED:
         case LINK_RX_PAIRED:
+        case LINK_RX_EXTUI:
         case LINK_RX_BROADCAST:
             return true;
         default:
@@ -473,6 +521,7 @@ enum link_rx
 link_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us, uint32_t now_ms) {
     enum link_rx r  = LINK_RX_OTHER;
     zone_last_valid = false;
+    link_ms         = now_ms;
     /* The coordinator sees every frame while it waits for an Enhanced ACK:
      * a bad CRC there may be the ACK, damaged. */
     bool taken = csl_on_frame(frame, len, crc_ok, end_us);
@@ -597,7 +646,49 @@ static void pair_downlink(uint32_t now_ms) {
     }
 }
 
+/* The next z/extui request (#65 step 2, src/extui.h), at most every
+ * EXTUI_POLL_MS: only to a member, outside a pairing exchange, with jobs to
+ * spare and airtime well within the budget. Not in a channel-26 build:
+ * that build keeps to its named spare and sends nothing new (src/txgate.h
+ * rule 6). */
+static void extui_poll(uint32_t now_ms, uint32_t rnd) {
+#if TXGATE_NET_ON_PROTECTED
+    (void)now_ms;
+    (void)rnd;
+#else
+    if (extui_polled && (uint32_t)(now_ms - extui_polled_ms) < EXTUI_POLL_MS) {
+        return;
+    }
+    extui_polled    = true;
+    extui_polled_ms = now_ms;
+    bool may = !pair_engaged(now_ms) && csl_free_jobs() >= EXTUI_JOBS_SPARE + EXTUI_FRAMES_MAX;
+    static struct extui_req req; /* radio task only; off its stack */
+    if (!extui_due(now_ms, rnd, may && link_port_airtime_used_us() <= EXTUI_AIRTIME_MAX, &req)) {
+        return;
+    }
+    uint8_t ll[16];
+    relay_ipv6_from_wire(req.dst, ll);
+    if (!members_has(&members, ll)) {
+        extui_queued(&req, EXTUI_Q_NOT_MEMBER, now_ms);
+        return;
+    }
+    enum relay_down rc = relay_send_ll(&relay,
+                                       req.dst,
+                                       RELAY_PORT_BRIDGE,
+                                       RELAY_PORT_COAP,
+                                       req.coap,
+                                       req.len,
+                                       EXTUI_ID(req.slot, req.write));
+    extui_queued(&req, rc == RELAY_DOWN_QUEUED ? EXTUI_Q_OK : EXTUI_Q_FAILED, now_ms);
+#endif
+}
+
+bool link_extui_log(char *out, size_t cap) {
+    return extui_log_next(out, cap);
+}
+
 void link_poll(uint32_t now_ms, uint32_t rnd) {
+    link_ms = now_ms;
     size_t n;
     while ((n = msgq_peek(&down_q, down_msg, sizeof down_msg)) != 0) {
         if (!link_ready()) {
@@ -632,6 +723,7 @@ advertise:
     if (link_ready()) {
         router_advertisement(now_ms, rnd);
         pair_downlink(now_ms);
+        extui_poll(now_ms, rnd);
     }
 }
 
@@ -641,6 +733,7 @@ void link_on_report(const struct csl_report *r) {
     if (r->id == ID_DPAIR && r->final) {
         pair_dpair_done(r->dst, r->outcome == CSL_DELIVERED);
     }
+    extui_report(r->id, r->final, r->outcome == CSL_DELIVERED, link_ms); /* its ids only */
 }
 
 bool link_pair_open(const uint8_t *only,

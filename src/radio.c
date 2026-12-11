@@ -95,6 +95,7 @@
 #include "csl.h"
 #include "devlist.h"
 #include "etag.h"
+#include "extui.h"
 #include "freqoff.h"
 #include "handoff.h"
 #include "identity.h"
@@ -261,6 +262,24 @@ static void log_minute(void) {
         (unsigned long)ls->ra_queued,
         (unsigned long)ls->zone_acks_queued,
         (unsigned long)ls->zone_acks_dropped);
+    const struct extui_stats *xs = extui_stats();
+    if (xs->reads || xs->full) {
+        LOG("extui: totals: reads %lu (ours already %lu, no write %lu), writes %lu (written %lu), "
+            "refused %lu, failed tries %lu, gave up %lu, late answers %lu, table full %lu, log "
+            "lost "
+            "%lu",
+            (unsigned long)xs->reads,
+            (unsigned long)xs->same,
+            (unsigned long)xs->no_write,
+            (unsigned long)xs->writes,
+            (unsigned long)xs->written,
+            (unsigned long)xs->refused,
+            (unsigned long)xs->failed_tries,
+            (unsigned long)xs->gave_up,
+            (unsigned long)xs->late,
+            (unsigned long)xs->full,
+            (unsigned long)xs->log_lost);
+    }
     const struct pair_stats *ps = pair_stats();
     if (ps->windows) {
         LOG("pair: 60 s: beacons sent %lu, not sent: end not live %lu, busy %lu, late %lu, window "
@@ -342,6 +361,21 @@ static void link_start(void) {
     link_init(NULL);
 }
 
+/* Airtime of the last hour, for the z/extui requests' gate (src/link.h). */
+uint32_t link_port_airtime_used_us(void) {
+    return cc110l_airtime_used_us();
+}
+
+/* The z/extui exchanges' log lines waiting (#65 step 2, src/extui.h):
+ * after link_poll() and after a frame's own line, never on the way to an
+ * ACK or a beacon. */
+void radio_extui_log(void) {
+    static char t[EXTUI_TEXT_MAX]; /* radio task only; off its stack */
+    while (link_extui_log(t, sizeof t)) {
+        LOG("extui: %s", t);
+    }
+}
+
 void radio_task_run(void) {
     radio_self = xTaskGetCurrentTaskHandle();
     LOG("spi1: SCK %lu Hz, mode 0", (unsigned long)spi1_sck_hz());
@@ -396,6 +430,7 @@ void radio_task_run(void) {
          * a train) and says how long it can wait. */
         (void)now64();
         link_poll((uint32_t)xTaskGetTickCount(), csl_port_random());
+        radio_extui_log();
         uint32_t   hint = csl_step();
         TickType_t wait = pdMS_TO_TICKS(100);
         if (hint == 0) {

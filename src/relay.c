@@ -220,8 +220,26 @@ enum relay_down relay_downlink(struct relay *r, const uint8_t *msg, size_t len) 
         }
     }
 
-    size_t n = lowpan_build_udp_ll(
-        down_pkt, sizeof down_pkt, r->own, dst, sport, dport, f.coap, f.coap_len);
+    uint16_t        id = r->next_id;
+    enum relay_down rc = relay_send_ll(r, dst, sport, dport, f.coap, f.coap_len, id);
+    if (rc == RELAY_DOWN_QUEUED) {
+        r->next_id = id < RELAY_ID_LAST ? (uint16_t)(id + 1u) : 0u;
+    }
+    return rc;
+}
+
+enum relay_down relay_send_ll(struct relay  *r,
+                              const uint8_t  dst[MAC_EUI_LEN],
+                              uint16_t       sport,
+                              uint16_t       dport,
+                              const uint8_t *coap,
+                              size_t         coap_len,
+                              uint16_t       id) {
+    if (coap_len > RELAY_COAP_MAX) {
+        return RELAY_DOWN_TOO_LARGE;
+    }
+    size_t n =
+        lowpan_build_udp_ll(down_pkt, sizeof down_pkt, r->own, dst, sport, dport, coap, coap_len);
     unsigned count = lowpan_frag_count(down_pkt, n);
     if (n == 0 || count == 0) {
         return RELAY_DOWN_TOO_LARGE;
@@ -229,8 +247,6 @@ enum relay_down relay_downlink(struct relay *r, const uint8_t *msg, size_t len) 
     if (count > csl_free_jobs()) {
         return RELAY_DOWN_QUEUE_FULL;
     }
-    uint16_t id = r->next_id;
-    r->next_id  = id < RELAY_ID_LAST ? (uint16_t)(id + 1u) : 0u;
     if (count == 1) {
         return csl_enqueue_data(dst, down_pkt, n, id, 0, CSL_KEY_NETWORK) ? RELAY_DOWN_QUEUED
                                                                           : RELAY_DOWN_QUEUE_FULL;

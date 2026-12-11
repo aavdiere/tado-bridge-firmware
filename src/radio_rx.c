@@ -452,6 +452,7 @@ static const char *const link_rx_name[LINK_RX_COUNT] = {
     [LINK_RX_BEACON_ANSWER] = "beacon request of the pairing target",
     [LINK_RX_PAIRING]       = "pairing target, pairing key",
     [LINK_RX_PAIRED]        = "PAIRED: the target took the network key",
+    [LINK_RX_EXTUI]         = "answer to our z/extui request (not relayed)",
     [LINK_RX_OTHER]         = "other",
 };
 _Static_assert(LINK_RX_OTHER + 1 == LINK_RX_COUNT, "a name for every link_rx");
@@ -570,6 +571,7 @@ static void frame_done(void) {
         zone_note_text(zn, zt, sizeof zt);
         LOG("rx: dgram not relayed: %s", zt);
     }
+    radio_extui_log(); /* an answer to our z/extui request just taken (#65) */
 }
 
 /* Drain the RX FIFO (radio-runtime.md "Receive", freedo .ino:772-816). Never

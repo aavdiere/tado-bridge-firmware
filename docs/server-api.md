@@ -123,7 +123,7 @@ A device's context-0 push to the bridge's own address (`CON PUT z/s?lid=N`, `z/p
 
 ### `z/extui`: tanoclo and freedo disagree (#65) [D]
 
-Not resolved; recorded here, nothing built on either model yet (#65 step 2 needs one).
+**Built on freedo's model (owner decision 2026-12-11, #65 step 2) [I]:** the bridge itself reads `GET z/extui?lid=pzh` from a member when it pairs and when it is first heard in a boot, and writes `PUT z/extui?lid=pzh` with its own `[aaaa::<our IID>]/z/s` and `/z/p` (records `01d4`, `01d5`) where the device holds others or none; the device's answers are taken by the bridge and never reach the server, in both server modes (`radio-runtime.md`, "z/extui read and write (#65 step 2)"). tanoclo's model is the home-plane `?id=N` resource and the `h/{id}/z/{id}/extui` uplink: both are relayed untouched as before, and the bridge never builds them. The table below stays as the record of the two sources.
 
 | | tanoclo | freedo |
 | :--- | :--- | :--- |

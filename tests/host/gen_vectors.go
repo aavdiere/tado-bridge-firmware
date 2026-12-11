@@ -331,6 +331,88 @@ func main() {
 		fmt.Fprintf(&out, "static const struct { struct vblob own, dev, push, ack; } v_zone[] = {\n%s\n};\n\n", strings.Join(rows, "\n"))
 	}
 
+	// z/extui (#65 step 2): the bridge's CON GET z/extui?lid=pzh
+	// (BuildGetCoAP, as freedo's automatic read sends it) and its CON PUT
+	// with its own z/s and z/p endpoints (BuildExtuiWriteCoAP with the
+	// default endpoints), link-local, 4005 to 5683. Bridge addresses with
+	// zero groups in their identifier test the "::" of the endpoint text.
+	// Own random source, so that the vectors above stay as they were.
+	{
+		xr := rand.New(rand.NewSource(652))
+		owns := [][]byte{
+			eui(xr), eui(xr),
+			{0x00, 0x00, 0x00, 0x00, 0x07, 0xc5, 0x1b, 0x00},
+			{0x01, 0x00, 0x00, 0x00, 0x07, 0xc5, 0x1b, 0x00},
+			{0x00, 0x00, 0x05, 0x00, 0x00, 0xc5, 0x1b, 0x00},
+			{0x09, 0xa1, 0xfa, 0xce, 0x07, 0xc5, 0x1b, 0x00},
+		}
+		rows = nil
+		for _, own := range owns {
+			dev := eui(xr)
+			mid := uint16(xr.Intn(65536))
+			tok := rnd(xr, 4)
+			get, err := tado.BuildGetCoAP([]string{"z", "extui"}, []string{"lid=pzh"}, mid, tok, own, dev)
+			must(err)
+			mid2 := uint16(xr.Intn(65536))
+			tok2 := rnd(xr, 4)
+			put, err := tado.BuildExtuiWriteCoAP(tado.ExtuiWriteCoAP{MID: mid2, Token: tok2, SrcEUI: own, DstEUI: dev})
+			must(err)
+			rows = append(rows, fmt.Sprintf("    {%s, %s, %d, %s, %s, %d, %s, %s},",
+				blob(own), blob(dev), mid, blob(tok), blob(get), mid2, blob(tok2), blob(put)))
+		}
+		fmt.Fprintf(&out, "static const struct { struct vblob own, dev; uint16_t get_mid; struct vblob get_tok, get; uint16_t put_mid; struct vblob put_tok, put; } v_extui[] = {\n%s\n};\n\n", strings.Join(rows, "\n"))
+		body := tado.BuildExtuiBody("[aaaa::21b:c507:1:2]/z/s", "[aaaa::21b:c507:1:2]/z/p")
+		fmt.Fprintf(&out, "static const struct vblob v_extui_other_body = %s;\n\n", blob(body))
+	}
+
+	// Zone relay (#65 step 3): a context-0 datagram from one device to
+	// another, sent on its second hop (BuildZoneRelay: IPHC 7c d7 00, hop
+	// limit 63, the source IID inline, ports and checksum inline). The
+	// CoAP message and the ports are the input; the C test builds the
+	// device's first hop to the bridge from them.
+	{
+		zr := rand.New(rand.NewSource(653))
+		rows = nil
+		for i := 0; i < 6; i++ {
+			src, dst := eui(zr), eui(zr)
+			sport, dport := uint16(5683), uint16(5683)
+			if i%2 == 1 {
+				sport = uint16(49152 + zr.Intn(16384))
+			}
+			if i == 5 {
+				dport = sport
+				sport = 5683
+			}
+			typ, code := "CON", "0.03"
+			if i == 2 {
+				typ, code = "ACK", "2.04"
+			}
+			if i == 3 {
+				typ, code = "ACK", "2.05"
+			}
+			q := tado.CoAPReq{Type: typ, Code: code, MID: uint16(zr.Intn(65536)), Token: rnd(zr, i%5),
+				Options: []tado.CoAPOption{{Num: 12, Val: []byte{42}}}, Payload: rnd(zr, 4+9*i),
+				SrcEUI: src, DstEUI: dst, SrcPort: sport, DstPort: dport}
+			if typ == "CON" {
+				q.Path = []string{"z", "s"}
+				q.Query = []string{fmt.Sprintf("lid=%d", i+1)}
+			}
+			ctx, err := tado.BuildContextCoAP(q)
+			must(err)
+			msg := ctx[10:] // after IPHC (2), CID (1), UDP-NHC (1), ports (4), checksum (2)
+			iid := make([]byte, 8)
+			for k := range iid {
+				iid[k] = src[7-k]
+			}
+			iid[0] ^= 0x02
+			hop, err := tado.BuildZoneRelay(msg, iid, dst, sport, dport)
+			must(err)
+			rows = append(rows, fmt.Sprintf("    {%s, %s, %d, %d, %s, %s},",
+				blob(src), blob(dst), sport, dport, blob(msg), blob(hop)))
+		}
+		fmt.Fprintf(&out, "static const struct { struct vblob src, dst; uint16_t sport, dport; struct vblob msg, hop; } v_zrelay[] = {\n%s\n};\n\n", strings.Join(rows, "\n"))
+	}
+
 	fmt.Fprintf(&out, "#endif\n")
 	fmt.Print(out.String())
 }
