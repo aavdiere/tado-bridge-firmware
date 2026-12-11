@@ -114,10 +114,14 @@ static bool              ra_armed, ra_sent_once, heard;
 #define ID_ZONE_LAST   0xFFFDu
 #define ID_EXTUI_FIRST EXTUI_ID_FIRST
 #define ID_EXTUI_LAST  EXTUI_ID_LAST
+/* Zone relay hops (#65 step 3): one id per slot of the hop table. */
+#define ID_HOP_FIRST 0xFF80u
+#define ID_HOP_LAST  (ID_HOP_FIRST + ZONE_HOPS - 1u)
 _Static_assert(ID_DPAIR > RELAY_ID_LAST, "d/pair id not used by the relay");
 _Static_assert(ID_ZONE_FIRST > RELAY_ID_LAST && ID_ZONE_LAST < ID_DPAIR, "zone ids are the link's");
-_Static_assert(ID_EXTUI_FIRST > RELAY_ID_LAST && ID_EXTUI_LAST < ID_ZONE_FIRST,
+_Static_assert(ID_EXTUI_FIRST > RELAY_ID_LAST && ID_EXTUI_LAST < ID_HOP_FIRST,
                "z/extui ids are the link's");
+_Static_assert(ID_HOP_LAST < ID_ZONE_FIRST, "relay hop ids are the link's");
 _Static_assert(EXTUI_DEVICES == MEMBERS_MAX, "a z/extui slot for every member");
 
 /* z/extui requests (#65 step 2, src/extui.h) leave this many jobs free for
@@ -130,8 +134,6 @@ _Static_assert(EXTUI_DEVICES == MEMBERS_MAX, "a z/extui slot for every member");
 #define EXTUI_AIRTIME_MAX (AIRTIME_BUDGET_US / 2u)
 #define EXTUI_POLL_MS     100u
 _Static_assert(EXTUI_JOBS_SPARE + EXTUI_FRAMES_MAX < CSL_JOB_POOL, "room for a z/extui request");
-static uint32_t extui_polled_ms;
-static bool     extui_polled;
 /* The millisecond clock of the last link_poll() or link_on_frame(), for the
  * coordinator's reports, which carry no time (link_on_report()). */
 static uint32_t link_ms;
@@ -150,6 +152,8 @@ static struct members members;
 static struct zone_note zone_last;
 static bool             zone_last_valid;
 static uint16_t         zone_next_id = ID_ZONE_FIRST;
+/* Zone relay hops queued and not yet reported final (#65 step 3). */
+static struct zone_hops hops;
 
 /* The Enhanced Beacon prepared for the last Beacon Request answered (#19,
  * #62: any tado device's in a window), and that request's header. */
@@ -166,6 +170,7 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
     relay_init(&relay, own);
     members_init(&members);
     extui_init(own);
+    zone_hops_init(&hops);
     zone_last_valid = false;
     pair_init();
     beacon_len = 0;
@@ -200,7 +205,8 @@ void link_set_key(uint16_t      pan,
     ccm_set_key(&net_key, key);
     publish_key(key);
     csl_restart(first_counter, counter_limit);
-    extui_init(own); /* its queued requests went with the coordinator's queue */
+    extui_init(own);       /* its queued requests went with the coordinator's queue */
+    zone_hops_init(&hops); /* and the hops */
     ra_armed = false;
 }
 
@@ -215,6 +221,7 @@ void link_clear_key(void) {
     net_pan = MAC_PAN_NONE;
     csl_restart(0, 0);
     extui_init(own);
+    zone_hops_init(&hops);
     ra_armed = false;
 }
 
@@ -298,11 +305,77 @@ static enum link_rx on_pairing(bool rs, uint32_t now_ms) {
  * here is on that path or delays it. The answer is an ordinary downlink:
  * queued with the coordinator, which sends it on the device's next sample
  * behind a wake-up train, through the transmit gate like every frame. */
+/* A context-0 datagram of a member for another member's own context-0
+ * address (#65 step 3, src/zone.h "Relay"): forwarded to it over the air
+ * as an ordinary downlink (network key, the coordinator's queue, its next
+ * sample), once while a copy is in flight. Runs where zone_datagram()
+ * runs: after this frame's Enhanced ACK, nothing on its path. */
+static void zone_forward(const struct mac_data *d, const struct relay_uplink *up, bool src_member) {
+    uint8_t target[MAC_EUI_LEN] = {0};
+    bool    target_member       = false;
+    if (zone_relay_target(&zone_last, target)) {
+        uint8_t tll[16];
+        relay_ipv6_from_wire(target, tll);
+        target_member = members_has(&members, tll);
+    }
+    static uint8_t hop[LOWPAN_FRAME_MAX]; /* radio task only; off its stack */
+    size_t         n = zone_relay_build(&zone_last,
+                                        up->dgram,
+                                        up->dgram_len,
+                                        d->src,
+                                        target,
+                                        src_member,
+                                        target_member,
+                                        hop,
+                                        sizeof hop);
+    if (zone_last.verdict != ZONE_RELAY) {
+        if (zone_last.verdict != ZONE_NOT_OWN) {
+            stats.zone_fwd_refused++;
+        }
+        return;
+    }
+#if TXGATE_NET_ON_PROTECTED
+    /* Channel-26 build: it keeps to its named spare and sends nothing new. */
+    (void)n;
+    zone_last.verdict = ZONE_RELAY_OFF;
+    stats.zone_fwd_refused++;
+#else
+    unsigned slot = 0;
+    switch (zone_hop_take(&hops, d->src, target, &zone_last, &slot)) {
+        case ZONE_HOP_COPY:
+            zone_last.verdict = ZONE_RELAY_DUP;
+            stats.zone_fwd_collapsed++;
+            return;
+        case ZONE_HOP_FULL:
+            zone_last.verdict = ZONE_RELAY_FULL;
+            stats.zone_fwd_dropped++;
+            return;
+        case ZONE_HOP_NEW:
+            break;
+    }
+    uint16_t id = (uint16_t)(ID_HOP_FIRST + slot);
+    if (!csl_enqueue_data(target, hop, n, id, 0, CSL_KEY_NETWORK)) {
+        zone_hop_release(&hops, slot);
+        zone_last.verdict = ZONE_RELAY_FULL;
+        stats.zone_fwd_dropped++;
+        return;
+    }
+    zone_last.verdict   = ZONE_RELAYED;
+    zone_last.answer_id = id;
+    stats.zone_fwd_queued++;
+#endif
+}
+
 static void zone_datagram(const struct mac_data *d, const struct relay_uplink *up) {
     uint8_t ll[16];
     relay_ipv6_from_wire(d->src, ll);
-    zone_inspect(up->dgram, up->dgram_len, d->src, own, members_has(&members, ll), &zone_last);
+    bool member = members_has(&members, ll);
+    zone_inspect(up->dgram, up->dgram_len, d->src, own, member, &zone_last);
     zone_last_valid = true;
+    if (zone_last.verdict == ZONE_NOT_OWN) {
+        zone_forward(d, up, member);
+        return;
+    }
     if (zone_last.verdict != ZONE_ANSWER) {
         return;
     }
@@ -656,6 +729,8 @@ static void extui_poll(uint32_t now_ms, uint32_t rnd) {
     (void)now_ms;
     (void)rnd;
 #else
+    static uint32_t extui_polled_ms;
+    static bool     extui_polled;
     if (extui_polled && (uint32_t)(now_ms - extui_polled_ms) < EXTUI_POLL_MS) {
         return;
     }
@@ -734,6 +809,14 @@ void link_on_report(const struct csl_report *r) {
         pair_dpair_done(r->dst, r->outcome == CSL_DELIVERED);
     }
     extui_report(r->id, r->final, r->outcome == CSL_DELIVERED, link_ms); /* its ids only */
+    if (r->id >= ID_HOP_FIRST && r->id <= ID_HOP_LAST && r->final) {
+        zone_hop_release(&hops, r->id - ID_HOP_FIRST);
+        if (r->outcome == CSL_DELIVERED) {
+            stats.zone_fwd_delivered++;
+        } else {
+            stats.zone_fwd_failed++;
+        }
+    }
 }
 
 bool link_pair_open(const uint8_t *only,

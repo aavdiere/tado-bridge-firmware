@@ -378,11 +378,265 @@ static void test_text(void) {
     zone_note_text(&n, t, 0);
 }
 
+/* --- Relay (#65 step 3) ------------------------------------------------------- */
+/* A device's datagram to another node's own context-0 address, as it sends
+ * it to the bridge: its own IID elided (the L2 sender), the destination's
+ * inline, hop limit 64 (or hlim inline when not 64), the checksum inline
+ * (right, or wrong when bad) or elided (NHC f4). */
+static size_t first_hop(uint8_t       *out,
+                        const uint8_t *src_wire,
+                        const uint8_t *dst_wire,
+                        int            hlim,
+                        bool           elide_ck,
+                        bool           bad,
+                        uint16_t       sport,
+                        uint16_t       dport,
+                        const uint8_t *coap,
+                        size_t         n) {
+    uint8_t s[16] = {0xAA, 0xAA}, d[16] = {0xAA, 0xAA};
+    lowpan_iid_from_wire(src_wire, s + 8);
+    lowpan_iid_from_wire(dst_wire, d + 8);
+    size_t i = 0;
+    out[i++] = hlim == 64 ? 0x7E : 0x7C;
+    out[i++] = 0xF5; /* CID, SAC/SAM 1/3, DAC/DAM 1/1 */
+    out[i++] = 0x00;
+    if (hlim != 64) {
+        out[i++] = (uint8_t)hlim;
+    }
+    memcpy(out + i, d + 8, 8);
+    i += 8;
+    out[i++] = elide_ck ? 0xF4 : 0xF0;
+    out[i++] = (uint8_t)(sport >> 8);
+    out[i++] = (uint8_t)sport;
+    out[i++] = (uint8_t)(dport >> 8);
+    out[i++] = (uint8_t)dport;
+    if (!elide_ck) {
+        uint16_t ck = lowpan_udp_checksum(s, d, sport, dport, coap, n);
+        ck          = bad ? (uint16_t)(ck ^ 0x0100u) : ck;
+        out[i++]    = (uint8_t)(ck >> 8);
+        out[i++]    = (uint8_t)ck;
+    }
+    memcpy(out + i, coap, n);
+    return i + n;
+}
+
+/* inspect + target + build, as src/link.c does. */
+static size_t relay(const uint8_t   *dg,
+                    size_t           dl,
+                    const uint8_t   *src,
+                    bool             src_member,
+                    bool             target_member,
+                    struct zone_note *n,
+                    uint8_t         *out,
+                    uint8_t          target[8]) {
+    zone_inspect(dg, dl, src, own, src_member, n);
+    memset(target, 0, 8);
+    (void)zone_relay_target(n, target);
+    return zone_relay_build(n, dg, dl, src, target, src_member, target_member, out, LOWPAN_FRAME_MAX);
+}
+
+static void test_relay_vectors(void) {
+    /* freedo's BuildZoneRelay for the same message, ports and addresses. */
+    for (unsigned i = 0; i < sizeof v_zrelay / sizeof v_zrelay[0]; i++) {
+        uint8_t          dg[160], hop[LOWPAN_FRAME_MAX], target[8];
+        struct zone_note n;
+        size_t           dl = first_hop(dg, v_zrelay[i].src.p, v_zrelay[i].dst.p, 64, false, false,
+                              v_zrelay[i].sport, v_zrelay[i].dport, v_zrelay[i].msg.p, v_zrelay[i].msg.n);
+        size_t           hl = relay(dg, dl, v_zrelay[i].src.p, true, true, &n, hop, target);
+        CHECK_EQ(n.verdict, ZONE_RELAY);
+        CHECK_MEM(target, v_zrelay[i].dst.p, 8);
+        CHECK_EQ(hl, v_zrelay[i].hop.n);
+        CHECK_MEM(hop, v_zrelay[i].hop.p, v_zrelay[i].hop.n);
+        /* The same with the checksum elided by the sender: the hop carries
+         * the computed one, the same bytes. */
+        dl = first_hop(dg, v_zrelay[i].src.p, v_zrelay[i].dst.p, 64, true, false, v_zrelay[i].sport,
+                       v_zrelay[i].dport, v_zrelay[i].msg.p, v_zrelay[i].msg.n);
+        hl = relay(dg, dl, v_zrelay[i].src.p, true, true, &n, hop, target);
+        CHECK_EQ(n.verdict, ZONE_RELAY);
+        CHECK_EQ(hl, v_zrelay[i].hop.n);
+        CHECK_MEM(hop, v_zrelay[i].hop.p, v_zrelay[i].hop.n);
+        /* The hop as the destination reads it: context 0 on both ends, the
+         * source IID the sender's, the destination's from the L2 address,
+         * hop limit 63, the checksum right. */
+        struct lowpan_udp u;
+        CHECK(lowpan_parse_udp(hop, hl, &u));
+        CHECK(u.ip.src.ctx == 0 && u.ip.src.has_iid && u.ip.dst.ctx == 0 && !u.ip.dst.has_iid);
+        CHECK_EQ(u.ip.hop_limit, 63);
+        uint8_t s16[16], d16[16];
+        CHECK(lowpan_addr_ipv6(&u.ip.src, v_zrelay[i].dst.p, s16));
+        CHECK(lowpan_addr_ipv6(&u.ip.dst, v_zrelay[i].dst.p, d16));
+        uint8_t want_iid[8];
+        lowpan_iid_from_wire(v_zrelay[i].src.p, want_iid);
+        CHECK_MEM(s16 + 8, want_iid, 8);
+        CHECK(u.has_cksum);
+        CHECK_EQ(u.cksum, lowpan_udp_checksum(s16, d16, u.sport, u.dport, u.payload, u.payload_len));
+        CHECK_EQ(u.sport, v_zrelay[i].sport);
+        CHECK_EQ(u.dport, v_zrelay[i].dport);
+        CHECK_EQ(u.payload_len, v_zrelay[i].msg.n);
+        CHECK_MEM(u.payload, v_zrelay[i].msg.p, v_zrelay[i].msg.n);
+    }
+}
+
+/* Which datagrams are forwarded. */
+static void test_relay_matrix(void) {
+    static const uint8_t tok[2] = {0x01, 0x02};
+    uint8_t              c[96], dg[200], hop[LOWPAN_FRAME_MAX], target[8];
+    struct zone_note     n;
+    size_t               cn = coap_msg(c, COAP_CON, COAP_PUT, 0x4242, tok, 2, "z/s", "lid=2");
+    size_t               dl = first_hop(dg, dev, other, 64, false, false, 5683, 5683, c, cn);
+
+    CHECK(relay(dg, dl, dev, true, true, &n, hop, target) > 0);
+    CHECK_EQ(n.verdict, ZONE_RELAY);
+    CHECK_MEM(target, other, 8);
+    CHECK_EQ(n.hop_limit, 64);
+    /* Not members: the sender, the destination. */
+    CHECK_EQ(relay(dg, dl, dev, false, true, &n, hop, target), 0);
+    CHECK_EQ(n.verdict, ZONE_NOT_MEMBER);
+    CHECK_EQ(relay(dg, dl, dev, true, false, &n, hop, target), 0);
+    CHECK_EQ(n.verdict, ZONE_RELAY_NOT_MEMBER);
+    /* To the sender itself. */
+    dl = first_hop(dg, dev, dev, 64, false, false, 5683, 5683, c, cn);
+    CHECK_EQ(relay(dg, dl, dev, true, true, &n, hop, target), 0);
+    CHECK_EQ(n.verdict, ZONE_RELAY_SELF);
+    /* To a node that is not a tado device (another OUI). */
+    static const uint8_t alien[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    dl                            = first_hop(dg, dev, alien, 64, false, false, 5683, 5683, c, cn);
+    CHECK_EQ(relay(dg, dl, dev, true, true, &n, hop, target), 0);
+    CHECK_EQ(n.verdict, ZONE_RELAY_NOT_TADO);
+    /* Hop limit 1 (and 0) spent; 2 gives a hop with 1. */
+    for (int h = 0; h <= 2; h++) {
+        dl        = first_hop(dg, dev, other, h, false, false, 5683, 5683, c, cn);
+        size_t hl = relay(dg, dl, dev, true, true, &n, hop, target);
+        CHECK_EQ(n.verdict, h <= 1 ? ZONE_RELAY_HOP : ZONE_RELAY);
+        if (h == 2) {
+            CHECK(hl > 4u && hop[3] == 1);
+        }
+    }
+    /* A wrong checksum: damaged, not forwarded. */
+    dl = first_hop(dg, dev, other, 64, false, true, 5683, 5683, c, cn);
+    CHECK_EQ(relay(dg, dl, dev, true, true, &n, hop, target), 0);
+    CHECK_EQ(n.verdict, ZONE_RELAY_CKSUM);
+    /* Not CoAP. */
+    static const uint8_t junk[3] = {0x00, 0x01, 0x02};
+    dl                           = first_hop(dg, dev, other, 64, false, false, 5683, 5683, junk, 3);
+    CHECK_EQ(relay(dg, dl, dev, true, true, &n, hop, target), 0);
+    CHECK_EQ(n.verdict, ZONE_NOT_COAP);
+    /* Its source not the L2 sender: a hop we forwarded (7c d7, the source
+     * inline), heard again from its destination, is not forwarded again;
+     * nor a datagram that names our own address as its source. */
+    dl        = first_hop(dg, dev, other, 64, false, false, 5683, 5683, c, cn);
+    size_t hl = relay(dg, dl, dev, true, true, &n, hop, target);
+    CHECK(hl > 0);
+    zone_inspect(hop, hl, other, own, true, &n); /* its elided destination is then ours */
+    CHECK_EQ(n.verdict, ZONE_NOT_SENDER);        /* no answer for dev's datagram either */
+    uint8_t t2[8];
+    CHECK(!zone_relay_target(&n, t2));
+    CHECK_EQ(zone_relay_build(&n, hop, hl, other, dev, true, true, dg, sizeof dg), 0);
+    uint8_t own_iid[8], src_iid_dg[200];
+    lowpan_iid_from_wire(own, own_iid);
+    size_t sl = ctx0_dgram(src_iid_dg, own_iid, (const uint8_t[8]){0}, 5683, 5683, c, cn);
+    lowpan_iid_from_wire(other, src_iid_dg + 11);
+    CHECK_EQ(relay(src_iid_dg, sl, dev, true, true, &n, hop, target), 0);
+    CHECK_EQ(n.verdict, ZONE_NOT_SENDER);
+    /* Too large for one frame: 19 + CoAP > 97. The largest that fits. */
+    uint8_t big[120];
+    struct coap_writer w;
+    coap_begin(&w, big, sizeof big, COAP_CON, COAP_PUT, 7, tok, 2);
+    static const uint8_t fill[100] = {0};
+    coap_payload(&w, fill, LOWPAN_FRAME_MAX - LOWPAN_CTX0_RELAY_HDR_LEN - 4u - 2u - 1u);
+    CHECK_EQ(w.len, LOWPAN_FRAME_MAX - LOWPAN_CTX0_RELAY_HDR_LEN);
+    dl = first_hop(dg, dev, other, 64, false, false, 5683, 5683, big, w.len);
+    CHECK_EQ(relay(dg, dl, dev, true, true, &n, hop, target), LOWPAN_FRAME_MAX);
+    CHECK_EQ(n.verdict, ZONE_RELAY);
+    big[w.len] = 0xAB;
+    dl         = first_hop(dg, dev, other, 64, false, false, 5683, 5683, big, w.len + 1u);
+    CHECK_EQ(relay(dg, dl, dev, true, true, &n, hop, target), 0);
+    CHECK_EQ(n.verdict, ZONE_RELAY_TOO_LARGE);
+    /* Any other verdict is left alone: nothing built. */
+    dl = ctx0_dgram(dg, NULL, NULL, 5683, 5683, c, cn); /* to our own address */
+    zone_inspect(dg, dl, dev, own, true, &n);
+    CHECK_EQ(n.verdict, ZONE_ANSWER);
+    CHECK(!zone_relay_target(&n, target));
+    CHECK_EQ(zone_relay_build(&n, dg, dl, dev, other, true, true, hop, sizeof hop), 0);
+    CHECK_EQ(n.verdict, ZONE_ANSWER);
+    /* Link-local or multicast destinations never reach the relay. */
+    dl = lowpan_build_udp_ll(dg, sizeof dg, dev, other, 5683, 5683, c, cn);
+    zone_inspect(dg, dl, dev, own, true, &n);
+    CHECK_EQ(n.verdict, ZONE_NOT_CTX0);
+    /* The text of a forwarded one. */
+    dl = first_hop(dg, dev, other, 64, false, false, 5683, 5683, c, cn);
+    (void)relay(dg, dl, dev, true, true, &n, hop, target);
+    n.verdict   = ZONE_RELAYED;
+    n.answer_id = 0xFF80;
+    char t[ZONE_TEXT_MAX];
+    zone_note_text(&n, t, sizeof t);
+    char want[ZONE_TEXT_MAX];
+    snprintf(want, sizeof want,
+             "%u B, ctx0>ctx0 other, udp 5683>5683, CON PUT mid 4242 z/s?lid=2: forwarded to a member "
+             "as datagram 65408",
+             (unsigned)dl);
+    CHECK(strcmp(t, want) == 0);
+    if (strcmp(t, want) != 0) {
+        printf("  got  %s\n  want %s\n", t, want);
+    }
+}
+
+/* The hops in flight: a copy (same origin, destination, type, code, MID)
+ * is not taken again; ZONE_HOPS_PER_DST per destination, ZONE_HOPS in
+ * all; a slot released is free again. */
+static void test_hops(void) {
+    struct zone_hops t;
+    struct zone_note n = {.type = COAP_CON, .code = COAP_PUT, .mid = 1};
+    unsigned         slot = 99, s2 = 99;
+    zone_hops_init(&t);
+    CHECK_EQ(zone_hop_take(&t, dev, other, &n, &slot), ZONE_HOP_NEW);
+    CHECK_EQ(slot, 0);
+    CHECK_EQ(zone_hop_take(&t, dev, other, &n, &s2), ZONE_HOP_COPY);
+    /* Another MID, type, code, origin or destination is another hop. */
+    n.mid = 2;
+    CHECK_EQ(zone_hop_take(&t, dev, other, &n, &s2), ZONE_HOP_NEW);
+    n.mid  = 1;
+    n.type = COAP_ACK;
+    CHECK_EQ(zone_hop_take(&t, dev, other, &n, &s2), ZONE_HOP_NEW);
+    n.type = COAP_CON;
+    n.code = COAP_POST;
+    CHECK_EQ(zone_hop_take(&t, dev, other, &n, &s2), ZONE_HOP_NEW);
+    n.code = COAP_PUT;
+    CHECK_EQ(zone_hop_take(&t, other, dev, &n, &s2), ZONE_HOP_NEW);
+    CHECK_EQ(zone_hop_take(&t, own, other, &n, &s2), ZONE_HOP_NEW);
+    /* Released: taken anew. */
+    zone_hop_release(&t, slot);
+    CHECK_EQ(zone_hop_take(&t, dev, other, &n, &s2), ZONE_HOP_NEW);
+    CHECK_EQ(s2, slot);
+    zone_hop_release(&t, 99); /* out of range: nothing */
+    /* Per destination: 5 for other so far, 3 more, then full. */
+    for (uint16_t m = 10; m < 13; m++) {
+        n.mid = m;
+        CHECK_EQ(zone_hop_take(&t, dev, other, &n, &s2), ZONE_HOP_NEW);
+    }
+    n.mid = 13;
+    CHECK_EQ(zone_hop_take(&t, dev, other, &n, &s2), ZONE_HOP_FULL);
+    /* In all: 9 taken, 7 more for a third device, then full. */
+    static const uint8_t third[8] = {0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC5, 0x1B, 0x00};
+    for (uint16_t m = 20; m < 27; m++) {
+        n.mid = m;
+        CHECK_EQ(zone_hop_take(&t, dev, third, &n, &s2), m < 20u + ZONE_HOPS_PER_DST ? ZONE_HOP_NEW : ZONE_HOP_FULL);
+    }
+    n.mid = 30;
+    CHECK_EQ(zone_hop_take(&t, own, third, &n, &s2), ZONE_HOP_FULL);
+    zone_hop_release(&t, 3);
+    CHECK_EQ(zone_hop_take(&t, own, third, &n, &s2), ZONE_HOP_NEW);
+    CHECK_EQ(s2, 3);
+}
+
 int main(void) {
     test_capture();
     test_vectors();
     test_matrix();
     test_answer();
     test_text();
+    test_relay_vectors();
+    test_relay_matrix();
+    test_hops();
     return TEST_REPORT("test_zone");
 }

@@ -995,7 +995,9 @@ static void test_zone(uint32_t *now_ms) {
     CHECK_MEM(d.dgram, want, wl);
     run_ms(now_ms, 15000); /* its retries end: nothing answers in this port */
 
-    /* A NON push, and a CON to another node's context-0 address: none. */
+    /* A NON push, and a CON to another node's context-0 address: no
+     * answer (that node is no member here: not forwarded either, #65
+     * step 3). */
     n = zone_push(f, zdev, 0x43, COAP_NON, 0x1235, NULL);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_CON);
@@ -1003,7 +1005,7 @@ static void test_zone(uint32_t *now_ms) {
     lowpan_iid_from_wire(dev, other_iid);
     n = zone_push(f, zdev, 0x44, COAP_CON, 0x1236, other_iid);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
-    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_OWN);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAY_NOT_MEMBER);
     /* Our own IID inline: answered, with the next id. */
     uint8_t own_iid[8];
     lowpan_iid_from_wire(own, own_iid);
@@ -1227,6 +1229,202 @@ static void test_extui_link(uint32_t *now_ms) {
     sim_airtime_us = 0;
 }
 
+/* Zone relay (#65 step 3) through the link layer: member A's context-0
+ * push to member B's own address goes to B over the air as an ordinary
+ * downlink (network key, hop limit 63, A's IID inline), nothing to the
+ * server; a MAC retransmission is a duplicate; a CoAP retransmission
+ * while the hop is queued is not queued again, after it was delivered it
+ * is; B's answer to A goes back the same way; never to a non-member, from
+ * a non-member, to the sender; a push to our own address is still
+ * answered by the bridge (step 1). */
+static size_t ctx0_frame(uint8_t       *f,
+                         const uint8_t *src,
+                         const uint8_t *dst, /* NULL: our own address */
+                         uint8_t        seq,
+                         uint8_t        type,
+                         uint8_t        code,
+                         uint16_t       mid,
+                         uint16_t       sport,
+                         uint16_t       dport) {
+    static const uint8_t tok[2] = {0x33, 0x44};
+    uint8_t              c[64];
+    struct coap_writer   w;
+    coap_begin(&w, c, sizeof c, type, code, mid, tok, sizeof tok);
+    if (type == COAP_CON) {
+        coap_option(&w, COAP_OPT_URI_PATH, "z", 1);
+        coap_option(&w, COAP_OPT_URI_PATH, "s", 1);
+    }
+    uint8_t cf = COAP_CF_OCTET_STREAM;
+    coap_option(&w, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    if (type == COAP_CON) {
+        coap_option(&w, 15u, "lid=4", 5);
+    }
+    static const uint8_t body[] = {0x62, 0x40, 0x01, 0x00, 0x63, 0x00, 0x01, 0x05};
+    coap_payload(&w, body, sizeof body);
+    uint8_t dg[LOWPAN_FRAME_MAX];
+    size_t  dl;
+    if (!dst) {
+        dl = lowpan_build_udp_ctx0(dg, sizeof dg, src, own, sport, dport, c, w.len);
+    } else {
+        uint8_t s16[16] = {0xAA, 0xAA}, d16[16] = {0xAA, 0xAA};
+        lowpan_iid_from_wire(src, s16 + 8);
+        lowpan_iid_from_wire(dst, d16 + 8);
+        uint16_t ck = lowpan_udp_checksum(s16, d16, sport, dport, c, w.len);
+        dl          = 0;
+        dg[dl++]    = 0x7E;
+        dg[dl++]    = 0xF5;
+        dg[dl++]    = 0x00;
+        memcpy(dg + dl, d16 + 8, 8);
+        dl += 8;
+        dg[dl++] = 0xF0;
+        dg[dl++] = (uint8_t)(sport >> 8);
+        dg[dl++] = (uint8_t)sport;
+        dg[dl++] = (uint8_t)(dport >> 8);
+        dg[dl++] = (uint8_t)dport;
+        dg[dl++] = (uint8_t)(ck >> 8);
+        dg[dl++] = (uint8_t)ck;
+        memcpy(dg + dl, c, w.len);
+        dl += w.len;
+    }
+    return mac_build_data(&key, f, MAC_FRAME_MAX, false, seq, own, src, (uint32_t)seq * 7u, dg, dl);
+}
+
+/* The last Data frame to dst in data_log: its datagram parsed. */
+static bool hop_sent(const uint8_t *dst, struct lowpan_udp *u, uint8_t *copy, size_t *cl) {
+    static uint8_t b[MAC_FRAME_MAX];
+    for (unsigned i = n_data_log; i-- > 0;) {
+        struct mac_data d;
+        if (mac_open_data(&key, data_log[i], data_log_len[i], b, sizeof b, &d) == MAC_OPEN_OK
+            && memcmp(d.dst, dst, 8) == 0) {
+            memcpy(copy, d.dgram, d.dgram_len);
+            *cl = d.dgram_len;
+            return lowpan_parse_udp(copy, *cl, u);
+        }
+    }
+    return false;
+}
+
+static void test_zone_relay_link(uint32_t *now_ms) {
+    static const uint8_t ma[8] = {0x51, 0x52, 0x53, 0x54, 0x55, 0xC5, 0x1B, 0x00};
+    static const uint8_t mb[8] = {0x61, 0x62, 0x63, 0x64, 0x65, 0xC5, 0x1B, 0x00};
+    static const uint8_t nm[8] = {0x71, 0x72, 0x73, 0x74, 0x75, 0xC5, 0x1B, 0x00};
+    static uint8_t       f[MAC_FRAME_MAX], out[RELAY_MSG_MAX], copy[MAC_FRAME_MAX];
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 31000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    /* A and B are members by the device list (no uplink: no z/extui read
+     * either, until they are heard; they are heard below, so the reads
+     * would go: the airtime gate holds them back in this test). */
+    uint8_t ll[16];
+    relay_ipv6_from_wire(ma, ll);
+    link_member_add(ll + 8, *now_ms);
+    relay_ipv6_from_wire(mb, ll);
+    link_member_add(ll + 8, *now_ms);
+    sim_airtime_us = AIRTIME_BUDGET_US;
+    struct link_stats s0 = *link_stats();
+
+    /* A's push to B: forwarded, with the first hop id. */
+    size_t n = ctx0_frame(f, ma, mb, 0x10, COAP_CON, COAP_PUT, 0x7001, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    const struct zone_note *zn = link_zone_note();
+    CHECK(zn && zn->verdict == ZONE_RELAYED && zn->answer_id == 0xFF80u);
+    CHECK_EQ(link_stats()->zone_fwd_queued, s0.zone_fwd_queued + 1u);
+    CHECK_EQ(link_uplink_peek(out, sizeof out), 0);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 1u);
+    /* Its MAC retransmission: a duplicate, not forwarded again. */
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms + 20u), LINK_RX_DUPLICATE);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 1u);
+    /* Its CoAP retransmission (a new frame) while the hop is queued: not
+     * queued again. */
+    n = ctx0_frame(f, ma, mb, 0x11, COAP_CON, COAP_PUT, 0x7001, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAY_DUP);
+    CHECK_EQ(link_stats()->zone_fwd_collapsed, s0.zone_fwd_collapsed + 1u);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 1u);
+
+    /* On air to B: hop limit 63, A's IID inline, the CoAP message as A
+     * sent it, the checksum right; B ACKs it. */
+    auto_ack   = mb;
+    n_data_log = 0;
+    run_ms(now_ms, 1500);
+    struct lowpan_udp u;
+    size_t            cl = 0;
+    CHECK(hop_sent(mb, &u, copy, &cl));
+    CHECK(copy[0] == 0x7C && copy[1] == 0xD7 && copy[2] == 0x00 && copy[3] == 63);
+    uint8_t ia[8];
+    lowpan_iid_from_wire(ma, ia);
+    CHECK(u.ip.src.ctx == 0 && u.ip.src.has_iid);
+    CHECK_MEM(u.ip.src.iid, ia, 8);
+    struct coap_msg m;
+    CHECK(coap_parse(u.payload, u.payload_len, &m));
+    CHECK(m.type == COAP_CON && m.code == COAP_PUT && m.mid == 0x7001 && coap_path_is(&m, "z/s"));
+    CHECK_EQ(link_stats()->zone_fwd_delivered, s0.zone_fwd_delivered + 1u);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+    /* The same CoAP retransmission now: forwarded again (B dedups by MID),
+     * in the slot that was freed. */
+    n = ctx0_frame(f, ma, mb, 0x12, COAP_CON, COAP_PUT, 0x7001, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAYED
+          && link_zone_note()->answer_id == 0xFF80u);
+    run_ms(now_ms, 1500);
+
+    /* B's answer 2.04 to A, to A's port: forwarded to A. */
+    auto_ack = ma;
+    n        = ctx0_frame(f, mb, ma, 0x20, COAP_ACK, COAP_CHANGED, 0x7001, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAYED);
+    n_data_log = 0;
+    run_ms(now_ms, 1500);
+    CHECK(hop_sent(ma, &u, copy, &cl));
+    CHECK(coap_parse(u.payload, u.payload_len, &m));
+    CHECK(m.type == COAP_ACK && m.code == COAP_CHANGED && m.mid == 0x7001);
+
+    /* Never to a non-member, from a non-member, or to the sender. */
+    n_data_log = 0;
+    n          = ctx0_frame(f, ma, nm, 0x13, COAP_CON, COAP_PUT, 0x7002, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAY_NOT_MEMBER);
+    n = ctx0_frame(f, nm, mb, 0x14, COAP_CON, COAP_PUT, 0x7003, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_NOT_MEMBER);
+    n = ctx0_frame(f, ma, ma, 0x15, COAP_CON, COAP_PUT, 0x7004, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAY_SELF);
+    run_ms(now_ms, 3000);
+    CHECK_EQ(n_data_log, 0);
+    CHECK_EQ(link_stats()->zone_fwd_refused, s0.zone_fwd_refused + 3u);
+    /* A's push to our own address: still answered by the bridge. */
+    n = ctx0_frame(f, ma, NULL, 0x16, COAP_CON, COAP_PUT, 0x7005, 0xC001, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_QUEUED);
+
+    /* B never ACKs: the hop fails after its MAC attempts and frees its
+     * slot. 8 hops to one member at most; the ninth is dropped. */
+    auto_ack = NULL;
+    run_ms(now_ms, 20000);
+    uint32_t failed = link_stats()->zone_fwd_failed;
+    for (unsigned i = 0; i < ZONE_HOPS_PER_DST + 1u; i++) {
+        n = ctx0_frame(f, ma, mb, (uint8_t)(0x30 + i), COAP_CON, COAP_PUT, (uint16_t)(0x7100 + i), 5683, 5683);
+        CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+        CHECK(link_zone_note()
+              && link_zone_note()->verdict == (i < ZONE_HOPS_PER_DST ? ZONE_RELAYED : ZONE_RELAY_FULL));
+    }
+    CHECK_EQ(link_stats()->zone_fwd_dropped, s0.zone_fwd_dropped + 1u);
+    run_ms(now_ms, 120000);
+    CHECK_EQ(link_stats()->zone_fwd_failed, failed + ZONE_HOPS_PER_DST);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+    /* All slots free again. A new key drops the queue and the hops. */
+    n = ctx0_frame(f, ma, mb, 0x50, COAP_CON, COAP_PUT, 0x7200, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->answer_id == 0xFF80u);
+    link_set_key(sim_pan, v_key.p, 32000, UINT32_MAX);
+    n = ctx0_frame(f, ma, mb, 0x51, COAP_CON, COAP_PUT, 0x7200, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAYED);
+    sim_airtime_us = 0;
+}
+
 static void test_from_network(void) {
     static const bool want[LINK_RX_COUNT] = {
         [LINK_RX_BAD_CRC]       = false,
@@ -1412,5 +1610,6 @@ int main(void) {
     test_zone(&now_ms);
     test_member_add(&now_ms);
     test_extui_link(&now_ms);
+    test_zone_relay_link(&now_ms);
     return TEST_REPORT("test_link");
 }

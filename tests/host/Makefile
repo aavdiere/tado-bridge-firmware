@@ -24,7 +24,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
          test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
-         test_uplink_hold
+         test_uplink_hold test_link_ch26
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -153,6 +153,10 @@ test_store_ch26_CH := 26
 test_relay_ch26_MAIN := test_relay.c
 test_relay_ch26_SRCS := $(test_relay_SRCS)
 test_relay_ch26_CH := 26
+# The link layer as a channel-26 build compiles it (#65): no z/extui
+# request and no zone relay there; step 1's zone answer as before.
+test_link_ch26_SRCS := $(test_link_SRCS)
+test_link_ch26_CH := 26
 # A channel-26 build needs a pairing target, the one device it may send
 # unicast to (src/txgate.h rule 6): the _ch26 programs get the stand-in
 # provision.h of provision/peer/ (a made-up target), as the firmware gets

@@ -119,7 +119,7 @@ Omit `d/dbg/m`, `d/dbg/st` and `d/dbg2/tlvs` (`docs/coap_debug_endpoints.md`): n
 
 ### Zone plane: answered by the bridge, never relayed (#65) [I]
 
-A device's context-0 push to the bridge's own address (`CON PUT z/s?lid=N`, `z/p?lid=N`, `z/cpe`) gets an empty `2.04` from the bridge itself and does not reach the server, as under stock **[V, P8.2 captures and SDR, issue #65]**; details in `radio-runtime.md`, "Zone plane (#65)". Both server modes. Before #65 these datagrams were not relayed either (`RELAY_UP_NOT_OURS`), so the server sees nothing new. The `z/p` and `h/{id}/z/{id}/extui` in the list above are the link-local (home plane) paths, which are still relayed.
+A device's context-0 push to the bridge's own address (`CON PUT z/s?lid=N`, `z/p?lid=N`, `z/cpe`) gets an empty `2.04` from the bridge itself and does not reach the server, as under stock **[V, P8.2 captures and SDR, issue #65]**; details in `radio-runtime.md`, "Zone plane (#65)". Both server modes. Before #65 these datagrams were not relayed either (`RELAY_UP_NOT_OURS`), so the server sees nothing new. Since #65 step 3 a member's context-0 datagram to another member's own context-0 address is forwarded to that member over the air, as stock does, and also never reaches the server (`radio-runtime.md`, "Zone relay between members (#65 step 3)"). The `z/p` and `h/{id}/z/{id}/extui` in the list above are the link-local (home plane) paths, which are still relayed.
 
 ### `z/extui`: tanoclo and freedo disagree (#65) [D]
 

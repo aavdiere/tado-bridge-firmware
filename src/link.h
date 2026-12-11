@@ -100,6 +100,12 @@ struct link_stats {
     uint32_t ra_queued, rs_seen;
     uint32_t ra_pairs_queued, beacons_sent, beacons_dropped, dpair_queued;
     uint32_t zone_acks_queued, zone_acks_dropped; /* answers to zone pushes (#65) */
+    /* Zone relay between members (#65 step 3): hops queued, then delivered
+     * (Enhanced ACK) or failed (final report); copies of a hop in flight
+     * not queued again; dropped (no hop slot or job); refused (any other
+     * reason not to forward: not a member, too large, bad checksum, ...). */
+    uint32_t zone_fwd_queued, zone_fwd_delivered, zone_fwd_failed;
+    uint32_t zone_fwd_collapsed, zone_fwd_dropped, zone_fwd_refused;
 };
 const struct link_stats *link_stats(void);
 

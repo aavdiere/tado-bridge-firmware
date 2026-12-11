@@ -262,6 +262,17 @@ static void log_minute(void) {
         (unsigned long)ls->ra_queued,
         (unsigned long)ls->zone_acks_queued,
         (unsigned long)ls->zone_acks_dropped);
+    if (ls->zone_fwd_queued || ls->zone_fwd_collapsed || ls->zone_fwd_dropped
+        || ls->zone_fwd_refused) {
+        LOG("link: zone relay totals: forwarded %lu (delivered %lu, failed %lu), copies not queued "
+            "again %lu, dropped (hops or jobs full) %lu, not forwarded %lu",
+            (unsigned long)ls->zone_fwd_queued,
+            (unsigned long)ls->zone_fwd_delivered,
+            (unsigned long)ls->zone_fwd_failed,
+            (unsigned long)ls->zone_fwd_collapsed,
+            (unsigned long)ls->zone_fwd_dropped,
+            (unsigned long)ls->zone_fwd_refused);
+    }
     const struct extui_stats *xs = extui_stats();
     if (xs->reads || xs->full) {
         LOG("extui: totals: reads %lu (ours already %lu, no write %lu), writes %lu (written %lu), "

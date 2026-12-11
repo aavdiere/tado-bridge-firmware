@@ -31,7 +31,33 @@
  *   - the sender is a member of our network (src/members.h; the caller
  *     says so).
  * Everything else, NON requests included, gets no answer and is only
- * logged. Nothing of the zone plane goes to the server. */
+ * logged. Nothing of the zone plane goes to the server.
+ *
+ * Relay (#65 step 3): a device addresses its zone peer's own context-0
+ * address and uses the bridge as the L2 next hop; the bridge forwards the
+ * datagram to that peer, as stock does (IPv6 forwarding, hop limit minus
+ * one, freedo docs/PROTOCOL.md "Zone owner, measure and state pushes") and
+ * freedo does (tado/emu.go relayZone, buildZoneHop, queueZoneHop;
+ * tado/build_coap.go BuildZoneRelay). zone_relay_target() and
+ * zone_relay_build() decide and build the hop for a datagram zone_inspect()
+ * found for another node; it is forwarded only when all of these hold:
+ *   - UDP, both addresses context 0, the destination another node's own
+ *     context-0 address whose IID is a tado node's (freedo wireFromIID);
+ *   - the IPv6 source is the L2 sender itself, so nothing that was
+ *     forwarded once (its source is not its L2 sender) and nothing of ours
+ *     goes round again, and the destination is not the sender;
+ *   - a CoAP message (freedo forwards CoAP only), hop limit above 1;
+ *   - the sender and the destination are members of our network (the
+ *     caller says so);
+ *   - an inline UDP checksum is right (freedo refuses one it cannot
+ *     reproduce), and the hop fits one Data frame (freedo: the relay path
+ *     does not fragment; stock would).
+ * The hop keeps the Message ID, token, options and payload and the ports,
+ * the source IID goes inline, the hop limit is one less (freedo writes 63:
+ * every device sends 64). struct zone_hops (below) keeps the hops in flight,
+ * so that a copy of a datagram still queued for the same destination is not
+ * queued again (freedo queueZoneHop collapses the same origin, type, code
+ * and Message ID). */
 #ifndef ZONE_H
 #define ZONE_H
 
@@ -63,6 +89,19 @@ enum zone_verdict {
     ZONE_QUEUE_FULL, /* no job free: no answer, the device sends the push again */
     ZONE_NOT_PEER,   /* channel-26 build only: not the named spare (src/txgate.h rule 6) */
     ZONE_BUILD_FAILED,
+    /* Relay (#65 step 3), from zone_relay_build() after ZONE_NOT_OWN. */
+    ZONE_RELAY,            /* forward it: the hop is built */
+    ZONE_RELAY_NOT_TADO,   /* the destination's IID is not a tado node's */
+    ZONE_RELAY_SELF,       /* the destination is the sender */
+    ZONE_RELAY_HOP,        /* hop limit 1 or less */
+    ZONE_RELAY_NOT_MEMBER, /* the destination is not a member */
+    ZONE_RELAY_CKSUM,      /* the inline UDP checksum is wrong */
+    ZONE_RELAY_TOO_LARGE,  /* the hop does not fit one Data frame */
+    /* Set by the link layer after ZONE_RELAY. */
+    ZONE_RELAYED,    /* queued with the coordinator as datagram answer_id */
+    ZONE_RELAY_DUP,  /* a copy is still queued for the destination: not again */
+    ZONE_RELAY_FULL, /* no hop slot or no job free */
+    ZONE_RELAY_OFF,  /* channel-26 build: nothing is forwarded */
     ZONE_VERDICT_COUNT,
 };
 
@@ -84,7 +123,11 @@ struct zone_note {
     uint16_t          mid;
     uint8_t           token[8];
     char              uri[ZONE_URI_MAX];
-    uint16_t          answer_id; /* with ZONE_QUEUED: the coordinator's datagram id */
+    uint16_t          answer_id; /* with ZONE_QUEUED, ZONE_RELAYED: the coordinator's datagram id */
+    /* For another node (ZONE_NOT_OWN and the relay verdicts): its IID and
+     * the hop limit the datagram came with. */
+    uint8_t target_iid[8];
+    uint8_t hop_limit;
 };
 
 /* Describes the datagram dg (dl bytes, from the plaintext of a Data frame
@@ -110,6 +153,54 @@ size_t zone_build_ack(const struct zone_note *n,
                       const uint8_t           dst_wire[8],
                       uint8_t                *out,
                       size_t                  cap);
+
+/* --- Relay (#65 step 3) ------------------------------------------------------ */
+/* After zone_inspect() found ZONE_NOT_OWN: the destination's wire address,
+ * if its IID is a tado node's (the caller then asks whether it is a
+ * member). False otherwise. */
+bool zone_relay_target(const struct zone_note *n, uint8_t target_wire[8]);
+
+/* Decides whether the datagram dg (dl bytes, the one zone_inspect() read,
+ * from src_wire) is forwarded to target_wire (from zone_relay_target(), or
+ * anything if that was false) and builds the hop into out: sets n->verdict
+ * to ZONE_RELAY and returns the hop's length (at most LOWPAN_FRAME_MAX), or
+ * to the reason it is not forwarded and returns 0. Does nothing (0) unless
+ * n->verdict is ZONE_NOT_OWN. src_member, target_member: the sender and the
+ * destination are members of our network. */
+size_t zone_relay_build(struct zone_note *n,
+                        const uint8_t    *dg,
+                        size_t            dl,
+                        const uint8_t     src_wire[8],
+                        const uint8_t     target_wire[8],
+                        bool              src_member,
+                        bool              target_member,
+                        uint8_t          *out,
+                        size_t            cap);
+
+/* The hops queued and not yet reported final, to collapse copies. */
+#define ZONE_HOPS         16u
+#define ZONE_HOPS_PER_DST 8u /* freedo maxZoneHopsPerTarget (tado/emu.go:51) */
+struct zone_hop {
+    bool     used;
+    uint8_t  origin[8], target[8]; /* wire addresses */
+    uint8_t  type, code;
+    uint16_t mid;
+};
+struct zone_hops {
+    struct zone_hop h[ZONE_HOPS];
+};
+enum zone_hop_take {
+    ZONE_HOP_NEW,  /* *slot taken for it */
+    ZONE_HOP_COPY, /* the same origin, destination, type, code and MID is in flight */
+    ZONE_HOP_FULL, /* no slot, or ZONE_HOPS_PER_DST for this destination already */
+};
+void               zone_hops_init(struct zone_hops *t);
+enum zone_hop_take zone_hop_take(struct zone_hops       *t,
+                                 const uint8_t           origin[8],
+                                 const uint8_t           target[8],
+                                 const struct zone_note *n,
+                                 unsigned               *slot);
+void               zone_hop_release(struct zone_hops *t, unsigned slot);
 
 /* The log line's text after "rx: dgram not relayed: " (src/radio_rx.c),
  * at most ZONE_TEXT_MAX - 1 characters, always terminated. No address, no

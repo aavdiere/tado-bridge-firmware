@@ -24,6 +24,13 @@ static const uint8_t ctx0_prefix[8] = {0xAA, 0xAA, 0, 0, 0, 0, 0, 0};
 #define IPHC_CTX0_0 0x7Eu
 #define IPHC_CTX0_1 0xF7u
 #define IPHC_CID_00 0x00u
+/* A context-0 datagram on its second hop (#65 step 3, freedo
+ * tado/build_coap.go:142-161, BuildZoneRelay): TF elided, next header
+ * compressed, hop limit inline; CID set, SAC/SAM 1/1 (the source IID
+ * inline: it is no longer the L2 sender), DAC/DAM 1/3 (the destination
+ * from the new L2 address); CID byte 00. */
+#define IPHC_RELAY_0 0x7Cu
+#define IPHC_RELAY_1 0xD7u
 
 #define FRAG1_HDR 4u
 #define FRAGN_HDR 5u
@@ -306,6 +313,41 @@ size_t lowpan_build_udp_ctx0(uint8_t       *out,
     out[8] = (uint8_t)(ck >> 8);
     out[9] = (uint8_t)ck;
     return LOWPAN_CTX0_HDR_LEN + len;
+}
+
+size_t lowpan_build_udp_ctx0_relay(uint8_t       *out,
+                                   size_t         cap,
+                                   const uint8_t  src_iid[8],
+                                   const uint8_t  dst_wire[8],
+                                   uint8_t        hop_limit,
+                                   uint16_t       sport,
+                                   uint16_t       dport,
+                                   const uint8_t *payload,
+                                   size_t         len) {
+    if (len > cap || cap - len < LOWPAN_CTX0_RELAY_HDR_LEN) {
+        return 0;
+    }
+    static const struct lowpan_addr c0 = {.ctx = 0};
+    struct lowpan_addr              sa = {.ctx = 0, .has_iid = true};
+    uint8_t                         src[16], dst[16];
+    memcpy(sa.iid, src_iid, 8);
+    (void)lowpan_addr_ipv6(&sa, dst_wire, src);
+    (void)lowpan_addr_ipv6(&c0, dst_wire, dst);
+    uint16_t ck = lowpan_udp_checksum(src, dst, sport, dport, payload, len);
+    memmove(out + LOWPAN_CTX0_RELAY_HDR_LEN, payload, len);
+    out[0] = IPHC_RELAY_0;
+    out[1] = IPHC_RELAY_1;
+    out[2] = IPHC_CID_00;
+    out[3] = hop_limit;
+    memcpy(out + 4, src_iid, 8);
+    out[12] = NHC_UDP_IN;
+    out[13] = (uint8_t)(sport >> 8);
+    out[14] = (uint8_t)sport;
+    out[15] = (uint8_t)(dport >> 8);
+    out[16] = (uint8_t)dport;
+    out[17] = (uint8_t)(ck >> 8);
+    out[18] = (uint8_t)ck;
+    return LOWPAN_CTX0_RELAY_HDR_LEN + len;
 }
 
 /* --- Fragmentation -------------------------------------------------------- */

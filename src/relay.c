@@ -159,9 +159,9 @@ relay_uplink(struct relay *r, const struct mac_data *d, uint32_t now, struct rel
     /* Only what the device sends to the bridge itself: link-local on both
      * ends, the destination ours. Context 0 is the zone plane: a device's
      * push to our own context-0 address is answered by the link layer
-     * (src/zone.h, #65), never relayed, as stock does; datagrams between
-     * devices would need forwarding on the radio, which is not ported
-     * (freedo tado/emu.go relayZone). */
+     * (src/zone.h, #65), never relayed, as stock does; a datagram between
+     * two members is forwarded over the air by the link layer (#65 step 3,
+     * src/zone.h "Relay"), never to the server. */
     uint8_t own_iid[8];
     lowpan_iid_from_wire(r->own, own_iid);
     if (u.ip.dst_multicast || u.ip.src.ctx == 0 || u.ip.dst.ctx == 0

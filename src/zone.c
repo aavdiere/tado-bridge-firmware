@@ -2,13 +2,20 @@
  *
  * The answer is ported from freedo: tado/emu.go handleCoAP (the context-0
  * branch, :1082-1090 and :1196-1209) and tado/coap.go BuildContextAck
- * (:518-537).
+ * (:518-537). The relay (#65 step 3) is ported from freedo tado/emu.go
+ * relayZone (:2229-2257), buildZoneHop (:2294-2313), queueZoneHop
+ * (:2315-2355, the collapse of copies) and wireFromIID (:2211-2227), and
+ * tado/build_coap.go BuildZoneRelay (:142-191), freedo f6ded80.
  * Copyright 2026 The freedo contributors. Licensed under the Apache License,
  * Version 2.0; see https://www.apache.org/licenses/LICENSE-2.0. Changes for
  * this project: C, no allocation; answered only for a CON PUT or POST to
  * z/s, z/p or z/cpe from a member (freedo answers every context-0 CON
  * request addressed to it, GET with a 2.05 from its zone cache); no zone
- * cache, fan-out or relay; the log line is this project's own. */
+ * cache or fan-out; the relay forwards only between members, from the L2
+ * sender itself, writes the hop limit it got minus one (freedo: 63), and
+ * neither puts ACKs ahead of queued hops nor lets a newer hop replace an
+ * older one (the coordinator's queue is FIFO); the log line is this
+ * project's own. */
 #include "zone.h"
 
 #include "coap.h"
@@ -126,7 +133,11 @@ void zone_inspect(const uint8_t    *dg,
         return;
     }
     if (!n->dst_own) {
-        n->verdict = ZONE_NOT_OWN;
+        /* Another node's address: its IID is inline (an elided one is the
+         * L2 destination's, ours). For the relay (zone_relay_build()). */
+        addr_iid(&u.ip.dst, own_wire, n->target_iid);
+        n->hop_limit = u.ip.hop_limit;
+        n->verdict   = ZONE_NOT_OWN;
         return;
     }
     uint8_t sender_iid[8];
@@ -177,23 +188,164 @@ size_t zone_build_ack(const struct zone_note *n,
     return lowpan_build_udp_ctx0(out, cap, own_wire, dst_wire, n->dport, n->sport, ack, al);
 }
 
+/* --- Relay (#65 step 3) ------------------------------------------------------ */
+bool zone_relay_target(const struct zone_note *n, uint8_t target_wire[8]) {
+    if (n->verdict != ZONE_NOT_OWN) {
+        return false;
+    }
+    static const uint8_t tado_tail[3] = {0xC5, 0x1B, 0x00}; /* mac_eui_suffix */
+    lowpan_wire_from_iid(n->target_iid, target_wire);
+    return memcmp(target_wire + 5, tado_tail, 3) == 0;
+}
+
+size_t zone_relay_build(struct zone_note *n,
+                        const uint8_t    *dg,
+                        size_t            dl,
+                        const uint8_t     src_wire[8],
+                        const uint8_t     target_wire[8],
+                        bool              src_member,
+                        bool              target_member,
+                        uint8_t          *out,
+                        size_t            cap) {
+    if (n->verdict != ZONE_NOT_OWN) {
+        return 0;
+    }
+    uint8_t           tw[8];
+    struct lowpan_udp u;
+    if (!zone_relay_target(n, tw) || memcmp(tw, target_wire, 8) != 0) {
+        n->verdict = ZONE_RELAY_NOT_TADO;
+        return 0;
+    }
+    if (!lowpan_parse_udp(dg, dl, &u)) { /* zone_inspect() read it as UDP */
+        n->verdict = ZONE_NOT_UDP;
+        return 0;
+    }
+    /* The source must be the L2 sender: a forwarded datagram never comes
+     * back to be forwarded again, and nothing of ours is forwarded. */
+    uint8_t sender_iid[8], src_iid[8];
+    lowpan_iid_from_wire(src_wire, sender_iid);
+    addr_iid(&u.ip.src, src_wire, src_iid);
+    if (memcmp(src_iid, sender_iid, 8) != 0) {
+        n->verdict = ZONE_NOT_SENDER;
+        return 0;
+    }
+    if (memcmp(target_wire, src_wire, 8) == 0) {
+        n->verdict = ZONE_RELAY_SELF;
+        return 0;
+    }
+    if (!n->coap) {
+        n->verdict = ZONE_NOT_COAP;
+        return 0;
+    }
+    if (n->hop_limit <= 1u) {
+        n->verdict = ZONE_RELAY_HOP;
+        return 0;
+    }
+    if (!src_member) {
+        n->verdict = ZONE_NOT_MEMBER;
+        return 0;
+    }
+    if (!target_member) {
+        n->verdict = ZONE_RELAY_NOT_MEMBER;
+        return 0;
+    }
+    if (LOWPAN_CTX0_RELAY_HDR_LEN + u.payload_len > LOWPAN_FRAME_MAX
+        || LOWPAN_CTX0_RELAY_HDR_LEN + u.payload_len > cap) {
+        n->verdict = ZONE_RELAY_TOO_LARGE;
+        return 0;
+    }
+    size_t hl = lowpan_build_udp_ctx0_relay(out,
+                                            cap,
+                                            src_iid,
+                                            target_wire,
+                                            (uint8_t)(n->hop_limit - 1u),
+                                            u.sport,
+                                            u.dport,
+                                            u.payload,
+                                            u.payload_len);
+    /* The checksum over the same two addresses is the sender's own: an
+     * inline one that differs is a damaged datagram. */
+    if (hl == 0 || (u.has_cksum && (uint16_t)(out[17] << 8 | out[18]) != u.cksum)) {
+        n->verdict = hl == 0 ? ZONE_RELAY_TOO_LARGE : ZONE_RELAY_CKSUM;
+        return 0;
+    }
+    n->verdict = ZONE_RELAY;
+    return hl;
+}
+
+void zone_hops_init(struct zone_hops *t) {
+    memset(t, 0, sizeof *t);
+}
+
+enum zone_hop_take zone_hop_take(struct zone_hops       *t,
+                                 const uint8_t           origin[8],
+                                 const uint8_t           target[8],
+                                 const struct zone_note *n,
+                                 unsigned               *slot) {
+    unsigned per_dst = 0, free_slot = ZONE_HOPS;
+    for (unsigned i = 0; i < ZONE_HOPS; i++) {
+        const struct zone_hop *h = &t->h[i];
+        if (!h->used) {
+            free_slot = free_slot < ZONE_HOPS ? free_slot : i;
+            continue;
+        }
+        if (memcmp(h->target, target, 8) != 0) {
+            continue;
+        }
+        per_dst++;
+        if (memcmp(h->origin, origin, 8) == 0 && h->type == n->type && h->code == n->code
+            && h->mid == n->mid) {
+            return ZONE_HOP_COPY;
+        }
+    }
+    if (free_slot == ZONE_HOPS || per_dst >= ZONE_HOPS_PER_DST) {
+        return ZONE_HOP_FULL;
+    }
+    struct zone_hop *h = &t->h[free_slot];
+    h->used            = true;
+    memcpy(h->origin, origin, 8);
+    memcpy(h->target, target, 8);
+    h->type = n->type;
+    h->code = n->code;
+    h->mid  = n->mid;
+    *slot   = free_slot;
+    return ZONE_HOP_NEW;
+}
+
+void zone_hop_release(struct zone_hops *t, unsigned slot) {
+    if (slot < ZONE_HOPS) {
+        t->h[slot].used = false;
+    }
+}
+
 /* --- Log line ------------------------------------------------------------- */
 static const char *const verdict_text[ZONE_VERDICT_COUNT] = {
-    [ZONE_ANSWER]       = "answer 2.04 due",
-    [ZONE_NOT_UDP]      = "not udp",
-    [ZONE_NOT_CTX0]     = "not zone plane",
-    [ZONE_NOT_OWN]      = "for another node",
-    [ZONE_NOT_SENDER]   = "source not the sender",
-    [ZONE_NOT_PORT]     = "not port 5683",
-    [ZONE_NOT_COAP]     = "no coap",
-    [ZONE_NOT_CON]      = "not con: no answer",
-    [ZONE_NOT_METHOD]   = "not put/post: no answer",
-    [ZONE_NOT_PATH]     = "not z/s z/p z/cpe: no answer",
-    [ZONE_NOT_MEMBER]   = "NOT A MEMBER: no answer",
-    [ZONE_QUEUED]       = "answer 2.04 queued as datagram",
-    [ZONE_QUEUE_FULL]   = "ANSWER DROPPED, job pool full",
-    [ZONE_NOT_PEER]     = "not the named spare: no answer",
-    [ZONE_BUILD_FAILED] = "ANSWER NOT BUILT",
+    [ZONE_ANSWER]           = "answer 2.04 due",
+    [ZONE_NOT_UDP]          = "not udp",
+    [ZONE_NOT_CTX0]         = "not zone plane",
+    [ZONE_NOT_OWN]          = "for another node",
+    [ZONE_NOT_SENDER]       = "source not the sender",
+    [ZONE_NOT_PORT]         = "not port 5683",
+    [ZONE_NOT_COAP]         = "no coap",
+    [ZONE_NOT_CON]          = "not con: no answer",
+    [ZONE_NOT_METHOD]       = "not put/post: no answer",
+    [ZONE_NOT_PATH]         = "not z/s z/p z/cpe: no answer",
+    [ZONE_NOT_MEMBER]       = "NOT A MEMBER: no answer",
+    [ZONE_QUEUED]           = "answer 2.04 queued as datagram",
+    [ZONE_QUEUE_FULL]       = "ANSWER DROPPED, job pool full",
+    [ZONE_NOT_PEER]         = "not the named spare: no answer",
+    [ZONE_BUILD_FAILED]     = "ANSWER NOT BUILT",
+    [ZONE_RELAY]            = "forward due",
+    [ZONE_RELAY_NOT_TADO]   = "for a node outside our network: not forwarded",
+    [ZONE_RELAY_SELF]       = "for the sender itself: not forwarded",
+    [ZONE_RELAY_HOP]        = "hop limit spent: not forwarded",
+    [ZONE_RELAY_NOT_MEMBER] = "for another node, NOT A MEMBER: not forwarded",
+    [ZONE_RELAY_CKSUM]      = "BAD UDP CHECKSUM: not forwarded",
+    [ZONE_RELAY_TOO_LARGE]  = "TOO LARGE for one frame: not forwarded",
+    [ZONE_RELAYED]          = "forwarded to a member as datagram",
+    [ZONE_RELAY_DUP]        = "a copy is still queued for that member: not again",
+    [ZONE_RELAY_FULL]       = "FORWARD DROPPED, hop table or job pool full",
+    [ZONE_RELAY_OFF]        = "channel-26 build: not forwarded",
 };
 
 static const char *addr_text(enum zone_addr a) {
@@ -238,7 +390,7 @@ void zone_note_text(const struct zone_note *n, char *out, size_t cap) {
                             ? verdict_text[n->verdict]
                             : "?";
     char        id[8] = "";
-    if (n->verdict == ZONE_QUEUED) {
+    if (n->verdict == ZONE_QUEUED || n->verdict == ZONE_RELAYED) {
         snprintf(id, sizeof id, " %u", (unsigned)n->answer_id);
     }
     const char *own = n->dst == ZONE_ADDR_MCAST || n->dst == ZONE_ADDR_OTHER ? ""

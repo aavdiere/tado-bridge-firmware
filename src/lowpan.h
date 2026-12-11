@@ -100,6 +100,24 @@ size_t lowpan_build_udp_ctx0(uint8_t       *out,
                              const uint8_t *payload,
                              size_t         len);
 
+/* A context-0 datagram forwarded on its second hop (#65 step 3): IPHC
+ * 7c d7 00, the hop limit inline, the source IID inline (src_iid, the
+ * original sender's), the destination IID elided (the L2 destination's,
+ * dst_wire), UDP-NHC f0, both ports and the checksum inline, the checksum
+ * over aaaa:: plus each IID (freedo tado/build_coap.go:142-191,
+ * BuildZoneRelay, which writes hop limit 63). Returns 19 + len, or 0 if it
+ * does not fit cap. Single frame only, as lowpan_build_udp_ctx0(). */
+#define LOWPAN_CTX0_RELAY_HDR_LEN 19u
+size_t lowpan_build_udp_ctx0_relay(uint8_t       *out,
+                                   size_t         cap,
+                                   const uint8_t  src_iid[8],
+                                   const uint8_t  dst_wire[8],
+                                   uint8_t        hop_limit,
+                                   uint16_t       sport,
+                                   uint16_t       dport,
+                                   const uint8_t *payload,
+                                   size_t         len);
+
 /* --- Fragmentation (RFC 4944) --------------------------------------------- */
 #define LOWPAN_FRAME_MAX  97u   /* datagram bytes one Data frame carries (MAC_DATA_MAX_DGRAM) */
 #define LOWPAN_IPV6_MAX   1280u /* devices refuse larger datagrams (freedo sixlowpan_frag.go:10) */
