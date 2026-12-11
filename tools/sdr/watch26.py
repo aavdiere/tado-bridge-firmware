@@ -28,7 +28,19 @@ Frames addressed TO the bridge, and frames at the bridge's carrier offset
 counted. A frame of ours on 26 within 20 us of a channel-16 frame and
 25 dB or more weaker is the dongle's IQ image (channel 26 mirrors 16 about
 fc) and listed, not alerted. Any other frame of ours on 26 writes a line
-"ALERT CH26 <UTC>" to the summary, kept in every later rewrite.
+"ALERT CH26 <UTC>" to the summary, kept in every later rewrite, and appends
+it to the file ALERT in --dir (created only then).
+
+Channel 16 (#65): every Enhanced ACK of ours to a Data frame, gap from the
+Data frame's CRC end to the ACK's preamble start (expected 226-234 us,
+listed when outside 225-235 us); others' ACK gaps for reference; and every
+group of our Data frames to the spare, with the wake-ups before it, a seq
+jump (our MAC seq starts at random after a boot), the time since the
+spare's first uplink we ACKed after a restart, and the spare's uplinks in
+the next 10 s. A single frame 3.5-8 s after that first uplink is tagged as
+a z/extui GET candidate (the bridge reads a member 5 s after first hearing
+it in a boot, docs/radio-runtime.md, "z/extui read and write"); the
+restart anchor is a heuristic, the bridge's RTT log decides.
 
 Pairing (P10, any device): every CRC-OK frame on channel 16 whose source
 address was not seen before on 16 in this watch (bridge and, if set, the
@@ -224,7 +236,76 @@ def analyse():
         offm = [r for r in res[26]["stock"] if abs(r["off_hz"] - br_off) <= 1500]
     res["br_off"], res["offm"] = br_off, offm
     res["new"], res["beacons"] = joiners()
+    res["c16"] = ch16_acks_downlinks()
     return res
+
+
+ACK_LO, ACK_HI = 225.0, 235.0     # our Enhanced ACK turnaround, data CRC end -> ACK preamble start: 226-234 us
+                                  # expected (225.1-239.3 us measured, #16/#18), 1 us kept for the measurement
+
+
+def ch16_acks_downlinks():
+    """Channel 16: Enhanced ACK gaps, and our Data downlinks to the spare (#65)."""
+    ok16 = [r for r in state["rows"][16] if r["ok"]]
+    T = lambda r, x: r[x] + r["seg"] * a.seg_s
+    spa = {SP, SP_S} if SP else set()
+    acks_br, acks_other, unacked_up = [], [], []
+    acked = set()
+    for i, d in enumerate(ok16):
+        if d["type"] != "data":
+            continue
+        for k in ok16[i + 1:i + 4]:
+            if T(k, "t_pre") - T(d, "t_end") > 0.002:
+                break
+            if k["type"] == "enh-ack" and k["seq"] == d["seq"]:
+                gap = (T(k, "t_pre") - T(d, "t_end")) * 1e6
+                (acks_br if k["src"] in BR_ADDR else acks_other).append((d, k, gap))
+                acked.add(id(d))
+                break
+        if d["dst"] in BR_ADDR and id(d) not in acked:
+            unacked_up.append(d)
+    # our own-seq frames (data, bcast, wake-ups of our trains carry the frame's seq):
+    # the seq starts at random after a boot (src/csl.c seq_seed_*), then steps +1..+20
+    own = [r for r in ok16 if r["src"] in BR_ADDR and r["type"] in ("data", "bcast")]
+    jumps = set()
+    for p_, r in zip(own, own[1:]):
+        if (int(r["seq"]) - int(p_["seq"])) % 256 > 24:
+            jumps.add(id(r))
+    up_sp = [r for r in ok16 if r["type"] == "data" and r["src"] in spa]
+    wk_sp = [r for r in ok16 if r["type"] == "wake-up" and r["dst"] in spa]
+    dl = [r for r in ok16 if r["type"] == "data" and r["src"] in BR_ADDR and r["dst"] in spa]
+    events, cur = [], []
+    for r in dl:
+        if cur and r["t"] - cur[-1]["t"] > 0.3:
+            events.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        events.append(cur)
+    ack_of = {id(d): g for d, k, g in acks_other}
+    acked_br = {id(d) for d, k, g in acks_br}
+    ev = []
+    for g in events:
+        t0 = g[0]["t"]
+        before = [u["t"] for u in up_sp if u["t"] < t0]
+        # restart anchor (heuristic): the spare's last uplink we left unACKed (bridge restarting),
+        # or our last own frame before the latest seq jump (the new run's first own frame), within
+        # 600 s; the spare's first uplink we ACKed after it is "first heard this boot"
+        lost = [u["t"] for u in up_sp if t0 - 600 < u["t"] < t0 and id(u) not in acked_br]
+        jt = [i for i, r in enumerate(own) if id(r) in jumps and t0 - 600 < r["t"] <= t0 + 0.001 and i > 0]
+        anchors = lost[-1:] + ([own[jt[-1] - 1]["t"]] if jt else [])
+        first_since = ([u["t"] for u in up_sp if max(anchors) < u["t"] < t0 and id(u) in acked_br]
+                       if anchors else [])
+        after = [u for u in up_sp if t0 < u["t"] <= t0 + 10]
+        ev.append(dict(g=g, jump=any(id(r) in jumps for r in g),
+                       wk=sum(1 for w in wk_sp if t0 - 1.2 <= w["t"] < t0),
+                       dt_last=(t0 - before[-1]) if before else None,
+                       dt_first=(t0 - first_since[0]) if first_since else None,
+                       first_t=first_since[0] if first_since else None,
+                       gaps=[ack_of.get(id(r)) for r in g],
+                       after=[int(u["len"]) for u in after]))
+    return dict(acks_br=acks_br, acks_other=acks_other, unacked_up=unacked_up, events=ev,
+                n_jumps=len(jumps))
 
 
 def tag(src):
@@ -323,6 +404,38 @@ def write_summary(res, note=""):
             else:
                 L.append(f"  {utc(b['t'])} beacon seq {b['seq']} to {tag(b['dst'])} gap {bb['gap']:.1f} us "
                          f"{'OK' if bb['okgap'] else 'OUT OF RANGE'}{'' if bb['to_req'] else ' (dst is not the requester)'}")
+        c = res["c16"]
+        gb = sorted(g for _, _, g in c["acks_br"])
+        bad = [(d, k, g) for d, k, g in c["acks_br"] if not ACK_LO <= g <= ACK_HI]
+        L.append(f"CH16 OUR ENHANCED ACKS (Data CRC end -> ACK preamble start, demod sync fit at 576 kS/s, "
+                 f"well under 1 us): {len(gb)}"
+                 + (f", min {gb[0]:.1f} median {gb[len(gb) // 2]:.1f} max {gb[-1]:.1f} us" if gb else "")
+                 + f"; outside 226-234 us: {sum(1 for g in gb if not 226 <= g <= 234)}"
+                 f"; ALERTABLE outside {ACK_LO:.0f}-{ACK_HI:.0f} us: {len(bad)}; frames to the bridge with no ACK of ours "
+                 f"within 2 ms: {len(c['unacked_up'])}")
+        for d, k, g in bad[:30]:
+            L.append(f"  ACK GAP OUT OF RANGE {utc(k['t'])} seq {k['seq']} gap {g:.1f} us (segment {k['seg']:03d})")
+        go = sorted(g for _, _, g in c["acks_other"])
+        L.append(f"CH16 OTHERS' ENHANCED ACKS to Data (info): {len(go)}"
+                 + (f", min {go[0]:.1f} median {go[len(go) // 2]:.1f} max {go[-1]:.1f} us" if go else ""))
+        L.append(f"CH16 OUR DATA DOWNLINKS TO THE SPARE: {len(c['events'])} groups (frames within 0.3 s); "
+                 f"bridge MAC seq jumps (boot: random seq start): {c['n_jumps']}. Per group: UTC, frames, lengths, "
+                 "seqs, spare's ACK gaps, wake-ups to the spare in the 1.2 s before, time since the spare's last "
+                 "uplink and since its first uplink we ACKed after a restart (after its last uplink we left unACKed or "
+                 "our last frame before a seq jump, within 600 s; heuristic, RTT decides), spare uplink lengths in the next 10 s")
+        for e in c["events"]:
+            g = e["g"]
+            fmt = lambda v: "-" if v is None else f"{v:.2f} s"
+            tagx = ""
+            if len(g) == 1 and e["dt_first"] is not None and 3.5 <= e["dt_first"] <= 8:
+                tagx += " EXTUI-GET CANDIDATE"
+            if e["jump"]:
+                tagx += " SEQJUMP(boot?)"
+            L.append(f"  {utc(g[0]['t'])} n {len(g)} len {[int(r['len']) for r in g]} seq {[int(r['seq']) for r in g]} "
+                     f"ack {['-' if x is None else round(x, 1) for x in e['gaps']]} wk {e['wk']} "
+                     f"since-last {fmt(e['dt_last'])} since-first {fmt(e['dt_first'])}"
+                     + (f" (at {utc(e['first_t'])})" if e["first_t"] is not None else "")
+                     + f" then {e['after']}{tagx}")
         nb = collections.Counter(bb["b"]["seg"] for bb in res["beacons"])
         nq = collections.Counter(r["seg"] for r in state["rows"][16] if r["ok"] and r["type"] == "beacon-req")
         nn = collections.Counter(j["r"]["seg"] for j in res["new"])
@@ -373,6 +486,8 @@ while True:
             if line not in seen:
                 seen.add(line)
                 alerts.append(line)
+                with open(os.path.join(D, "ALERT"), "a") as f:     # for whoever polls the folder
+                    f.write(line + "\n")
         write_summary(res)
         last_write = time.time()
     if time.time() - last_write >= 60:
