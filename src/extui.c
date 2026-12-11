@@ -510,7 +510,7 @@ bool extui_answer(const uint8_t src[8], const uint8_t *coap, size_t len, uint32_
             finish(d, now_ms);
             return true;
         }
-        enum extui_holds s, p;
+        enum extui_holds s = EXTUI_OTHER, p = EXTUI_OTHER; /* no endpoint text: write */
         bool             same =
             x.ep_sl && x.ep_pl
             && body_holds(m.payload, m.payload_len, x.ep_s, x.ep_sl, x.ep_p, x.ep_pl, &s, &p);
