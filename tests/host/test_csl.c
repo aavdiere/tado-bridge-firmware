@@ -1734,6 +1734,91 @@ static void test_seq_unconfirmed(void) {
     }
 }
 
+/* fw-reviewer M1 of #65: each queue keeps its device's index in the anchor
+ * table, so that schedule() needs no scan. The index follows the table: an
+ * entry evicted while its old device has frames queued, an anchor placed
+ * while the device's queue waits, an entry that passes to a device with
+ * frames queued. And anchors far older than the 32-bit fast paths of the
+ * guard (143 s) and of the period count (71 minutes). */
+static void test_anchor_index(void) {
+    /* X anchored, then 63 newer anchors fill the table. */
+    reset();
+    static struct device x, y;
+    add_device(&x, 0xA0, 250000, 0);
+    seq_send(&x, 1);
+    CHECK(csl_anchor_known(x.eui));
+    uint8_t eui[CSL_ANCHORS + 1][8];
+    for (unsigned i = 0; i < CSL_ANCHORS + 1u; i++) {
+        uint8_t e[8] = {(uint8_t)i, 0x02, 0x77, 0x44, 0x55, 0xC5, 0x1B, 0x00};
+        memcpy(eui[i], e, 8);
+    }
+    for (unsigned i = 0; i + 1u < CSL_ANCHORS; i++) {
+        now_us += 1000;
+        csl_anchor_store(eui[i], 0, now_us);
+    }
+    CHECK(csl_anchor_known(x.eui));
+
+    /* Two frames for X queued; then a new device takes X's entry (the
+     * least recently refreshed), with an anchor half a period off X's
+     * grid. X's frames must not use it: the first goes on the full train,
+     * and its ACK places X's anchor again (another entry, bound to X's
+     * queue while the second frame waits), so the second goes short. */
+    CHECK(csl_enqueue_data(x.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(x.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    uint64_t s   = dev_last_sample(&x, now_us);
+    uint64_t off = s + 500000u <= now_us ? s + 500000u : s - 500000u;
+    csl_anchor_store(eui[CSL_ANCHORS], 0, off);
+    CHECK(!csl_anchor_known(x.eui));
+    CHECK(csl_anchor_known(eui[CSL_ANCHORS]));
+    unsigned first = n_sent, r0 = n_reports;
+    run_until(now_us + 1500000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].id, 2);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0].attempt, 1);
+    CHECK(!reports[r0].anchored);
+    CHECK(count_class(MAC_WAKEUP, first) > 240);
+    CHECK(csl_anchor_known(x.eui));
+    first = n_sent;
+    run_until(now_us + 1500000);
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK_EQ(reports[r0 + 1].id, 3);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0 + 1].attempt, 1);
+    CHECK(reports[r0 + 1].anchored);
+    CHECK(count_class(MAC_WAKEUP, first) < 30);
+    CHECK_EQ(x.heard, 3);
+
+    /* Y has no entry when its frame is queued; its anchor is stored while
+     * the frame waits: the frame goes on that anchor's short train. */
+    reset();
+    add_device(&y, 0xB0, 640000, 0);
+    CHECK(csl_enqueue_data(y.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    uint64_t back = now_us - dev_last_sample(&y, now_us);
+    csl_anchor_store(y.eui, (uint16_t)(back / CSL_UNIT_US), now_us);
+    first = n_sent;
+    run_until(now_us + 1500000);
+    CHECK_EQ(n_reports, 1);
+    CHECK_EQ(reports[0].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[0].attempt, 1);
+    CHECK(reports[0].anchored);
+    CHECK(count_class(MAC_WAKEUP, first) < 30);
+
+    /* The anchor 75 minutes old: both slow paths, the same short train
+     * (40 ms plus 30 ppm of 4500 s each side, about 90 frames). */
+    run_until(now_us + 4500000000ull);
+    first = n_sent;
+    CHECK(csl_enqueue_data(y.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 2500000);
+    CHECK_EQ(n_reports, 2);
+    CHECK_EQ(reports[1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[1].attempt, 1);
+    CHECK(reports[1].anchored);
+    unsigned wakes = count_class(MAC_WAKEUP, first);
+    CHECK(wakes >= 2 * (40000 + 30 * 4500) / 3900 - 3 && wakes <= 2 * (40000 + 30 * 4500) / 3900 + 4);
+    CHECK_EQ(y.heard, 2);
+}
+
 /* Many devices, broadcasts and beacons, the counter round many times, and
  * devices that miss frames now and then: no device ever drops a new frame
  * (only retries of frames it took). */
@@ -1825,5 +1910,6 @@ int main(void) {
     test_seq_history_keeps();
     test_seq_unconfirmed();
     test_seq_many_devices();
+    test_anchor_index();
     return TEST_REPORT("test_csl");
 }
