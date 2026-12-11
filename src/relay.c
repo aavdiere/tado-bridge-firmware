@@ -173,13 +173,18 @@ relay_uplink(struct relay *r, const struct mac_data *d, uint32_t now, struct rel
         || !lowpan_addr_ipv6(&u.ip.src, d->src, up->ipv6) || u.payload_len < 4u) {
         return RELAY_UP_BAD;
     }
-    p->have_ports = true;
-    p->sport      = u.sport;
-    p->dport      = u.dport;
-    up->port      = u.sport;
-    up->coap      = u.payload;
-    up->coap_len  = u.payload_len;
+    up->port     = u.sport;
+    up->dport    = u.dport;
+    up->peer     = p;
+    up->coap     = u.payload;
+    up->coap_len = u.payload_len;
     return RELAY_UP_FORWARD;
+}
+
+void relay_uplink_relayed(const struct relay_uplink *up) {
+    up->peer->have_ports = true;
+    up->peer->sport      = up->port;
+    up->peer->dport      = up->dport;
 }
 
 /* --- Downlink --------------------------------------------------------------- */

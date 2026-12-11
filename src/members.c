@@ -28,8 +28,17 @@ static int find(const struct members *s, const uint8_t iid[8]) {
 }
 
 void members_heard(struct members *s, const uint8_t ipv6[16], uint32_t now_ms) {
+    uint8_t left[8];
+    (void)members_heard_left(s, ipv6, now_ms, left);
+}
+
+bool members_heard_left(struct members *s,
+                        const uint8_t   ipv6[16],
+                        uint32_t        now_ms,
+                        uint8_t         left[8]) {
+    bool gone = false;
     if (!link_local(ipv6)) {
-        return;
+        return false;
     }
     int i = find(s, ipv6 + 8);
     if (i < 0) {
@@ -48,11 +57,16 @@ void members_heard(struct members *s, const uint8_t ipv6[16], uint32_t now_ms) {
                 age  = a;
             }
         }
-        i             = (int)best;
+        i = (int)best;
+        if (s->used[best]) {
+            gone = true;
+            memcpy(left, s->iid[best], 8);
+        }
         s->used[best] = true;
         memcpy(s->iid[best], ipv6 + 8, 8);
     }
     s->heard_ms[i] = now_ms;
+    return gone;
 }
 
 bool members_has(const struct members *s, const uint8_t ipv6[16]) {

@@ -51,6 +51,15 @@ void members_init(struct members *s);
  * address is ignored. */
 void members_heard(struct members *s, const uint8_t ipv6[16], uint32_t now_ms);
 
+/* The same, and true with left set to the interface identifier of the
+ * member that had to leave the full set for ipv6, if one did (the radio
+ * task forgets its z/extui state, src/extui.h extui_forget(), fw-reviewer
+ * nit 2 of #65). */
+bool members_heard_left(struct members *s,
+                        const uint8_t   ipv6[16],
+                        uint32_t        now_ms,
+                        uint8_t         left[8]);
+
 /* ipv6 is a member (link-local, its identifier in the set). */
 bool members_has(const struct members *s, const uint8_t ipv6[16]);
 

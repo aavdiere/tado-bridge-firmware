@@ -132,6 +132,17 @@ size_t extui_build_put(uint8_t      *out,
     return w.overflow ? 0u : w.len;
 }
 
+size_t extui_build_ack(uint8_t *out, size_t cap, uint16_t mid) {
+    if (cap < EXTUI_ACK_LEN) {
+        return 0;
+    }
+    out[0] = (uint8_t)(0x40u | COAP_ACK << 4); /* Ver 1, ACK, no token (RFC 7252 3) */
+    out[1] = 0;                                /* 0.00: empty */
+    out[2] = (uint8_t)(mid >> 8);
+    out[3] = (uint8_t)mid;
+    return EXTUI_ACK_LEN;
+}
+
 static enum extui_holds holds(const uint8_t *v, size_t vl, bool seen, const char *ours, size_t ol) {
     if (!seen) {
         return EXTUI_MISSING;
@@ -208,7 +219,14 @@ struct dev {
     uint8_t  step, phase, tries;
     uint8_t  tok[EXTUI_TOKEN_LEN];
     uint16_t mid;
+    /* The Message ID of the last CON answer taken from it, and when: a
+     * copy the device sends again within EXTUI_CON_COPY_MS (our empty ACK
+     * not there yet) is late and gets our ACK again, though the next
+     * request has a new token by then. */
+    bool     con_seen;
+    uint16_t con_mid;
     uint32_t at_ms; /* PH_DUE: when; PH_WAIT: the answer's deadline */
+    uint32_t con_ms;
 };
 
 /* Log events, formatted only when the radio task logs them (extui_log_next()). */
@@ -224,12 +242,14 @@ enum ev_kind {
     EV_NOT_QUEUED,
     EV_GONE,
     EV_LATE,
+    EV_FORGOTTEN,
     EV_FULL,
 };
 struct ev {
     uint8_t  kind, slot, step, tries;
     uint8_t  code, state, meas;
     bool     gave_up;
+    bool     con; /* the answer was a CON: our empty ACK is due */
     uint16_t mid, len;
 };
 #define EV_RING 8u
@@ -246,6 +266,8 @@ static struct {
     struct extui_stats stats;
     struct ev          ring[EV_RING];
     uint8_t            ring_head, ring_n;
+    bool               full_logged;
+    uint32_t           full_log_ms; /* the last "table FULL" line */
 } x;
 
 static void ev_put(const struct ev *e) {
@@ -308,8 +330,12 @@ void extui_heard(const uint8_t wire[8], bool paired, uint32_t now_ms) {
         }
         if (!d) {
             x.stats.full++;
-            struct ev e = {.kind = EV_FULL};
-            ev_put(&e);
+            if (!x.full_logged || (uint32_t)(now_ms - x.full_log_ms) >= EXTUI_FULL_LOG_MS) {
+                x.full_logged = true;
+                x.full_log_ms = now_ms;
+                struct ev e   = {.kind = EV_FULL};
+                ev_put(&e);
+            }
             return;
         }
         memset(d, 0, sizeof *d);
@@ -328,6 +354,15 @@ void extui_heard(const uint8_t wire[8], bool paired, uint32_t now_ms) {
     }
     start_read(d, now_ms + EXTUI_PAIRED_DELAY_MS);
     ev_dev(EV_PAIRED, d);
+}
+
+void extui_forget(const uint8_t wire[8]) {
+    struct dev *d = find(wire);
+    if (d) {
+        x.stats.forgotten++;
+        ev_dev(EV_FORGOTTEN, d);
+        memset(d, 0, sizeof *d);
+    }
 }
 
 /* The exchange is over: done, or read again for a pairing meanwhile. */
@@ -443,7 +478,7 @@ void extui_queued(const struct extui_req *req, enum extui_queued q, uint32_t now
     ev_dev(EV_SENT, d);
 }
 
-void extui_report(uint16_t id, bool final, bool delivered, uint32_t now_ms) {
+void extui_report(uint16_t id, const uint8_t dst[8], bool final, bool delivered, uint32_t now_ms) {
     if (id < EXTUI_ID_FIRST || id > EXTUI_ID_LAST) {
         return;
     }
@@ -451,8 +486,10 @@ void extui_report(uint16_t id, bool final, bool delivered, uint32_t now_ms) {
     struct dev *d     = &x.dev[k / 2u];
     bool        write = (k & 1u) != 0;
     if (!d->used || d->step == STEP_DONE || d->phase != PH_QUEUED || !final
-        || write != (d->step == STEP_WRITE)) {
-        return; /* an answer came first, a MAC retry follows, or the other step's */
+        || write != (d->step == STEP_WRITE) || memcmp(d->eui, dst, 8) != 0) {
+        /* An answer came first, a MAC retry follows, the other step's, or
+         * a device forgotten since (its slot now another's). */
+        return;
     }
     if (!delivered) {
         fail_try(d, EV_NOT_DELIVERED, now_ms);
@@ -462,22 +499,39 @@ void extui_report(uint16_t id, bool final, bool delivered, uint32_t now_ms) {
     d->at_ms = now_ms + EXTUI_ANSWER_MS;
 }
 
-bool extui_answer(const uint8_t src[8], const uint8_t *coap, size_t len, uint32_t now_ms) {
+bool extui_answer(
+    const uint8_t src[8], const uint8_t *coap, size_t len, uint32_t now_ms, struct extui_ack *ack) {
+    ack->due          = false;
     struct dev     *d = find(src);
     struct coap_msg m;
     if (!d || !d->asked || !coap_parse(coap, len, &m)) {
         return false;
     }
-    bool tok_ok   = m.tkl == EXTUI_TOKEN_LEN && memcmp(m.token, d->tok, EXTUI_TOKEN_LEN) == 0;
-    bool by_mid   = (m.type == COAP_ACK && tok_ok) || (m.type == COAP_RST && m.tkl == 0);
+    bool tok_ok = m.tkl == EXTUI_TOKEN_LEN && memcmp(m.token, d->tok, EXTUI_TOKEN_LEN) == 0;
+    bool again  = m.type == COAP_CON && (m.code >> 5) >= 2u && d->con_seen && m.mid == d->con_mid
+                  && (uint32_t)(now_ms - d->con_ms) < EXTUI_CON_COPY_MS;
+    /* An empty ACK carries no token (RFC 7252 4.1, fw-reviewer L1 of #65);
+     * one with our token is taken as well. */
+    bool empty    = m.code == 0 && m.tkl == 0;
+    bool by_mid   = (m.type == COAP_ACK && (tok_ok || empty)) || (m.type == COAP_RST && m.tkl == 0);
     bool separate = (m.type == COAP_CON || m.type == COAP_NON) && (m.code >> 5) >= 2u && tok_ok;
-    if (!((by_mid && m.mid == d->mid) || separate)) {
+    if (!((by_mid && m.mid == d->mid) || separate || again)) {
         return false;
     }
-    if (!in_flight(d)) {
+    if (m.type == COAP_CON) {
+        ack->due    = true; /* copies too: the device waits for it */
+        ack->mid    = m.mid;
+        d->con_seen = true;
+        d->con_mid  = m.mid;
+        d->con_ms   = now_ms;
+    }
+    if (again || !in_flight(d)) {
         x.stats.late++;
-        struct ev e = {
-            .kind = EV_LATE, .slot = (uint8_t)(d - x.dev), .step = d->step, .mid = d->mid};
+        struct ev e = {.kind = EV_LATE,
+                       .slot = (uint8_t)(d - x.dev),
+                       .step = d->step,
+                       .mid  = d->mid,
+                       .con  = ack->due};
         ev_put(&e);
         return true;
     }
@@ -487,7 +541,8 @@ bool extui_answer(const uint8_t src[8], const uint8_t *coap, size_t len, uint32_
                    .tries = d->tries,
                    .mid   = d->mid,
                    .code  = m.code,
-                   .len   = (uint16_t)m.payload_len};
+                   .len   = (uint16_t)m.payload_len,
+                   .con   = ack->due};
     if (m.type == COAP_RST) {
         e.kind = EV_RST;
         x.stats.refused++;
@@ -556,6 +611,7 @@ bool extui_log_next(char *out, size_t cap) {
     x.ring_n--;
     char        tail[48] = "";
     const char *step     = req_text(e.step);
+    const char *con      = e.con ? " (a CON: empty ACK due)" : "";
     if (e.kind == EV_NOT_DELIVERED || e.kind == EV_NO_ANSWER || e.kind == EV_NOT_QUEUED) {
         if (e.gave_up) {
             snprintf(tail, sizeof tail, ": GAVE UP after %u tries", (unsigned)e.tries);
@@ -597,14 +653,15 @@ bool extui_log_next(char *out, size_t cap) {
                 bool same = e.state == EXTUI_OURS && e.meas == EXTUI_OURS;
                 snprintf(out,
                          cap,
-                         "device %u: answer %s to GET mid %04x, %u B: z/s %s, z/p %s: %s",
+                         "device %u: answer %s to GET mid %04x, %u B: z/s %s, z/p %s: %s%s",
                          (unsigned)e.slot,
                          c,
                          (unsigned)e.mid,
                          (unsigned)e.len,
                          holds_text(e.state),
                          holds_text(e.meas),
-                         same ? "holds our endpoints, no write" : "write due");
+                         same ? "holds our endpoints, no write" : "write due",
+                         con);
                 break;
             }
             if (e.step == STEP_READ) {
@@ -614,13 +671,14 @@ bool extui_log_next(char *out, size_t cap) {
             }
             snprintf(out,
                      cap,
-                     "device %u: answer %s to %s mid %04x, %u B: %s",
+                     "device %u: answer %s to %s mid %04x, %u B: %s%s",
                      (unsigned)e.slot,
                      c,
                      step,
                      (unsigned)e.mid,
                      (unsigned)e.len,
-                     what);
+                     what,
+                     con);
             break;
         }
         case EV_EMPTY_ACK:
@@ -659,10 +717,15 @@ bool extui_log_next(char *out, size_t cap) {
         case EV_LATE:
             snprintf(out,
                      cap,
-                     "device %u: late answer to %s mid %04x: taken, nothing done",
+                     "device %u: late answer to %s mid %04x: taken, nothing done%s",
                      (unsigned)e.slot,
                      step,
-                     (unsigned)e.mid);
+                     (unsigned)e.mid,
+                     con);
+            break;
+        case EV_FORGOTTEN:
+            snprintf(
+                out, cap, "device %u: left the member set: forgotten, slot free", (unsigned)e.slot);
             break;
         default:
             snprintf(out, cap, "table FULL (%u devices): a member not checked", EXTUI_DEVICES);

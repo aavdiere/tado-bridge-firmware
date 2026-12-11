@@ -62,9 +62,14 @@ bool devlist_take(const uint8_t ipv6[16]) {
 }
 
 /* --- Airtime of the last hour (src/link.h port), for the z/extui gate ---------- */
+/* What link_poll() sees (the z/extui requests' gate) and, unless
+ * sim_airtime_rx_us is set (not -1), what a frame's handling sees (the
+ * zone relay's gate, #65 review L4). */
 static uint32_t sim_airtime_us;
+static int64_t  sim_airtime_rx_us = -1;
+static bool     in_poll;
 uint32_t        link_port_airtime_used_us(void) {
-    return sim_airtime_us;
+    return in_poll || sim_airtime_rx_us < 0 ? sim_airtime_us : (uint32_t)sim_airtime_rx_us;
 }
 
 /* --- CSL port: counts what would go on the air ------------------------------- */
@@ -154,7 +159,9 @@ static void run_ms(uint32_t *now_ms, uint32_t ms) {
     for (uint32_t t = 0; t < ms; t++) {
         (*now_ms)++;
         now_us += 1000;
+        in_poll = true;
         link_poll(*now_ms, 12345);
+        in_poll = false;
         while (csl_step() == 0) {
         }
         if (ack_due) {
@@ -971,7 +978,7 @@ static void test_zone(uint32_t *now_ms) {
     n = zone_push(f, zdev, 0x42, COAP_CON, 0x1234, NULL);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
     zn = link_zone_note();
-    CHECK(zn != NULL && zn->verdict == ZONE_QUEUED && zn->answer_id == 0xFFF0u);
+    CHECK(zn != NULL && zn->verdict == ZONE_QUEUED && zn->answer_id == 0xFF90u);
     CHECK_EQ(link_stats()->zone_acks_queued, q0 + 1u);
     CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 1u);
     CHECK_EQ(link_uplink_peek(out, sizeof out), 0); /* not for the server */
@@ -1012,7 +1019,7 @@ static void test_zone(uint32_t *now_ms) {
     n = zone_push(f, zdev, 0x45, COAP_CON, 0x1237, own_iid);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_QUEUED
-          && link_zone_note()->answer_id == 0xFFF1u);
+          && link_zone_note()->answer_id == 0xFF91u);
     CHECK_EQ(link_stats()->zone_acks_queued, q0 + 2u);
     CHECK_EQ(link_uplink_peek(out, sizeof out), 0);
 
@@ -1321,7 +1328,8 @@ static void test_zone_relay_link(uint32_t *now_ms) {
     link_member_add(ll + 8, *now_ms);
     relay_ipv6_from_wire(mb, ll);
     link_member_add(ll + 8, *now_ms);
-    sim_airtime_us = AIRTIME_BUDGET_US;
+    sim_airtime_us    = AIRTIME_BUDGET_US;
+    sim_airtime_rx_us = 0; /* the hops' own gate (#65 review L4): open */
     struct link_stats s0 = *link_stats();
 
     /* A's push to B: forwarded, with the first hop id. */
@@ -1422,6 +1430,166 @@ static void test_zone_relay_link(uint32_t *now_ms) {
     n = ctx0_frame(f, ma, mb, 0x51, COAP_CON, COAP_PUT, 0x7200, 5683, 5683);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAYED);
+
+    /* Over half the hour's airtime: no new hop (#65 review L4), counted;
+     * at half, as before. A copy still queued stays a copy. */
+    sim_airtime_rx_us = AIRTIME_BUDGET_US / 2u + 1u;
+    n = ctx0_frame(f, ma, mb, 0x52, COAP_CON, COAP_PUT, 0x7200, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAY_DUP);
+    uint32_t over = link_stats()->zone_fwd_airtime;
+    unsigned jobs = csl_free_jobs();
+    n = ctx0_frame(f, mb, ma, 0x53, COAP_CON, COAP_PUT, 0x7300, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAY_AIRTIME);
+    CHECK_EQ(link_stats()->zone_fwd_airtime, over + 1u);
+    CHECK_EQ(csl_free_jobs(), jobs);
+    sim_airtime_rx_us = AIRTIME_BUDGET_US / 2u;
+    n = ctx0_frame(f, mb, ma, 0x54, COAP_CON, COAP_PUT, 0x7300, 5683, 5683);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAYED);
+    CHECK_EQ(link_stats()->zone_fwd_airtime, over + 1u);
+    CHECK_EQ(csl_free_jobs(), jobs - 1u);
+    sim_airtime_us    = 0;
+    sim_airtime_rx_us = -1;
+}
+
+/* fw-reviewer follow-ups of #65 through the link layer: L2, the empty ACK
+ * to a device's CON answer to our z/extui request, on air; L3, an answer
+ * to our request leaves the ports for the server's next answer alone;
+ * nit 1, the link's answer ids rotate through more than the job pool;
+ * nit 2, a member pushed out of the full set loses its z/extui entry, so
+ * the 65th device is read and the table is never full. */
+static void test_review65_link(uint32_t *now_ms) {
+    static const uint8_t xdev[8] = {0x81, 0x82, 0x83, 0x84, 0x85, 0xC5, 0x1B, 0x00};
+    static uint8_t       f[MAC_FRAME_MAX], out[RELAY_MSG_MAX], copy[MAC_FRAME_MAX], msg[RELAY_MSG_MAX];
+    static uint8_t       coap[RELAY_COAP_MAX];
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 41000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    sim_airtime_us = 0;
+    auto_ack       = xdev;
+
+    /* xdev's request to the server, from its port 40001: relayed. */
+    static const uint8_t req[] = {0x44, 0x01, 0x23, 0x45, 9, 8, 7, 6, 0xB1, 'q'};
+    uint8_t              dg[LOWPAN_FRAME_MAX];
+    size_t dl = lowpan_build_udp_ll(dg, sizeof dg, xdev, own, 40001, 5683, req, sizeof req);
+    size_t n  = mac_build_data(&key, f, MAC_FRAME_MAX, false, 0x10, own, xdev, 0x10, dg, dl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED);
+    link_uplink_pop();
+
+    /* Its z/extui read goes; the device answers with its empty ACK (4
+     * bytes, no token: #65 review L1), then the 2.05 as a CON. */
+    n_data_log = 0;
+    run_ms(now_ms, EXTUI_HEARD_DELAY_MS + 3000u);
+    size_t cl = 0;
+    CHECK(coap_sent(0, xdev, coap, &cl));
+    struct coap_msg m;
+    CHECK(coap_parse(coap, cl, &m));
+    CHECK(m.type == COAP_CON && m.code == COAP_GET);
+    uint8_t            a[200];
+    struct coap_writer w;
+    coap_begin(&w, a, sizeof a, COAP_ACK, 0, m.mid, m.token, 0);
+    CHECK_EQ(w.len, 4);
+    dev_frames(xdev, 0x20, a, w.len, *now_ms, LINK_RX_EXTUI);
+    uint8_t body[134] = {0};
+    memcpy(body, v_extui_other_body.p, v_extui_other_body.n);
+    coap_begin(&w, a, sizeof a, COAP_CON, COAP_CONTENT, 0x9001, m.token, m.tkl);
+    uint8_t cf = COAP_CF_OCTET_STREAM;
+    coap_option(&w, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    coap_payload(&w, body, sizeof body);
+    uint32_t acks = link_stats()->extui_acks_queued;
+    dev_frames(xdev, 0x21, a, w.len, *now_ms, LINK_RX_EXTUI);
+    CHECK_EQ(link_uplink_peek(out, sizeof out), 0); /* not for the server */
+    CHECK_EQ(link_stats()->extui_acks_queued, acks + 1u);
+    /* Our empty ACK on air (from 4005 to its 5683, network key), and the
+     * write, which its answer made due, behind it. */
+    n_data_log = 0;
+    run_ms(now_ms, 3000);
+    CHECK(coap_sent(0, xdev, coap, &cl));
+    CHECK_EQ(cl, 4);
+    CHECK(coap[0] == 0x60 && coap[1] == 0x00 && coap[2] == 0x90 && coap[3] == 0x01);
+    CHECK_EQ(extui_stats()->writes, 1);
+    /* Its copy of the CON (our ACK late): ACKed again, still not relayed. */
+    dev_frames(xdev, 0x23, a, w.len, *now_ms, LINK_RX_EXTUI);
+    CHECK_EQ(link_stats()->extui_acks_queued, acks + 2u);
+    CHECK_EQ(link_uplink_peek(out, sizeof out), 0);
+    run_ms(now_ms, 3000);
+
+    /* L3: the server's answer to xdev's request goes to the port of the
+     * request it got (40001), not to the port of the z/extui answer. */
+    static const uint8_t ans[] = {0x64, 0x45, 0x23, 0x45, 9, 8, 7, 6, 0xFF, 1};
+    uint8_t              ip[16];
+    relay_ipv6_from_wire(xdev, ip);
+    relay_frame_header(msg, ip, 0, sizeof ans);
+    msg[1] = (uint8_t)RELAY_DIR_DOWN;
+    memcpy(msg + RELAY_HDR_LEN, ans, sizeof ans);
+    CHECK(link_downlink_put(msg, RELAY_HDR_LEN + sizeof ans));
+    n_data_log = 0;
+    run_ms(now_ms, 3000);
+    struct lowpan_udp u;
+    CHECK(hop_sent(xdev, &u, copy, &cl));
+    CHECK_EQ(u.sport, 5683);
+    CHECK_EQ(u.dport, 40001);
+    CHECK_EQ(u.payload_len, sizeof ans);
+
+    /* Nit 1: zone answers (and these ACKs) rotate through 110 ids,
+     * 0xFF90-0xFFFD, then wrap. */
+    uint16_t first = 0, prev = 0;
+    for (unsigned i = 0; i < 112u; i++) {
+        n = zone_push(f, xdev, (uint8_t)(0x40 + i), COAP_CON, (uint16_t)(0x5000 + i), NULL);
+        CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+        const struct zone_note *zn = link_zone_note();
+        CHECK(zn && zn->verdict == ZONE_QUEUED);
+        uint16_t id = zn ? zn->answer_id : 0;
+        CHECK(id >= 0xFF90u && id <= 0xFFFDu);
+        if (i == 0) {
+            first = id;
+        } else {
+            CHECK_EQ(id, prev == 0xFFFDu ? 0xFF90u : prev + 1u);
+        }
+        prev = id;
+        if (i % 8u == 7u) {
+            run_ms(now_ms, 9000); /* sent, slots free again */
+        }
+    }
+    CHECK(first != prev);
+    run_ms(now_ms, 20000);
+
+    /* Nit 2: 64 members (the device list), then a 65th device's uplink
+     * pushes the one heard longest ago out of the set, and with it out of
+     * the z/extui table: the 65th is read, the table never full. */
+    link_init(own);
+    link_set_key(sim_pan, v_key.p, 43000, UINT32_MAX);
+    auto_ack = NULL;
+    uint8_t w64[8] = {0, 0x91, 0x92, 0x93, 0x94, 0xC5, 0x1B, 0x00};
+    char    t[EXTUI_TEXT_MAX];
+    for (unsigned i = 0; i < EXTUI_DEVICES; i++) { /* MEMBERS_MAX, src/link.c */
+        w64[0] = (uint8_t)i;
+        relay_ipv6_from_wire(w64, ip);
+        link_member_add(ip + 8, *now_ms + i);
+        /* Each one heard (any frame of a member): its read becomes due. */
+        n = zone_push(f, w64, (uint8_t)i, COAP_NON, (uint16_t)(0x6000 + i), NULL);
+        CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms + i), LINK_RX_NOT_RELAYED);
+        while (link_extui_log(t, sizeof t)) {
+        }
+    }
+    uint32_t full = extui_stats()->full, forgot = extui_stats()->forgotten;
+    w64[0] = 0xEE;
+    dl = lowpan_build_udp_ll(dg, sizeof dg, w64, own, 40001, 5683, req, sizeof req);
+    n  = mac_build_data(&key, f, MAC_FRAME_MAX, false, 0x77, own, w64, 0x77, dg, dl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms + 100u), LINK_RX_FORWARDED);
+    link_uplink_pop();
+    CHECK_EQ(extui_stats()->forgotten, forgot + 1u);
+    CHECK_EQ(extui_stats()->full, full);
+    bool saw_forgotten = false;
+    while (link_extui_log(t, sizeof t)) {
+        saw_forgotten |= strstr(t, "forgotten") != NULL;
+        CHECK(strstr(t, "FULL") == NULL);
+    }
+    CHECK(saw_forgotten);
+    auto_ack       = NULL;
     sim_airtime_us = 0;
 }
 
@@ -1611,5 +1779,6 @@ int main(void) {
     test_member_add(&now_ms);
     test_extui_link(&now_ms);
     test_zone_relay_link(&now_ms);
+    test_review65_link(&now_ms);
     return TEST_REPORT("test_link");
 }

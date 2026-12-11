@@ -71,10 +71,17 @@
  * change drops both, extui_init()) counts as not delivered after this. */
 #define EXTUI_QUEUED_MAX_MS 300000u
 #define EXTUI_BUSY_MAX      2u
-#define EXTUI_ENDPOINT_MAX  53u /* the device's limit per record value (freedo extuiMaxValue) */
-#define EXTUI_TOKEN_LEN     4u
-#define EXTUI_TAG_STATE     0x01D4u /* z/s */
-#define EXTUI_TAG_MEAS      0x01D5u /* z/p */
+/* "table FULL" is logged at most this often (counted every time). With
+ * extui_forget() for every member that leaves the set it is not expected
+ * at all (fw-reviewer nit 2 of #65). */
+#define EXTUI_FULL_LOG_MS 60000u
+/* A device's copy of a CON answer it sent us is recognised by its Message
+ * ID this long (RFC 7252 4.8.2: MAX_TRANSMIT_SPAN is 45 s). */
+#define EXTUI_CON_COPY_MS  60000u
+#define EXTUI_ENDPOINT_MAX 53u /* the device's limit per record value (freedo extuiMaxValue) */
+#define EXTUI_TOKEN_LEN    4u
+#define EXTUI_TAG_STATE    0x01D4u /* z/s */
+#define EXTUI_TAG_MEAS     0x01D5u /* z/p */
 /* The largest request: the write, 4 + 4 + 18 option bytes + 1 + 2 x (3 +
  * 30) = 93 bytes (an endpoint text is at most 30 bytes: "[aaaa::21b:" and
  * three groups of four, tests/host/test_extui.c). */
@@ -114,6 +121,13 @@ void extui_init(const uint8_t own_wire[8]);
  * to d/pair). The first of this boot, and every pairing, makes a read due. */
 void extui_heard(const uint8_t wire[8], bool paired, uint32_t now_ms);
 
+/* The device at wire is no longer a member (it left the member set,
+ * src/members.h members_heard_left()): its entry is freed, also during an
+ * exchange (its reports and answers are not taken any more), so the table
+ * never holds more devices than the member set. Heard again as a member,
+ * it is read again. */
+void extui_forget(const uint8_t wire[8]);
+
 /* A request to send. Its datagram id is the device's own, one for its read
  * and one for its write (EXTUI_ID(slot, write)), so that no other job of
  * its queue shares it: a read still queued for a MAC retry when its answer
@@ -144,15 +158,34 @@ enum extui_queued { EXTUI_Q_OK, EXTUI_Q_FAILED, EXTUI_Q_NOT_MEMBER };
 void extui_queued(const struct extui_req *req, enum extui_queued q, uint32_t now_ms);
 
 /* The coordinator's report for a datagram id in EXTUI_ID_FIRST ..
- * EXTUI_ID_LAST (final: no more MAC attempts; delivered: its Enhanced ACK
- * came). Other ids are ignored. */
-void extui_report(uint16_t id, bool final, bool delivered, uint32_t now_ms);
+ * EXTUI_ID_LAST to dst (final: no more MAC attempts; delivered: its
+ * Enhanced ACK came). Other ids, and a report for a device that no longer
+ * holds the id's slot, are ignored. */
+void extui_report(uint16_t id, const uint8_t dst[8], bool final, bool delivered, uint32_t now_ms);
+
+/* A CON from the device must be acknowledged (RFC 7252 4.2): an empty ACK
+ * with its Message ID, sent by the caller (extui_build_ack()). */
+struct extui_ack {
+    bool     due;
+    uint16_t mid;
+};
 
 /* A CoAP message from src that relay_uplink() would relay: true if it is
- * the answer to one of our requests (an ACK or RST with the request's
- * Message ID and an ACK's token, or a response with its token; also a late
- * copy after the exchange ended): taken here, not for the server. */
-bool extui_answer(const uint8_t src[8], const uint8_t *coap, size_t len, uint32_t now_ms);
+ * the answer to one of our requests: an ACK with the request's Message ID
+ * and its token, or an empty ACK (code 0.00, no token, RFC 7252 4.1; tado
+ * devices send these 4 bytes, freedo docs/PROTOCOL.md:423-425) or a Reset
+ * with that Message ID; or a response with its token (also a late copy
+ * after the exchange ended): taken here, not for the server. ack->due is
+ * set for a CON response, the separate answer that follows an empty ACK
+ * (fw-reviewer L2 of #65): without our ACK the device sends it up to four
+ * more times. */
+bool extui_answer(
+    const uint8_t src[8], const uint8_t *coap, size_t len, uint32_t now_ms, struct extui_ack *ack);
+
+/* The empty ACK (4 bytes: 60 00 and the Message ID); its length, or 0 if
+ * cap is too small. */
+#define EXTUI_ACK_LEN 4u
+size_t extui_build_ack(uint8_t *out, size_t cap, uint16_t mid);
 
 struct extui_stats {
     uint32_t reads, writes; /* requests queued */
@@ -163,6 +196,7 @@ struct extui_stats {
     uint32_t gave_up;       /* EXTUI_TRIES failed tries of one step */
     uint32_t late;          /* answers after their exchange ended */
     uint32_t full;          /* a member not taken: the table is full */
+    uint32_t forgotten;     /* entries freed: the device left the member set */
     uint32_t log_lost;      /* log events lost: the ring was full */
 };
 const struct extui_stats *extui_stats(void);

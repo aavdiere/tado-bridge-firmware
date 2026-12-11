@@ -114,18 +114,29 @@ enum relay_up {
 struct relay_uplink {
     uint8_t        ipv6[16]; /* the device */
     uint16_t       port;     /* its UDP source port */
+    uint16_t       dport;    /* and destination port (ours) */
     const uint8_t *coap; /* in d's buffer or in the reassembly buffer: use before the next call */
     size_t         coap_len;
     /* The whole datagram (reassembled if it came in fragments), likewise;
      * set for RELAY_UP_FORWARD, RELAY_UP_NOT_OURS and RELAY_UP_NOT_UDP,
      * for the zone plane and its log line (src/zone.h, #65). */
-    const uint8_t *dgram;
-    size_t         dgram_len;
+    const uint8_t     *dgram;
+    size_t             dgram_len;
+    struct relay_peer *peer; /* the device's entry, for relay_uplink_relayed() */
 };
 
 /* One decrypted unicast Data frame addressed to us. */
 enum relay_up
 relay_uplink(struct relay *r, const struct mac_data *d, uint32_t now_ms, struct relay_uplink *up);
+
+/* The RELAY_UP_FORWARD datagram up went to the server (src/link.c, the
+ * uplink queue took it): its ports are the ones the server's answers
+ * reuse (relay_downlink()). Only then: an answer to our own z/extui
+ * request (5683 to 4005), a joiner's answer to d/pair or a frame dropped
+ * for a full queue never reached the server, and its ports would be
+ * wrong for the server's next answer (fw-reviewer L3 of #65). Before the
+ * next relay_uplink(). */
+void relay_uplink_relayed(const struct relay_uplink *up);
 
 /* --- Downlink --------------------------------------------------------------- */
 enum relay_down {

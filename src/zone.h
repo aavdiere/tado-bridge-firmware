@@ -98,10 +98,11 @@ enum zone_verdict {
     ZONE_RELAY_CKSUM,      /* the inline UDP checksum is wrong */
     ZONE_RELAY_TOO_LARGE,  /* the hop does not fit one Data frame */
     /* Set by the link layer after ZONE_RELAY. */
-    ZONE_RELAYED,    /* queued with the coordinator as datagram answer_id */
-    ZONE_RELAY_DUP,  /* a copy is still queued for the destination: not again */
-    ZONE_RELAY_FULL, /* no hop slot or no job free */
-    ZONE_RELAY_OFF,  /* channel-26 build: nothing is forwarded */
+    ZONE_RELAYED,       /* queued with the coordinator as datagram answer_id */
+    ZONE_RELAY_DUP,     /* a copy is still queued for the destination: not again */
+    ZONE_RELAY_FULL,    /* no hop slot or no job free */
+    ZONE_RELAY_OFF,     /* channel-26 build: nothing is forwarded */
+    ZONE_RELAY_AIRTIME, /* over half the hour's airtime: no new hop (#65 review L4) */
     ZONE_VERDICT_COUNT,
 };
 

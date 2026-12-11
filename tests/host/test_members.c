@@ -76,12 +76,26 @@ static void test_members(void) {
     addr(a, 10);
     members_heard(&s, a, t0 + 5000u); /* 10 heard again: 11 is the oldest now */
     addr(b, 99);
-    members_heard(&s, b, t0 + 6000u);
+    /* members_heard_left() names the one that left (#65 review nit 2): a
+     * member heard again, or a new one with room, pushes nobody out. */
+    uint8_t left[8] = {0};
+    addr(a, 12);
+    CHECK(!members_heard_left(&s, a, t0 + 5500u, left));
+    CHECK(members_heard_left(&s, b, t0 + 6000u, left));
+    addr(a, 11);
+    CHECK_MEM(left, a + 8, 8);
+    CHECK(!members_heard_left(&s, b, t0 + 6001u, left));
     CHECK(members_has(&s, b));
     addr(a, 10);
     CHECK(members_has(&s, a));
     addr(a, 11);
     CHECK(!members_has(&s, a));
+    struct members e;
+    members_init(&e);
+    CHECK(!members_heard_left(&e, a, 1u, left));
+    g[7] = 1;
+    CHECK(!members_heard_left(&e, g, 1u, left)); /* not link-local: ignored */
+    g[7] = 0;
     for (uint8_t i = 2; i < MEMBERS_MAX; i++) {
         addr(a, (uint8_t)(10u + i));
         CHECK(members_has(&s, a));

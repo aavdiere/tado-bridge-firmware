@@ -346,6 +346,7 @@ static const char *const verdict_text[ZONE_VERDICT_COUNT] = {
     [ZONE_RELAY_DUP]        = "a copy is still queued for that member: not again",
     [ZONE_RELAY_FULL]       = "FORWARD DROPPED, hop table or job pool full",
     [ZONE_RELAY_OFF]        = "channel-26 build: not forwarded",
+    [ZONE_RELAY_AIRTIME]    = "OVER HALF THE AIRTIME BUDGET: not forwarded",
 };
 
 static const char *addr_text(enum zone_addr a) {

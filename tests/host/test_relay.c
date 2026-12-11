@@ -391,9 +391,29 @@ static void test_downlink(void) {
     make_uplink(dev, own, 9, dg, dl);
     struct relay_uplink up;
     CHECK_EQ(relay_uplink(&relay, &up_d, 0, &up), RELAY_UP_FORWARD);
+    CHECK_EQ(up.port, 40123);
+    CHECK_EQ(up.dport, 5683);
     coap[0] = 0x64;
     coap[1] = 0x45; /* ACK 2.05 */
     n       = make_downlink(msg, dev, 5683, coap, 30);
+    /* Its ports count only once the datagram went to the server
+     * (fw-reviewer L3 of #65): before, CoAP's port both ways. */
+    CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUED);
+    drain();
+    check_received(coap, 30, 5683, 5683);
+    relay_uplink_relayed(&up);
+    n_data = n_reports = n_delivered = 0;
+    CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUED);
+    drain();
+    check_received(coap, 30, 5683, 40123);
+    /* A later datagram that was not relayed (an answer to our own request,
+     * 5683 to 4005) leaves them as they were. */
+    dl = lowpan_build_udp_ll(dg, sizeof dg, dev, own, 5683, RELAY_PORT_BRIDGE, req, sizeof req);
+    make_uplink(dev, own, 10, dg, dl);
+    CHECK_EQ(relay_uplink(&relay, &up_d, 0, &up), RELAY_UP_FORWARD);
+    CHECK_EQ(up.port, 5683);
+    CHECK_EQ(up.dport, RELAY_PORT_BRIDGE);
+    n_data = n_reports = n_delivered = 0;
     CHECK_EQ(relay_downlink(&relay, msg, n), RELAY_DOWN_QUEUED);
     drain();
     check_received(coap, 30, 5683, 40123);

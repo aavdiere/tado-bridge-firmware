@@ -156,6 +156,7 @@ static void test_holds(void) {
 }
 
 /* --- Exchanges ---------------------------------------------------------------- */
+static struct extui_ack xack; /* extui_answer()'s: an empty ACK due */
 static uint32_t rnd_n = 0x12345678u;
 static uint32_t next_rnd(void) {
     rnd_n = rnd_n * 1103515245u + 12345u;
@@ -173,7 +174,10 @@ static size_t answer(uint8_t                *out,
     struct coap_msg m;
     CHECK(coap_parse(req->coap, req->len, &m));
     struct coap_writer w;
-    coap_begin(&w, out, cap, type, code, m.mid, m.token, type == COAP_RST ? 0 : m.tkl);
+    /* An empty message (RST, or ACK 0.00) has no token (RFC 7252 4.1): the
+     * 4 bytes tado devices send (freedo docs/PROTOCOL.md:423-425). */
+    bool empty = type == COAP_RST || (type == COAP_ACK && code == 0);
+    coap_begin(&w, out, cap, type, code, m.mid, m.token, empty ? 0 : m.tkl);
     if (bl) {
         uint8_t cf = COAP_CF_OCTET_STREAM;
         coap_option(&w, COAP_OPT_CONTENT_FORMAT, &cf, 1);
@@ -233,20 +237,20 @@ static void test_read_same(void) {
     /* More heard frames change nothing. */
     extui_heard(dev1, false, t);
     /* Its Enhanced ACK, then its answer: 2.05, our endpoints, zero after. */
-    extui_report(EXTUI_ID(r2.slot, false), true, true, t + 900u);
+    extui_report(EXTUI_ID(r2.slot, false), r2.dst, true, true, t + 900u);
     uint8_t body[134] = {0}, a[200];
     char    s[64], p[64];
     extui_endpoint(own, 's', s, sizeof s);
     extui_endpoint(own, 'p', p, sizeof p);
     body_of(body, s, p);
     size_t al = answer(a, sizeof a, &r2, COAP_ACK, COAP_CONTENT, body, sizeof body);
-    CHECK(!extui_answer(dev2, a, al, t + 950u)); /* not this device's */
-    CHECK(extui_answer(dev1, a, al, t + 950u));
+    CHECK(!extui_answer(dev2, a, al, t + 950u, &xack)); /* not this device's */
+    CHECK(extui_answer(dev1, a, al, t + 950u, &xack));
     CHECK_EQ(extui_stats()->same, 1);
     CHECK_EQ(extui_stats()->writes, 0);
     /* Nothing more for it, ever, in this boot; its copy is late. */
     CHECK(!due(t + 3600000u, true, &r));
-    CHECK(extui_answer(dev1, a, al, t + 2000u));
+    CHECK(extui_answer(dev1, a, al, t + 2000u, &xack));
     CHECK_EQ(extui_stats()->late, 1);
     CHECK(drain_log() >= 3);
 }
@@ -267,8 +271,8 @@ static void test_read_write(void) {
         answer(a, sizeof a, &r, COAP_ACK, COAP_CONTENT, v_extui_other_body.p, v_extui_other_body.n);
     /* The answer before the coordinator's report (its Enhanced ACK lost):
      * taken; the read's report after it changes nothing. */
-    CHECK(extui_answer(dev1, a, al, t + 500u));
-    extui_report(EXTUI_ID(r.slot, false), true, false, t + 4000u);
+    CHECK(extui_answer(dev1, a, al, t + 500u, &xack));
+    extui_report(EXTUI_ID(r.slot, false), r.dst, true, false, t + 4000u);
     CHECK(due(t + 600u, true, &r));
     CHECK(r.write);
     CHECK(EXTUI_ID(r.slot, true) != EXTUI_ID(r.slot, false));
@@ -279,17 +283,17 @@ static void test_read_write(void) {
     CHECK(extui_body_holds(m.payload, m.payload_len, own, &hs, &hp));
     extui_queued(&r, EXTUI_Q_OK, t + 600u);
     CHECK_EQ(extui_stats()->writes, 1);
-    extui_report(EXTUI_ID(r.slot, true), false, false, t + 2000u); /* a MAC retry follows */
-    extui_report(EXTUI_ID(r.slot, true), true, true, t + 4000u);
+    extui_report(EXTUI_ID(r.slot, true), r.dst, false, false, t + 2000u); /* a MAC retry follows */
+    extui_report(EXTUI_ID(r.slot, true), r.dst, true, true, t + 4000u);
     /* An answer with another token or Message ID is not ours. */
     al = answer(a, sizeof a, &r, COAP_ACK, COAP_CODE(2, 1), NULL, 0);
     a[4] ^= 0xFF;
-    CHECK(!extui_answer(dev1, a, al, t + 4100u));
+    CHECK(!extui_answer(dev1, a, al, t + 4100u, &xack));
     a[4] ^= 0xFF;
     a[3] ^= 0x01;
-    CHECK(!extui_answer(dev1, a, al, t + 4100u));
+    CHECK(!extui_answer(dev1, a, al, t + 4100u, &xack));
     a[3] ^= 0x01;
-    CHECK(extui_answer(dev1, a, al, t + 4100u));
+    CHECK(extui_answer(dev1, a, al, t + 4100u, &xack));
     CHECK_EQ(extui_stats()->written, 1);
     CHECK(!due(t + 100000u, true, &r));
     drain_log();
@@ -300,7 +304,7 @@ static void test_read_write(void) {
     CHECK(due(t + EXTUI_HEARD_DELAY_MS, true, &r));
     extui_queued(&r, EXTUI_Q_OK, t + EXTUI_HEARD_DELAY_MS);
     al = answer(a, sizeof a, &r, COAP_ACK, COAP_NOT_FOUND, NULL, 0);
-    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u));
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u, &xack));
     CHECK_EQ(extui_stats()->no_write, 1);
     CHECK(!due(t + 1000000u, true, &r));
     /* A write answered 4.00: refused, not tried again. */
@@ -309,11 +313,11 @@ static void test_read_write(void) {
     CHECK(due(t + EXTUI_HEARD_DELAY_MS, true, &r));
     extui_queued(&r, EXTUI_Q_OK, t + EXTUI_HEARD_DELAY_MS);
     al = answer(a, sizeof a, &r, COAP_ACK, COAP_CONTENT, NULL, 0); /* no body: missing */
-    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u));
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u, &xack));
     CHECK(due(t + EXTUI_HEARD_DELAY_MS + 200u, true, &r) && r.write);
     extui_queued(&r, EXTUI_Q_OK, t + EXTUI_HEARD_DELAY_MS + 200u);
     al = answer(a, sizeof a, &r, COAP_ACK, COAP_BAD_REQUEST, NULL, 0);
-    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 300u));
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 300u, &xack));
     CHECK_EQ(extui_stats()->refused, 1);
     CHECK(!due(t + 1000000u, true, &r));
     /* A Reset to the read: refused. */
@@ -322,7 +326,7 @@ static void test_read_write(void) {
     CHECK(due(t + EXTUI_HEARD_DELAY_MS, true, &r));
     extui_queued(&r, EXTUI_Q_OK, t + EXTUI_HEARD_DELAY_MS);
     al = answer(a, sizeof a, &r, COAP_RST, 0, NULL, 0);
-    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u));
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u, &xack));
     CHECK_EQ(extui_stats()->refused, 1);
     CHECK(!due(t + 1000000u, true, &r));
     /* An empty ACK, then the answer as a separate CON with our token. */
@@ -331,13 +335,80 @@ static void test_read_write(void) {
     CHECK(due(t + EXTUI_HEARD_DELAY_MS, true, &r));
     extui_queued(&r, EXTUI_Q_OK, t + EXTUI_HEARD_DELAY_MS);
     al = answer(a, sizeof a, &r, COAP_ACK, 0, NULL, 0);
-    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u));
+    /* The device's 4 bytes: 60 00 and our Message ID, no token (#65
+     * review L1). Another Message ID is not ours. */
+    CHECK_EQ(al, 4);
+    CHECK_EQ(a[0], 0x60);
+    CHECK_EQ(a[1], 0x00);
+    a[3] ^= 0x01;
+    CHECK(!extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u, &xack));
+    a[3] ^= 0x01;
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 100u, &xack));
+    CHECK(!xack.due);
     CHECK(!due(t + EXTUI_HEARD_DELAY_MS + 200u, true, &r));
     al =
         answer(a, sizeof a, &r, COAP_CON, COAP_CONTENT, v_extui_other_body.p, v_extui_other_body.n);
     a[2] ^= 0x55; /* its own Message ID */
-    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 3000u));
+    uint16_t con_mid = (uint16_t)(a[2] << 8 | a[3]);
+    /* With another token it is not ours. */
+    a[4] ^= 0xFF;
+    CHECK(!extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 3000u, &xack));
+    CHECK(!xack.due);
+    a[4] ^= 0xFF;
+    /* A CON: taken, and our empty ACK with its Message ID is due (#65
+     * review L2). */
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 3000u, &xack));
+    CHECK(xack.due);
+    CHECK_EQ(xack.mid, con_mid);
     CHECK(due(t + EXTUI_HEARD_DELAY_MS + 3100u, true, &r) && r.write);
+    /* Its retransmission (our ACK not there yet), after the exchange moved
+     * on to the write with a new token: late, ACKed again, not for the
+     * server; the write goes on. */
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 5000u, &xack));
+    CHECK(xack.due);
+    CHECK_EQ(xack.mid, con_mid);
+    CHECK_EQ(extui_stats()->late, 1);
+    extui_queued(&r, EXTUI_Q_OK, t + EXTUI_HEARD_DELAY_MS + 5000u);
+    CHECK_EQ(extui_stats()->writes, 1);
+    /* Another CON of the device with another Message ID and the old token:
+     * not ours. */
+    a[3] ^= 0x01;
+    CHECK(!extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 5100u, &xack));
+    CHECK(!xack.due);
+    a[3] ^= 0x01;
+    /* The same copy once EXTUI_CON_COPY_MS have passed: not ours any more. */
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 5000u + EXTUI_CON_COPY_MS - 1u, &xack));
+    CHECK(!extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 5000u + 2u * EXTUI_CON_COPY_MS, &xack));
+    CHECK(!xack.due);
+    drain_log();
+    /* The empty ACK we send. */
+    uint8_t e[8];
+    CHECK_EQ(extui_build_ack(e, sizeof e, 0xBEEFu), EXTUI_ACK_LEN);
+    CHECK(e[0] == 0x60 && e[1] == 0x00 && e[2] == 0xBE && e[3] == 0xEF);
+    CHECK_EQ(extui_build_ack(e, 3, 0xBEEFu), 0);
+    /* An empty ACK that carries our token anyway, then a NON answer: both
+     * taken, neither needs our ACK. */
+    extui_init(own);
+    extui_heard(dev2, false, t);
+    CHECK(due(t + EXTUI_HEARD_DELAY_MS, true, &r));
+    extui_queued(&r, EXTUI_Q_OK, t + EXTUI_HEARD_DELAY_MS);
+    CHECK(coap_parse(r.coap, r.len, &m));
+    struct coap_writer w;
+    coap_begin(&w, a, sizeof a, COAP_ACK, 0, m.mid, m.token, m.tkl);
+    CHECK(extui_answer(dev2, a, w.len, t + EXTUI_HEARD_DELAY_MS + 100u, &xack));
+    CHECK(!xack.due);
+    al = answer(a, sizeof a, &r, COAP_NON, COAP_NOT_FOUND, NULL, 0);
+    CHECK(extui_answer(dev2, a, al, t + EXTUI_HEARD_DELAY_MS + 3000u, &xack));
+    CHECK(!xack.due);
+    CHECK_EQ(extui_stats()->no_write, 1);
+    /* A piggybacked answer needs no ACK either. */
+    uint32_t t2 = t + EXTUI_HEARD_DELAY_MS + EXTUI_READ_GAP_MS;
+    extui_heard(dev2, true, t2);
+    CHECK(due(t2 + EXTUI_PAIRED_DELAY_MS, true, &r));
+    extui_queued(&r, EXTUI_Q_OK, t2 + EXTUI_PAIRED_DELAY_MS);
+    al = answer(a, sizeof a, &r, COAP_ACK, COAP_NOT_FOUND, NULL, 0);
+    CHECK(extui_answer(dev2, a, al, t2 + EXTUI_PAIRED_DELAY_MS + 100u, &xack));
+    CHECK(!xack.due);
     drain_log();
 }
 
@@ -352,7 +423,7 @@ static void test_retries(void) {
     t += EXTUI_HEARD_DELAY_MS;
     CHECK(due(t, true, &r));
     extui_queued(&r, EXTUI_Q_OK, t);
-    extui_report(EXTUI_ID(r.slot, false), true, true, t + 1000u);
+    extui_report(EXTUI_ID(r.slot, false), r.dst, true, true, t + 1000u);
     CHECK(!due(t + 1000u + EXTUI_ANSWER_MS - 1u, true, &r));
     t += 1000u + EXTUI_ANSWER_MS;
     CHECK(!due(t, true, &r)); /* timed out: the next try waits */
@@ -362,7 +433,7 @@ static void test_retries(void) {
     CHECK(due(t, true, &r));
     uint16_t mid2 = r.mid;
     extui_queued(&r, EXTUI_Q_OK, t);
-    extui_report(EXTUI_ID(r.slot, false), true, false, t + 9000u); /* no MAC ACK */
+    extui_report(EXTUI_ID(r.slot, false), r.dst, true, false, t + 9000u); /* no MAC ACK */
     CHECK_EQ(extui_stats()->failed_tries, 2);
     t += 9000u + EXTUI_RETRY_MS;
     CHECK(due(t, true, &r));
@@ -415,7 +486,7 @@ static void test_bounds(void) {
      * goes ahead of dev3's read (dev1's exchange is still the one). */
     uint8_t a[200];
     size_t  al = answer(a, sizeof a, &r1, COAP_ACK, COAP_CONTENT, NULL, 0);
-    CHECK(extui_answer(dev1, a, al, t));
+    CHECK(extui_answer(dev1, a, al, t, &xack));
     CHECK(due(t, true, &r3));
     CHECK_MEM(r3.dst, dev1, 8);
     CHECK(r3.write);
@@ -423,9 +494,9 @@ static void test_bounds(void) {
     /* dev1 pairs again meanwhile: read again after the write. */
     extui_heard(dev1, true, t);
     al = answer(a, sizeof a, &r3, COAP_ACK, COAP_CHANGED, NULL, 0);
-    CHECK(extui_answer(dev1, a, al, t + 100u));
+    CHECK(extui_answer(dev1, a, al, t + 100u, &xack));
     al = answer(a, sizeof a, &r2, COAP_ACK, COAP_NOT_FOUND, NULL, 0);
-    CHECK(extui_answer(dev2, a, al, t + 100u));
+    CHECK(extui_answer(dev2, a, al, t + 100u, &xack));
     /* Now dev3's read (it was due first), then dev1's again. */
     t += EXTUI_PAIRED_DELAY_MS;
     CHECK(due(t, true, &r3));
@@ -437,15 +508,54 @@ static void test_bounds(void) {
     CHECK(!r1.write);
     drain_log();
 
-    /* The table: EXTUI_DEVICES; one more is counted, and logged once. */
+    /* The table: EXTUI_DEVICES; one more is counted every time, and logged
+     * at most once a minute (#65 review nit 2). */
     extui_init(own);
     uint8_t w[8] = {0, 0, 0, 0, 0x77, 0xC5, 0x1B, 0x00};
     for (unsigned i = 0; i < EXTUI_DEVICES + 1u; i++) {
         w[0] = (uint8_t)i;
         extui_heard(w, false, t);
-        drain_log();
+        CHECK_EQ(drain_log(), 1);
     }
     CHECK_EQ(extui_stats()->full, 1);
+    extui_heard(w, false, t + EXTUI_FULL_LOG_MS - 1u);
+    CHECK_EQ(drain_log(), 0);
+    CHECK_EQ(extui_stats()->full, 2);
+    extui_heard(w, false, t + EXTUI_FULL_LOG_MS);
+    CHECK_EQ(drain_log(), 1);
+    CHECK_EQ(extui_stats()->full, 3);
+    /* A device that left the member set is forgotten: its slot takes the
+     * new one, whose read is due as for any device first heard. */
+    uint8_t gone[8];
+    memcpy(gone, w, 8);
+    gone[0] = 5;
+    extui_forget(gone);
+    CHECK_EQ(extui_stats()->forgotten, 1);
+    extui_forget(gone); /* not there any more: nothing */
+    CHECK_EQ(extui_stats()->forgotten, 1);
+    extui_heard(w, false, t);
+    CHECK_EQ(extui_stats()->full, 3);
+    CHECK_EQ(drain_log(), 2);
+    /* Forgotten during an exchange: the coordinator's report for its
+     * request is not taken for the device that has the slot now. */
+    extui_init(own);
+    extui_heard(dev1, false, t);
+    CHECK(due(t + EXTUI_HEARD_DELAY_MS, true, &r1));
+    extui_queued(&r1, EXTUI_Q_OK, t + EXTUI_HEARD_DELAY_MS);
+    extui_forget(dev1);
+    extui_heard(dev2, false, t + EXTUI_HEARD_DELAY_MS);
+    CHECK(due(t + 2u * EXTUI_HEARD_DELAY_MS + EXTUI_READ_GAP_MS, true, &r2));
+    CHECK_EQ(r2.slot, r1.slot);
+    extui_queued(&r2, EXTUI_Q_OK, t + 2u * EXTUI_HEARD_DELAY_MS + EXTUI_READ_GAP_MS);
+    unsigned f = extui_stats()->failed_tries;
+    extui_report(EXTUI_ID(r1.slot, false), r1.dst, true, false, t + 2u * EXTUI_HEARD_DELAY_MS + EXTUI_READ_GAP_MS + 1u);
+    CHECK_EQ(extui_stats()->failed_tries, f);
+    extui_report(EXTUI_ID(r2.slot, false), r2.dst, true, false, t + 2u * EXTUI_HEARD_DELAY_MS + EXTUI_READ_GAP_MS + 2u);
+    CHECK_EQ(extui_stats()->failed_tries, f + 1u);
+    /* Its late answer is not taken either: for the server. */
+    al = answer(a, sizeof a, &r1, COAP_ACK, COAP_NOT_FOUND, NULL, 0);
+    CHECK(!extui_answer(dev1, a, al, t + 2u * EXTUI_HEARD_DELAY_MS + EXTUI_READ_GAP_MS + 3u, &xack));
+    drain_log();
     /* The log ring overflows when nobody reads it; nothing breaks. */
     extui_init(own);
     for (unsigned i = 0; i < 20u; i++) {

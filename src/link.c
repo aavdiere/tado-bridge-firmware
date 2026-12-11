@@ -105,23 +105,32 @@ static uint32_t          ra_due_ms, ra_last_ms, heard_ms;
 static bool              ra_armed, ra_sent_once, heard;
 
 /* Datagram ids of the link's own frames, above the relay's (relay.h). The
- * zone answers (#65) take one of their own each, in turn, so that a failed
- * one takes no other queued with it (csl_enqueue_data()). A z/extui request
- * (#65 step 2) takes its device's own id, two per slot of src/extui.h. */
-#define ID_RA          0xFFFFu
-#define ID_DPAIR       0xFFFEu
-#define ID_ZONE_FIRST  0xFFF0u
-#define ID_ZONE_LAST   0xFFFDu
-#define ID_EXTUI_FIRST EXTUI_ID_FIRST
-#define ID_EXTUI_LAST  EXTUI_ID_LAST
+ * link's answers, a zone push's empty 2.04 (#65) and the empty ACK to a
+ * device's CON answer to our z/extui request (#65 review L2), take one of
+ * their own each, in turn, so that a failed one takes no other queued with
+ * it (csl_enqueue_data()). An id comes round again only after 110 more
+ * answers, more than the job pool holds, so two of one device's queued
+ * answers share an id only if the first waited while 110 others were
+ * queued (#65 review nit 1: 14 ids until then, fewer than the pool). A
+ * z/extui request (#65 step 2) takes its device's own id, two per slot of
+ * src/extui.h. */
+#define ID_RA           0xFFFFu
+#define ID_DPAIR        0xFFFEu
+#define ID_ANSWER_FIRST 0xFF90u
+#define ID_ANSWER_LAST  0xFFFDu
+#define ID_EXTUI_FIRST  EXTUI_ID_FIRST
+#define ID_EXTUI_LAST   EXTUI_ID_LAST
 /* Zone relay hops (#65 step 3): one id per slot of the hop table. */
 #define ID_HOP_FIRST 0xFF80u
 #define ID_HOP_LAST  (ID_HOP_FIRST + ZONE_HOPS - 1u)
 _Static_assert(ID_DPAIR > RELAY_ID_LAST, "d/pair id not used by the relay");
-_Static_assert(ID_ZONE_FIRST > RELAY_ID_LAST && ID_ZONE_LAST < ID_DPAIR, "zone ids are the link's");
+_Static_assert(ID_ANSWER_FIRST > RELAY_ID_LAST && ID_ANSWER_LAST < ID_DPAIR,
+               "answer ids are the link's");
+_Static_assert(ID_ANSWER_LAST - ID_ANSWER_FIRST + 1u > CSL_JOB_POOL,
+               "more answer ids than the job pool holds jobs");
 _Static_assert(ID_EXTUI_FIRST > RELAY_ID_LAST && ID_EXTUI_LAST < ID_HOP_FIRST,
                "z/extui ids are the link's");
-_Static_assert(ID_HOP_LAST < ID_ZONE_FIRST, "relay hop ids are the link's");
+_Static_assert(ID_HOP_LAST < ID_ANSWER_FIRST, "relay hop ids are the link's");
 _Static_assert(EXTUI_DEVICES == MEMBERS_MAX, "a z/extui slot for every member");
 
 /* z/extui requests (#65 step 2, src/extui.h) leave this many jobs free for
@@ -134,6 +143,10 @@ _Static_assert(EXTUI_DEVICES == MEMBERS_MAX, "a z/extui slot for every member");
 #define EXTUI_AIRTIME_MAX (AIRTIME_BUDGET_US / 2u)
 #define EXTUI_POLL_MS     100u
 _Static_assert(EXTUI_JOBS_SPARE + EXTUI_FRAMES_MAX < CSL_JOB_POOL, "room for a z/extui request");
+/* The zone relay (#65 step 3) starts a new hop only while the hour's
+ * airtime is at most half the budget, as the z/extui requests (#65 review
+ * L4): a hop to a device without an anchor costs a full 1 s train [I]. */
+#define ZONE_FWD_AIRTIME_MAX (AIRTIME_BUDGET_US / 2u)
 /* The millisecond clock of the last link_poll() or link_on_frame(), for the
  * coordinator's reports, which carry no time (link_on_report()). */
 static uint32_t link_ms;
@@ -151,7 +164,7 @@ static struct members members;
  * (link_zone_note()), and the next zone answer's datagram id. */
 static struct zone_note zone_last;
 static bool             zone_last_valid;
-static uint16_t         zone_next_id = ID_ZONE_FIRST;
+static uint16_t         answer_next_id = ID_ANSWER_FIRST;
 /* Zone relay hops queued and not yet reported final (#65 step 3). */
 static struct zone_hops hops;
 
@@ -177,10 +190,22 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
     link_clear_key();
 }
 
+/* ipv6 is a member from now on; a member that left the full set for it
+ * loses its z/extui state (#65 review nit 2), so the z/extui table never
+ * holds more devices than the set. */
+static void member_heard(const uint8_t ipv6[16], uint32_t now_ms) {
+    uint8_t left[8];
+    if (members_heard_left(&members, ipv6, now_ms, left)) {
+        uint8_t wire[MAC_EUI_LEN];
+        lowpan_wire_from_iid(left, wire);
+        extui_forget(wire);
+    }
+}
+
 void link_member_add(const uint8_t iid[8], uint32_t now_ms) {
     uint8_t ll[16] = {0xFE, 0x80};
     memcpy(ll + 8, iid, 8);
-    members_heard(&members, ll, now_ms);
+    member_heard(ll, now_ms);
 }
 
 static void csl_restart(uint32_t counter, uint32_t limit) {
@@ -298,11 +323,49 @@ static enum link_rx on_pairing(bool rs, uint32_t now_ms) {
     return LINK_RX_PAIRING;
 }
 
+/* The answer id just queued is used: the next answer takes the next. */
+static void answer_id_used(void) {
+    answer_next_id = answer_next_id < ID_ANSWER_LAST ? (uint16_t)(answer_next_id + 1u)
+                                                     : (uint16_t)ID_ANSWER_FIRST;
+}
+
+/* A device's CON answer to our z/extui request (the separate response
+ * after its empty ACK) gets our empty ACK (#65 review L2), else it sends
+ * it again up to four times. To the device that sent it (a member: its
+ * answer just counted as such), from the port it was sent to, to the port
+ * it came from, under the network key through the coordinator, the
+ * transmit gate and the airtime budget, like every downlink. Runs in
+ * frame_done(), after this frame's own Enhanced ACK. A channel-26 build
+ * sends no z/extui request, so it never gets here; it sends nothing
+ * either. */
+static void
+extui_ack_send(const uint8_t src[MAC_EUI_LEN], const struct relay_uplink *up, uint16_t mid) {
+#if TXGATE_NET_ON_PROTECTED
+    (void)src;
+    (void)up;
+    (void)mid;
+    stats.extui_acks_dropped++;
+#else
+    uint8_t ack[EXTUI_ACK_LEN];
+    size_t  n = extui_build_ack(ack, sizeof ack, mid);
+    if (n != 0
+        && relay_send_ll(&relay, src, up->dport, up->port, ack, n, answer_next_id)
+               == RELAY_DOWN_QUEUED) {
+        answer_id_used();
+        stats.extui_acks_queued++;
+    } else {
+        stats.extui_acks_dropped++;
+    }
+#endif
+}
+
 /* A context-0 datagram of a member for another member's own context-0
  * address (#65 step 3, src/zone.h "Relay"): forwarded to it over the air
  * as an ordinary downlink (network key, the coordinator's queue, its next
- * sample), once while a copy is in flight. Runs where zone_datagram()
- * runs: after this frame's Enhanced ACK, nothing on its path. */
+ * sample), once while a copy is in flight, and only while the hour's
+ * airtime is at most half the budget (#65 review L4). Runs where
+ * zone_datagram() runs: after this frame's Enhanced ACK, nothing on its
+ * path. */
 static void zone_forward(const struct mac_data *d, const struct relay_uplink *up, bool src_member) {
     uint8_t target[MAC_EUI_LEN] = {0};
     bool    target_member       = false;
@@ -345,6 +408,12 @@ static void zone_forward(const struct mac_data *d, const struct relay_uplink *up
             return;
         case ZONE_HOP_NEW:
             break;
+    }
+    if (link_port_airtime_used_us() > ZONE_FWD_AIRTIME_MAX) {
+        zone_hop_release(&hops, slot);
+        zone_last.verdict = ZONE_RELAY_AIRTIME;
+        stats.zone_fwd_airtime++;
+        return;
     }
     uint16_t id = (uint16_t)(ID_HOP_FIRST + slot);
     if (!csl_enqueue_data(target, hop, n, id, 0, CSL_KEY_NETWORK)) {
@@ -392,13 +461,13 @@ static void zone_datagram(const struct mac_data *d, const struct relay_uplink *u
         zone_last.verdict = ZONE_BUILD_FAILED;
         return;
     }
-    uint16_t id = zone_next_id;
+    uint16_t id = answer_next_id;
     if (!csl_enqueue_data(d->src, pkt, n, id, 0, CSL_KEY_NETWORK)) {
         zone_last.verdict = ZONE_QUEUE_FULL;
         stats.zone_acks_dropped++;
         return;
     }
-    zone_next_id        = id < ID_ZONE_LAST ? (uint16_t)(id + 1u) : (uint16_t)ID_ZONE_FIRST;
+    answer_id_used();
     zone_last.verdict   = ZONE_QUEUED;
     zone_last.answer_id = id;
     stats.zone_acks_queued++;
@@ -454,7 +523,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                     bool    hk = pair_net_key(k);
                     (void)pair_found_post(up.ipv6, hk ? k : NULL);
                     mbedtls_platform_zeroize(k, sizeof k);
-                    members_heard(&members, up.ipv6, now_ms);
+                    member_heard(up.ipv6, now_ms);
                     devlist_heard(up.ipv6, true); /* written at once (#61) */
                     extui_heard(d.src, true, now_ms);
                     return LINK_RX_PAIRED;
@@ -466,10 +535,15 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
                     break;
             }
             /* The answer to our own z/extui request (#65 step 2) is ours,
-             * not the server's. Like an uplink, it is evidence of a member. */
-            if (extui_answer(d.src, up.coap, up.coap_len, now_ms)) {
-                members_heard(&members, up.ipv6, now_ms);
+             * not the server's. Like an uplink, it is evidence of a member.
+             * A CON answer gets our empty ACK (#65 review L2). */
+            struct extui_ack xack;
+            if (extui_answer(d.src, up.coap, up.coap_len, now_ms, &xack)) {
+                member_heard(up.ipv6, now_ms);
                 devlist_heard(up.ipv6, false);
+                if (xack.due) {
+                    extui_ack_send(d.src, &up, xack.mid);
+                }
                 return LINK_RX_EXTUI;
             }
             uint8_t hdr[RELAY_HDR_LEN];
@@ -477,7 +551,10 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
             if (!msgq_put(&up_q, hdr, sizeof hdr, up.coap, up.coap_len)) {
                 return LINK_RX_DROPPED;
             }
-            members_heard(&members, up.ipv6, now_ms);
+            /* Its ports, for the server's answer (#65 review L3: only a
+             * datagram the server got). */
+            relay_uplink_relayed(&up);
+            member_heard(up.ipv6, now_ms);
             devlist_heard(up.ipv6, false); /* written within DEVLIST_GAP_MS (#61) */
             extui_heard(d.src, false, now_ms);
             return LINK_RX_FORWARDED;
@@ -808,7 +885,7 @@ void link_on_report(const struct csl_report *r) {
     if (r->id == ID_DPAIR && r->final) {
         pair_dpair_done(r->dst, r->outcome == CSL_DELIVERED);
     }
-    extui_report(r->id, r->final, r->outcome == CSL_DELIVERED, link_ms); /* its ids only */
+    extui_report(r->id, r->dst, r->final, r->outcome == CSL_DELIVERED, link_ms); /* its ids only */
     if (r->id >= ID_HOP_FIRST && r->id <= ID_HOP_LAST && r->final) {
         zone_hop_release(&hops, r->id - ID_HOP_FIRST);
         if (r->outcome == CSL_DELIVERED) {

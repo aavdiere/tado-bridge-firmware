@@ -263,22 +263,21 @@ static void log_minute(void) {
         (unsigned long)ls->zone_acks_queued,
         (unsigned long)ls->zone_acks_dropped);
     if (ls->zone_fwd_queued || ls->zone_fwd_collapsed || ls->zone_fwd_dropped
-        || ls->zone_fwd_refused) {
+        || ls->zone_fwd_refused || ls->zone_fwd_airtime) {
         LOG("link: zone relay totals: forwarded %lu (delivered %lu, failed %lu), copies not queued "
-            "again %lu, dropped (hops or jobs full) %lu, not forwarded %lu",
+            "again %lu, dropped (hops or jobs full) %lu, over airtime %lu, not forwarded %lu",
             (unsigned long)ls->zone_fwd_queued,
             (unsigned long)ls->zone_fwd_delivered,
             (unsigned long)ls->zone_fwd_failed,
             (unsigned long)ls->zone_fwd_collapsed,
             (unsigned long)ls->zone_fwd_dropped,
+            (unsigned long)ls->zone_fwd_airtime,
             (unsigned long)ls->zone_fwd_refused);
     }
     const struct extui_stats *xs = extui_stats();
-    if (xs->reads || xs->full) {
+    if (xs->reads || xs->full || xs->forgotten) {
         LOG("extui: totals: reads %lu (ours already %lu, no write %lu), writes %lu (written %lu), "
-            "refused %lu, failed tries %lu, gave up %lu, late answers %lu, table full %lu, log "
-            "lost "
-            "%lu",
+            "refused %lu, failed tries %lu, gave up %lu, late answers %lu",
             (unsigned long)xs->reads,
             (unsigned long)xs->same,
             (unsigned long)xs->no_write,
@@ -287,7 +286,12 @@ static void log_minute(void) {
             (unsigned long)xs->refused,
             (unsigned long)xs->failed_tries,
             (unsigned long)xs->gave_up,
-            (unsigned long)xs->late,
+            (unsigned long)xs->late);
+        LOG("extui: totals: acks to CON answers %lu (not queued %lu), forgotten (left the member "
+            "set) %lu, table full %lu, log lost %lu",
+            (unsigned long)ls->extui_acks_queued,
+            (unsigned long)ls->extui_acks_dropped,
+            (unsigned long)xs->forgotten,
             (unsigned long)xs->full,
             (unsigned long)xs->log_lost);
     }
