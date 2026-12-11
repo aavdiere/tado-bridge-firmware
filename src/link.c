@@ -298,13 +298,6 @@ static enum link_rx on_pairing(bool rs, uint32_t now_ms) {
     return LINK_RX_PAIRING;
 }
 
-/* A datagram of a device that is not relayed (#65, src/zone.h): described
- * for the log line, and a zone push to our own context-0 address answered
- * with an empty 2.04. Runs in frame_done() (src/radio_rx.c), after the
- * Enhanced ACK of this frame went out from the CRC-OK interrupt: nothing
- * here is on that path or delays it. The answer is an ordinary downlink:
- * queued with the coordinator, which sends it on the device's next sample
- * behind a wake-up train, through the transmit gate like every frame. */
 /* A context-0 datagram of a member for another member's own context-0
  * address (#65 step 3, src/zone.h "Relay"): forwarded to it over the air
  * as an ordinary downlink (network key, the coordinator's queue, its next
@@ -366,6 +359,13 @@ static void zone_forward(const struct mac_data *d, const struct relay_uplink *up
 #endif
 }
 
+/* A datagram of a device that is not relayed (#65, src/zone.h): described
+ * for the log line, and a zone push to our own context-0 address answered
+ * with an empty 2.04. Runs in frame_done() (src/radio_rx.c), after the
+ * Enhanced ACK of this frame went out from the CRC-OK interrupt: nothing
+ * here is on that path or delays it. The answer is an ordinary downlink:
+ * queued with the coordinator, which sends it on the device's next sample
+ * behind a wake-up train, through the transmit gate like every frame. */
 static void zone_datagram(const struct mac_data *d, const struct relay_uplink *up) {
     uint8_t ll[16];
     relay_ipv6_from_wire(d->src, ll);
