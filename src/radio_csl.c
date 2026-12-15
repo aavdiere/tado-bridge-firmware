@@ -264,6 +264,15 @@ static const char *const outcome_name[] = {
  * log, only the MAC seq and our own datagram id. */
 void csl_port_report(const struct csl_report *r) {
     link_on_report(r);
+    /* The anchor error (S2-1, #68): worked out by the coordinator in this
+     * task from the ACK's stamp and phase; nothing on the interrupt's path. */
+    if (r->anchor.kind == CSL_AERR_OK) {
+        anchor_err_add(&radio_aerr, r->anchor.slot, r->anchor.err_us, r->anchor.age_ms);
+    } else if (r->anchor.kind == CSL_AERR_NO_STAMP) {
+        radio_aerr.no_stamp += radio_aerr.no_stamp < UINT16_MAX;
+    } else if (r->anchor.kind == CSL_AERR_FIRST) {
+        radio_aerr.first += radio_aerr.first < UINT16_MAX;
+    }
     if (r->outcome == CSL_NO_AIRTIME) {
         COUNT(air_expired);
     }

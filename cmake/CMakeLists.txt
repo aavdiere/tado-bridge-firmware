@@ -421,6 +421,7 @@ add_executable(${BINARY}
     ../src/lowpan.c
     ../src/txgate.c
     ../src/csl.c
+    ../src/anchor_err.c
     ../src/msgq.c
     ../src/relay.c
     ../src/link.c

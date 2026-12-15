@@ -91,6 +91,7 @@
 #include "radio_internal.h"
 
 #include "airtime.h"
+#include "anchor_err.h"
 #include "cc110l.h"
 #include "csl.h"
 #include "devlist.h"
@@ -162,19 +163,23 @@ uint64_t now64(void) {
 }
 
 /* --- Counters (struct counters, COUNT(): src/radio_internal.h) -------------- */
-struct counters radio_minute, radio_total;
+struct counters          radio_minute, radio_total;
+struct anchor_err_minute radio_aerr;
 
 /* The minute report, spread over the minute (src/minute_slots.h; owner decision
  * 2026-12-15, the 1 KB RTT buffer drops a burst). minute_begin() takes the
  * minute's counters and clears them, so every 60 s figure covers the same
  * 60 s however late its step is written; totals are read when their step runs.
  * One step is at most two lines. Radio task, in quiet(). */
-#define MINUTE_STEPS 7u
-static struct counters       snap;
-static struct freqoff_report snap_fr;
-static bool                  snap_rssi_seen;
-static int                   snap_rssi_x2;
-static struct minute_slots   slots;
+#define MINUTE_STEPS 9u
+_Static_assert((MINUTE_STEPS * MINUTE_SLOT_MS) < 60000u, "the report ends within its minute");
+static struct counters          snap;
+static struct anchor_err_minute snap_aerr; /* S2-1 (#68) */
+static unsigned                 snap_aerr_pos;
+static struct freqoff_report    snap_fr;
+static bool                     snap_rssi_seen;
+static int                      snap_rssi_x2;
+static struct minute_slots      slots;
 
 static void minute_begin(TickType_t now) {
     snap           = radio_minute;
@@ -183,6 +188,10 @@ static void minute_begin(TickType_t now) {
     snap_rssi_x2   = lbt_rssi_max_x2;
     lbt_rssi_seen  = false;
     freqoff_report(&radio_fo, &snap_fr); /* starts the next freqoff minute */
+    snap_aerr     = radio_aerr;
+    radio_aerr    = (struct anchor_err_minute){0};
+    snap_aerr_pos = 0;
+    anchor_err_sort(&snap_aerr); /* at most 48 samples */
     minute_slots_begin(&slots, (uint32_t)now, MINUTE_STEPS);
 }
 
@@ -362,6 +371,16 @@ static void minute_step(unsigned step) {
                 (unsigned long)ps->dpair_delivered,
                 (unsigned long)ps->dpair_failed,
                 (unsigned long)ls->beacons_airtime);
+        }
+    }
+    if (step == 7 || step == 8) {
+        /* The anchor error (S2-1, #68): up to four lines, two a step; the
+         * fourth counts the devices it could not show. */
+        static char l[ANCHOR_ERR_LINE_MAX + 1u]; /* radio task only; off its stack */
+        for (unsigned k = 0; k < 2u; k++) {
+            if (anchor_err_line(&snap_aerr, &snap_aerr_pos, step == 8 && k == 1u, l)) {
+                LOG("%s", l);
+            }
         }
     }
 }

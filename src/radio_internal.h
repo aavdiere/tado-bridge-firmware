@@ -6,6 +6,7 @@
 #ifndef RADIO_INTERNAL_H
 #define RADIO_INTERNAL_H
 
+#include "anchor_err.h"
 #include "freqoff.h"
 
 #include "FreeRTOS.h"
@@ -65,6 +66,11 @@ struct counters {
 };
 /* This minute's (cleared by the minute log) and since boot. */
 extern struct counters radio_minute, radio_total;
+
+/* The anchor errors of this minute's Enhanced ACKs (S2-1, #68,
+ * src/anchor_err.h): fed by csl_port_report() (src/radio_csl.c), taken and
+ * cleared by the minute log (src/radio.c). */
+extern struct anchor_err_minute radio_aerr;
 
 #define COUNT(field)          \
     do {                      \
