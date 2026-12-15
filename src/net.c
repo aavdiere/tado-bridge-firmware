@@ -13,6 +13,7 @@
 #include "identity.h"
 #include "link.h"
 #include "log.h"
+#include "minute_slots.h"
 #include "rng.h"
 #include "session.h"
 #include "watchdog.h"
@@ -403,41 +404,63 @@ static void address_check(void) {
 }
 
 /* --- Counters -------------------------------------------------------------- */
-static void log_minute(void) {
-    LOG("eth: 60 s: rx ok %lu, bad %lu (crc %lu, runt %lu), own %lu, overflow %lu, no pbuf %lu; "
-        "tx ok %lu, err %lu, late-col retry %lu, busy %lu, drop %lu",
-        (unsigned long)minute.rx_ok,
-        (unsigned long)minute.rx_bad,
-        (unsigned long)minute.rx_crc,
-        (unsigned long)minute.rx_runt,
-        (unsigned long)minute.rx_own,
-        (unsigned long)minute.rx_overflow,
-        (unsigned long)minute.rx_nomem,
-        (unsigned long)minute.tx_ok,
-        (unsigned long)minute.tx_err,
-        (unsigned long)minute.tx_retry,
-        (unsigned long)minute.tx_busy,
-        (unsigned long)minute.tx_drop);
-    LOG("eth: 60 s: link %s, link irq %lu, reinit %lu, int storm %lu; total rx ok %lu, tx ok %lu, "
-        "tx err %lu",
-        link_up ? "up" : "down",
-        (unsigned long)minute.link_irq,
-        (unsigned long)minute.reinit,
-        (unsigned long)minute.storm,
-        (unsigned long)total.rx_ok,
-        (unsigned long)total.tx_ok,
-        (unsigned long)total.tx_err);
-    /* The _r forms: ipaddr_ntoa() returns one shared static buffer. */
-    char ip[16] = "none", srv[16] = "unresolved";
-    if (have_addr) {
-        ip4addr_ntoa_r(netif_ip4_addr(&eth), ip, sizeof ip);
-    }
-    if (dns_state == DNS_DONE) {
-        ipaddr_ntoa_r(&server_ip, srv, sizeof srv);
-    }
-    LOG("ip: 60 s: address %s, server %s is %s", ip, NET_SERVER_HOST, srv);
-    session_log_minute();
+/* The minute report, spread over the minute (src/minute_slots.h; owner decision
+ * 2026-12-15, the 1 KB RTT buffer drops a burst): three steps, 4 s apart.
+ * minute_begin() takes the minute's counters and clears them, so the 60 s
+ * figures cover one minute however late a step is written; totals, the link
+ * and the address are read when their step runs. The session's own counters
+ * are cleared by its step (each event is counted once; its 60 s runs from
+ * one step to the next). Net task. */
+#define MINUTE_STEPS 3u
+static struct counters     snap;
+static struct minute_slots slots;
+
+static void minute_begin(TickType_t now) {
+    snap   = minute;
     minute = (struct counters){0};
+    minute_slots_begin(&slots, (uint32_t)now, MINUTE_STEPS);
+}
+
+static void minute_step(unsigned step) {
+    if (step == 0) {
+        LOG("eth: 60 s: rx ok %lu, bad %lu (crc %lu, runt %lu), own %lu, overflow %lu, no pbuf "
+            "%lu; "
+            "tx ok %lu, err %lu, late-col retry %lu, busy %lu, drop %lu",
+            (unsigned long)snap.rx_ok,
+            (unsigned long)snap.rx_bad,
+            (unsigned long)snap.rx_crc,
+            (unsigned long)snap.rx_runt,
+            (unsigned long)snap.rx_own,
+            (unsigned long)snap.rx_overflow,
+            (unsigned long)snap.rx_nomem,
+            (unsigned long)snap.tx_ok,
+            (unsigned long)snap.tx_err,
+            (unsigned long)snap.tx_retry,
+            (unsigned long)snap.tx_busy,
+            (unsigned long)snap.tx_drop);
+        LOG("eth: 60 s: link %s, link irq %lu, reinit %lu, int storm %lu; total rx ok %lu, tx ok "
+            "%lu, "
+            "tx err %lu",
+            link_up ? "up" : "down",
+            (unsigned long)snap.link_irq,
+            (unsigned long)snap.reinit,
+            (unsigned long)snap.storm,
+            (unsigned long)total.rx_ok,
+            (unsigned long)total.tx_ok,
+            (unsigned long)total.tx_err);
+    } else if (step == 1) {
+        /* The _r forms: ipaddr_ntoa() returns one shared static buffer. */
+        char ip[16] = "none", srv[16] = "unresolved";
+        if (have_addr) {
+            ip4addr_ntoa_r(netif_ip4_addr(&eth), ip, sizeof ip);
+        }
+        if (dns_state == DNS_DONE) {
+            ipaddr_ntoa_r(&server_ip, srv, sizeof srv);
+        }
+        LOG("ip: 60 s: address %s, server %s is %s", ip, NET_SERVER_HOST, srv);
+    } else {
+        session_log_minute();
+    }
 }
 
 void net_task_run(void) {
@@ -531,7 +554,11 @@ void net_task_run(void) {
         TickType_t now = xTaskGetTickCount();
         if ((int32_t)(now - next_stats) >= 0) {
             next_stats = now + pdMS_TO_TICKS(STATS_PERIOD_MS);
-            log_minute();
+            minute_begin(now);
+        }
+        int step = minute_slots_next(&slots, (uint32_t)now);
+        if (step >= 0) {
+            minute_step((unsigned)step);
         }
     }
 }

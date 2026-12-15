@@ -102,6 +102,7 @@
 #include "link.h"
 #include "log.h"
 #include "mac.h"
+#include "minute_slots.h"
 #include "mx25r.h"
 #include "network.h"
 #include "pair.h"
@@ -163,166 +164,209 @@ uint64_t now64(void) {
 /* --- Counters (struct counters, COUNT(): src/radio_internal.h) -------------- */
 struct counters radio_minute, radio_total;
 
-static void log_minute(void) {
-    LOG("radio: 60 s: frames %lu (crc ok %lu, bad %lu, wake %lu), overflow %lu, bad len %lu, stale "
-        "%lu, "
-        "rearm %lu, reinit %lu, spi err %lu, status glitch %lu, irq storm %lu",
-        (unsigned long)radio_minute.frames,
-        (unsigned long)radio_minute.crc_ok,
-        (unsigned long)radio_minute.crc_bad,
-        (unsigned long)radio_minute.wake,
-        (unsigned long)radio_minute.overflow,
-        (unsigned long)radio_minute.bad_len,
-        (unsigned long)radio_minute.stale,
-        (unsigned long)radio_minute.rearm,
-        (unsigned long)radio_minute.reinit,
-        (unsigned long)radio_minute.spi_err,
-        (unsigned long)radio_minute.status_glitch,
-        (unsigned long)radio_minute.storm);
-    LOG("flash: 60 s: JEDEC ID ok %lu, mismatch %lu (%lu during a frame); total frames %lu, "
-        "flash mismatches %lu",
-        (unsigned long)radio_minute.flash_ok,
-        (unsigned long)radio_minute.flash_bad,
-        (unsigned long)radio_minute.flash_in_frame,
-        (unsigned long)radio_total.frames,
-        (unsigned long)radio_total.flash_bad);
-    const struct mx25r_stats *fs = mx25r_stats();
-    LOG("flash: 60 s: radio served %lu times during flash work, frames %lu, acks %lu; totals: "
-        "cycles %lu (longest %lu us), held %lu (longest %lu us, gave up %lu)",
-        (unsigned long)radio_minute.flash_serve,
-        (unsigned long)radio_minute.flash_frames,
-        (unsigned long)radio_minute.flash_acks,
-        (unsigned long)fs->cycles,
-        (unsigned long)fs->cycle_max,
-        (unsigned long)fs->held,
-        (unsigned long)fs->held_max,
-        (unsigned long)fs->gave_up);
-    struct freqoff_report fr;
-    freqoff_report(&radio_fo, &fr);
-    LOG("radio: 60 s: freqest in packet %lu, none %lu (stale sample dropped %lu), sync rssi "
-        "differs %lu; our network %lu frames, mean %+ld Hz (%d..%d)",
-        (unsigned long)radio_minute.fe_pkt,
-        (unsigned long)radio_minute.fe_none,
-        (unsigned long)radio_minute.fe_stale,
-        (unsigned long)radio_minute.fe_rssi_diff,
-        (unsigned long)fr.minute_n,
-        (long)fr.minute_mean_hz,
-        fr.minute_min,
-        fr.minute_max);
-    if (fr.verdict == FREQOFF_WARN || fr.verdict == FREQOFF_BACK) {
-        char k[12];
-        /* kHz in tenths, rounded half away from zero; |mean| <= 203125 Hz. */
-        int32_t x10 = (fr.window_mean_hz + (fr.window_mean_hz < 0 ? -50 : 50)) / 100;
-        LOG("radio: frequency offset %s: devices average %s%s kHz from us over %lu frames "
-            "(limit %u.%u kHz)%s",
-            fr.verdict == FREQOFF_WARN ? "warning" : "back within limit",
-            x10 > 0 ? "+" : "",
-            tenths(k, sizeof k, x10),
-            (unsigned long)fr.window_n,
-            FREQOFF_LIMIT_HZ / 1000u,
-            FREQOFF_LIMIT_HZ % 1000u / 100u,
-            fr.verdict == FREQOFF_WARN ? "; check the crystal (#11)" : "");
-    }
+/* The minute report, spread over the minute (src/minute_slots.h; owner decision
+ * 2026-12-15, the 1 KB RTT buffer drops a burst). minute_begin() takes the
+ * minute's counters and clears them, so every 60 s figure covers the same
+ * 60 s however late its step is written; totals are read when their step runs.
+ * One step is at most two lines. Radio task, in quiet(). */
+#define MINUTE_STEPS 7u
+static struct counters       snap;
+static struct freqoff_report snap_fr;
+static bool                  snap_rssi_seen;
+static int                   snap_rssi_x2;
+static struct minute_slots   slots;
+
+static void minute_begin(TickType_t now) {
+    snap           = radio_minute;
+    radio_minute   = (struct counters){0};
+    snap_rssi_seen = lbt_rssi_seen;
+    snap_rssi_x2   = lbt_rssi_max_x2;
+    lbt_rssi_seen  = false;
+    freqoff_report(&radio_fo, &snap_fr); /* starts the next freqoff minute */
+    minute_slots_begin(&slots, (uint32_t)now, MINUTE_STEPS);
+}
+
+static void minute_step(unsigned step) {
     const struct link_stats *ls = link_stats();
-    /* Two lines: one log line holds 191 characters (src/log.c). */
-    LOG("link: 60 s: acks prepared %lu sent %lu too late %lu, tx frames %lu fail %lu refused %lu "
-        "(no pll lock %lu)",
-        (unsigned long)radio_minute.ack_prepared,
-        (unsigned long)radio_minute.ack_sent,
-        (unsigned long)radio_minute.ack_late,
-        (unsigned long)radio_minute.tx_frames,
-        (unsigned long)radio_minute.tx_fail,
-        (unsigned long)radio_minute.tx_refused,
-        (unsigned long)radio_minute.tx_no_lock);
-    LOG("link: airtime last hour %lu ms of %lu ms; 60 s: refused for airtime %lu frames, %lu acks; "
-        "acks failed %lu (re-armed %lu)",
-        (unsigned long)(cc110l_airtime_used_us() / 1000u),
-        (unsigned long)(AIRTIME_BUDGET_US / 1000u),
-        (unsigned long)radio_minute.tx_duty,
-        (unsigned long)radio_minute.ack_duty,
-        (unsigned long)acks_failed,
-        (unsigned long)radio_minute.ack_rearm);
-    {
-        char r[12];
-        LOG("link: 60 s: listens busy by rssi %lu (threshold %d dBm), highest listen rssi %s%s",
-            (unsigned long)radio_minute.lbt_rssi_busy,
-            LBT_RSSI_BUSY_DBM,
-            lbt_rssi_seen ? half_db(r, sizeof r, lbt_rssi_max_x2) : "none",
-            lbt_rssi_seen ? " dBm" : "");
-        lbt_rssi_seen = false;
+    if (step == 0) {
+        LOG("radio: 60 s: frames %lu (crc ok %lu, bad %lu, wake %lu), overflow %lu, bad len %lu, "
+            "stale "
+            "%lu, "
+            "rearm %lu, reinit %lu, spi err %lu, status glitch %lu, irq storm %lu",
+            (unsigned long)snap.frames,
+            (unsigned long)snap.crc_ok,
+            (unsigned long)snap.crc_bad,
+            (unsigned long)snap.wake,
+            (unsigned long)snap.overflow,
+            (unsigned long)snap.bad_len,
+            (unsigned long)snap.stale,
+            (unsigned long)snap.rearm,
+            (unsigned long)snap.reinit,
+            (unsigned long)snap.spi_err,
+            (unsigned long)snap.status_glitch,
+            (unsigned long)snap.storm);
+        LOG("flash: 60 s: JEDEC ID ok %lu, mismatch %lu (%lu during a frame); total frames %lu, "
+            "flash mismatches %lu",
+            (unsigned long)snap.flash_ok,
+            (unsigned long)snap.flash_bad,
+            (unsigned long)snap.flash_in_frame,
+            (unsigned long)radio_total.frames,
+            (unsigned long)radio_total.flash_bad);
     }
-    LOG("link: totals: to server %lu, dup %lu, mic fail %lu, dropped %lu, downlinks %lu refused "
-        "%lu, RA %lu, zone acks %lu dropped %lu",
-        (unsigned long)ls->rx[LINK_RX_FORWARDED],
-        (unsigned long)ls->rx[LINK_RX_DUPLICATE],
-        (unsigned long)ls->rx[LINK_RX_MIC_FAIL],
-        (unsigned long)ls->rx[LINK_RX_DROPPED],
-        (unsigned long)ls->down_queued,
-        (unsigned long)(ls->down_refused + ls->down_full),
-        (unsigned long)ls->ra_queued,
-        (unsigned long)ls->zone_acks_queued,
-        (unsigned long)ls->zone_acks_dropped);
-    if (ls->zone_fwd_queued || ls->zone_fwd_collapsed || ls->zone_fwd_dropped
-        || ls->zone_fwd_refused || ls->zone_fwd_airtime) {
-        LOG("link: zone relay totals: forwarded %lu (delivered %lu, failed %lu), copies not queued "
-            "again %lu, dropped (hops or jobs full) %lu, over airtime %lu, not forwarded %lu",
-            (unsigned long)ls->zone_fwd_queued,
-            (unsigned long)ls->zone_fwd_delivered,
-            (unsigned long)ls->zone_fwd_failed,
-            (unsigned long)ls->zone_fwd_collapsed,
-            (unsigned long)ls->zone_fwd_dropped,
-            (unsigned long)ls->zone_fwd_airtime,
-            (unsigned long)ls->zone_fwd_refused);
+    if (step == 1) {
+        const struct mx25r_stats *fs = mx25r_stats();
+        LOG("flash: 60 s: radio served %lu times during flash work, frames %lu, acks %lu; totals: "
+            "cycles %lu (longest %lu us), held %lu (longest %lu us, gave up %lu)",
+            (unsigned long)snap.flash_serve,
+            (unsigned long)snap.flash_frames,
+            (unsigned long)snap.flash_acks,
+            (unsigned long)fs->cycles,
+            (unsigned long)fs->cycle_max,
+            (unsigned long)fs->held,
+            (unsigned long)fs->held_max,
+            (unsigned long)fs->gave_up);
+        LOG("radio: 60 s: freqest in packet %lu, none %lu (stale sample dropped %lu), sync rssi "
+            "differs %lu; our network %lu frames, mean %+ld Hz (%d..%d)",
+            (unsigned long)snap.fe_pkt,
+            (unsigned long)snap.fe_none,
+            (unsigned long)snap.fe_stale,
+            (unsigned long)snap.fe_rssi_diff,
+            (unsigned long)snap_fr.minute_n,
+            (long)snap_fr.minute_mean_hz,
+            snap_fr.minute_min,
+            snap_fr.minute_max);
     }
-    const struct extui_stats *xs = extui_stats();
-    if (xs->reads || xs->full || xs->forgotten) {
-        LOG("extui: totals: reads %lu (ours already %lu, no write %lu), writes %lu (written %lu), "
-            "refused %lu, failed tries %lu, gave up %lu, late answers %lu",
-            (unsigned long)xs->reads,
-            (unsigned long)xs->same,
-            (unsigned long)xs->no_write,
-            (unsigned long)xs->writes,
-            (unsigned long)xs->written,
-            (unsigned long)xs->refused,
-            (unsigned long)xs->failed_tries,
-            (unsigned long)xs->gave_up,
-            (unsigned long)xs->late);
-        LOG("extui: totals: acks to CON answers %lu (not queued %lu), forgotten (left the member "
-            "set) %lu, table full %lu, log lost %lu",
-            (unsigned long)ls->extui_acks_queued,
-            (unsigned long)ls->extui_acks_dropped,
-            (unsigned long)xs->forgotten,
-            (unsigned long)xs->full,
-            (unsigned long)xs->log_lost);
+    if (step == 2) {
+        if (snap_fr.verdict == FREQOFF_WARN || snap_fr.verdict == FREQOFF_BACK) {
+            char k[12];
+            /* kHz in tenths, rounded half away from zero; |mean| <= 203125 Hz. */
+            int32_t x10 = (snap_fr.window_mean_hz + (snap_fr.window_mean_hz < 0 ? -50 : 50)) / 100;
+            LOG("radio: frequency offset %s: devices average %s%s kHz from us over %lu frames "
+                "(limit %u.%u kHz)%s",
+                snap_fr.verdict == FREQOFF_WARN ? "warning" : "back within limit",
+                x10 > 0 ? "+" : "",
+                tenths(k, sizeof k, x10),
+                (unsigned long)snap_fr.window_n,
+                FREQOFF_LIMIT_HZ / 1000u,
+                FREQOFF_LIMIT_HZ % 1000u / 100u,
+                snap_fr.verdict == FREQOFF_WARN ? "; check the crystal (#11)" : "");
+        }
+        /* Two lines: one log line holds 191 characters (src/log.c). */
+        LOG("link: 60 s: acks prepared %lu sent %lu too late %lu, tx frames %lu fail %lu refused "
+            "%lu "
+            "(no pll lock %lu)",
+            (unsigned long)snap.ack_prepared,
+            (unsigned long)snap.ack_sent,
+            (unsigned long)snap.ack_late,
+            (unsigned long)snap.tx_frames,
+            (unsigned long)snap.tx_fail,
+            (unsigned long)snap.tx_refused,
+            (unsigned long)snap.tx_no_lock);
     }
-    const struct pair_stats *ps = pair_stats();
-    if (ps->windows) {
-        LOG("pair: 60 s: beacons sent %lu, not sent: end not live %lu, busy %lu, late %lu, window "
-            "closed %lu, failed %lu; totals: requests answered %lu, not answered: another exchange "
-            "on %lu, device list full %lu, beacons of the exchange used %lu, not the named device "
-            "%lu",
-            (unsigned long)radio_minute.beacon_sent,
-            (unsigned long)radio_minute.beacon_no_stamp,
-            (unsigned long)radio_minute.beacon_busy,
-            (unsigned long)radio_minute.beacon_late,
-            (unsigned long)radio_minute.beacon_closed,
-            (unsigned long)radio_minute.beacon_fail,
-            (unsigned long)ps->req[PAIR_REQ_OK],
-            (unsigned long)ps->req[PAIR_REQ_BUSY],
-            (unsigned long)ps->req[PAIR_REQ_FULL],
-            (unsigned long)ps->req[PAIR_REQ_LIMIT],
-            (unsigned long)ps->req[PAIR_REQ_NOT_TARGET]);
-        LOG("pair: totals: windows %lu, paired %lu, joiner frames %lu, RA pairs %lu, d/pair sent "
-            "%lu delivered %lu failed %lu",
-            (unsigned long)ps->windows,
-            (unsigned long)ps->paired,
-            (unsigned long)ps->joiner_frames,
-            (unsigned long)ps->ra_pairs,
-            (unsigned long)ps->dpair_sent,
-            (unsigned long)ps->dpair_delivered,
-            (unsigned long)ps->dpair_failed);
+    if (step == 3) {
+        LOG("link: airtime last hour %lu ms of %lu ms; 60 s: refused for airtime %lu frames, %lu "
+            "acks; "
+            "acks failed %lu (re-armed %lu)",
+            (unsigned long)(cc110l_airtime_used_us() / 1000u),
+            (unsigned long)(AIRTIME_BUDGET_US / 1000u),
+            (unsigned long)snap.tx_duty,
+            (unsigned long)snap.ack_duty,
+            (unsigned long)acks_failed,
+            (unsigned long)snap.ack_rearm);
+        {
+            char r[12];
+            LOG("link: 60 s: listens busy by rssi %lu (threshold %d dBm), highest listen rssi %s%s",
+                (unsigned long)snap.lbt_rssi_busy,
+                LBT_RSSI_BUSY_DBM,
+                snap_rssi_seen ? half_db(r, sizeof r, snap_rssi_x2) : "none",
+                snap_rssi_seen ? " dBm" : "");
+        }
     }
-    radio_minute = (struct counters){0};
+    if (step == 4) {
+        LOG("link: totals: to server %lu, dup %lu, mic fail %lu, dropped %lu, downlinks %lu "
+            "refused "
+            "%lu, RA %lu, zone acks %lu dropped %lu",
+            (unsigned long)ls->rx[LINK_RX_FORWARDED],
+            (unsigned long)ls->rx[LINK_RX_DUPLICATE],
+            (unsigned long)ls->rx[LINK_RX_MIC_FAIL],
+            (unsigned long)ls->rx[LINK_RX_DROPPED],
+            (unsigned long)ls->down_queued,
+            (unsigned long)(ls->down_refused + ls->down_full),
+            (unsigned long)ls->ra_queued,
+            (unsigned long)ls->zone_acks_queued,
+            (unsigned long)ls->zone_acks_dropped);
+        if (ls->zone_fwd_queued || ls->zone_fwd_collapsed || ls->zone_fwd_dropped
+            || ls->zone_fwd_refused || ls->zone_fwd_airtime) {
+            LOG("link: zone relay totals: forwarded %lu (delivered %lu, failed %lu), copies not "
+                "queued "
+                "again %lu, dropped (hops or jobs full) %lu, over airtime %lu, not forwarded %lu",
+                (unsigned long)ls->zone_fwd_queued,
+                (unsigned long)ls->zone_fwd_delivered,
+                (unsigned long)ls->zone_fwd_failed,
+                (unsigned long)ls->zone_fwd_collapsed,
+                (unsigned long)ls->zone_fwd_dropped,
+                (unsigned long)ls->zone_fwd_airtime,
+                (unsigned long)ls->zone_fwd_refused);
+        }
+    }
+    if (step == 5) {
+        const struct extui_stats *xs = extui_stats();
+        if (xs->reads || xs->full || xs->forgotten) {
+            LOG("extui: totals: reads %lu (ours already %lu, no write %lu), writes %lu (written "
+                "%lu), "
+                "refused %lu, failed tries %lu, gave up %lu, late answers %lu",
+                (unsigned long)xs->reads,
+                (unsigned long)xs->same,
+                (unsigned long)xs->no_write,
+                (unsigned long)xs->writes,
+                (unsigned long)xs->written,
+                (unsigned long)xs->refused,
+                (unsigned long)xs->failed_tries,
+                (unsigned long)xs->gave_up,
+                (unsigned long)xs->late);
+            LOG("extui: totals: acks to CON answers %lu (not queued %lu), forgotten (left the "
+                "member "
+                "set) %lu, table full %lu, log lost %lu",
+                (unsigned long)ls->extui_acks_queued,
+                (unsigned long)ls->extui_acks_dropped,
+                (unsigned long)xs->forgotten,
+                (unsigned long)xs->full,
+                (unsigned long)xs->log_lost);
+        }
+    }
+    if (step == 6) {
+        const struct pair_stats *ps = pair_stats();
+        if (ps->windows) {
+            LOG("pair: 60 s: beacons sent %lu, not sent: end not live %lu, busy %lu, late %lu, "
+                "window "
+                "closed %lu, failed %lu; totals: requests answered %lu, not answered: another "
+                "exchange "
+                "on %lu, device list full %lu, beacons of the exchange used %lu, not the named "
+                "device "
+                "%lu",
+                (unsigned long)snap.beacon_sent,
+                (unsigned long)snap.beacon_no_stamp,
+                (unsigned long)snap.beacon_busy,
+                (unsigned long)snap.beacon_late,
+                (unsigned long)snap.beacon_closed,
+                (unsigned long)snap.beacon_fail,
+                (unsigned long)ps->req[PAIR_REQ_OK],
+                (unsigned long)ps->req[PAIR_REQ_BUSY],
+                (unsigned long)ps->req[PAIR_REQ_FULL],
+                (unsigned long)ps->req[PAIR_REQ_LIMIT],
+                (unsigned long)ps->req[PAIR_REQ_NOT_TARGET]);
+            LOG("pair: totals: windows %lu, paired %lu, joiner frames %lu, RA pairs %lu, d/pair "
+                "sent "
+                "%lu delivered %lu failed %lu",
+                (unsigned long)ps->windows,
+                (unsigned long)ps->paired,
+                (unsigned long)ps->joiner_frames,
+                (unsigned long)ps->ra_pairs,
+                (unsigned long)ps->dpair_sent,
+                (unsigned long)ps->dpair_delivered,
+                (unsigned long)ps->dpair_failed);
+        }
+    }
 }
 
 /* Notification bits taken while a frame of ours is on the air, for the task
@@ -369,7 +413,8 @@ static void link_start(void) {
             LOG("link: identity set");
             return;
         }
-        LOG("link: identity EUI-64 does not start 00 1b c5; no identity"); /* store_id_valid() */
+        LOG("link: identity EUI-64 does not start 00 1b c5; no identity"); /* store_id_valid()
+                                                                            */
     } else {
         LOG("link: no bridge identity (identity record): radio link off, nothing sent");
     }
@@ -574,8 +619,12 @@ void radio_task_run(void) {
             if ((int32_t)(now - next_stats) >= 0) {
                 next_stats = now + pdMS_TO_TICKS(STATS_PERIOD_MS);
                 wake_flush();
-                log_minute();
+                minute_begin(now);
                 devlist_flash_minute();
+            }
+            int step = minute_slots_next(&slots, (uint32_t)now);
+            if (step >= 0) {
+                minute_step((unsigned)step);
             }
         }
 
@@ -600,7 +649,8 @@ void radio_task_run(void) {
              * (#62: any device, one after another): the count tells. */
             bool started = ps->exchanges != exchanges_seen;
             if (was_engaged && (!engaged || started)) {
-                LOG("pair: exchange over%s; exchanges %lu: paired %lu, failed %lu, no progress %lu",
+                LOG("pair: exchange over%s; exchanges %lu: paired %lu, failed %lu, no progress "
+                    "%lu",
                     open ? ", window still open" : "",
                     (unsigned long)(started ? ps->exchanges - 1u : ps->exchanges),
                     (unsigned long)ps->paired,
