@@ -100,6 +100,9 @@ struct link_stats {
     uint32_t down_queued, down_refused, down_full;
     uint32_t ra_queued, rs_seen;
     uint32_t ra_pairs_queued, beacons_sent, beacons_dropped, dpair_queued;
+    /* Advertisement pairs queued before a d/pair because the joiner sent
+     * no Router Solicitation (#88). */
+    uint32_t ra_before_dpair;
     /* Not queued: an advertisement was still queued (row 46). Beacons not
      * sent: the hour's airtime over AIRTIME_ADMIT_HIGH_US with it. */
     uint32_t ra_collapsed, beacons_airtime;

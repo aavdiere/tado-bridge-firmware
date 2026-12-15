@@ -76,6 +76,7 @@ static struct {
     unsigned exchange;
     uint32_t progress_ms;
     unsigned ex_beacons, ex_ra_pairs, ex_dpairs;
+    bool     ra_skip; /* no advertisement pair before this exchange's d/pair (#88) */
     /* d/pair: due at due_ms once armed; one datagram in flight at most, to
      * flight_dst, of exchange flight_ex. dpair_n: datagrams of the window
      * (their MIDs and session values). */
@@ -169,6 +170,7 @@ static bool progress(uint32_t now_ms) {
         w.ex_beacons  = 0;
         w.ex_ra_pairs = 0;
         w.ex_dpairs   = 0;
+        w.ra_skip     = false;
         return true;
     }
     if ((int32_t)(now_ms - w.progress_ms) > 0) {
@@ -351,6 +353,19 @@ bool pair_take_ra_pair(uint32_t now_ms) {
     w.first_pair = true;
     stats.ra_pairs++;
     return true;
+}
+
+/* d/pair is due, and this exchange has sent neither an advertisement pair
+ * nor a d/pair (#88): the joiner sent no Router Solicitation, so it does
+ * not know our link-layer address yet. */
+bool pair_dpair_wants_ra(uint32_t now_ms) {
+    return pair_active(now_ms) && w.engaged && w.armed && !w.ra_skip && w.ex_dpairs == 0
+           && w.ex_ra_pairs == 0 && !(w.in_flight && w.flight_ex == w.exchange)
+           && (int32_t)(now_ms - w.due_ms) >= 0;
+}
+
+void pair_dpair_skip_ra(void) {
+    w.ra_skip = true;
 }
 
 /* --- d/pair ------------------------------------------------------------------- */

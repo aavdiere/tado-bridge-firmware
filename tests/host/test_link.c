@@ -2076,6 +2076,66 @@ static void test_icmp_link(uint32_t *now_ms) {
     drain_notes(last, sizeof last);
 }
 
+/* #88 (b): a joiner that takes the beacon but sends no Router
+ * Solicitation (the 2026-12-15 real device, not factory-reset) gets the
+ * advertisement pair before the fallback d/pair, so that it learns our
+ * link-layer address; d/pair goes once both copies have gone. With the
+ * solicitation, d/pair waits for the pair it asked for. */
+static void test_ra_before_dpair_link(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX];
+    static const uint8_t rs[] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    char                 last[LINK_NOTE_MAX] = "";
+    uint8_t              rnd[PAIR_RAND_LEN];
+    memset(rnd, 0x21, sizeof rnd);
+    ccm_set_key(&pk, pair_static_key);
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 97000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    for (unsigned k = 0; k < 2u; k++) {
+        CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+        /* Any pair at the window's opening goes first, and the 10 s
+         * hold-off after it passes. */
+        run_ms(now_ms, 12000);
+        drain_notes(last, sizeof last);
+        uint32_t before = link_stats()->ra_before_dpair, pairs = pair_stats()->ra_pairs;
+        n_rep           = 0;
+        beacon_to(joiner, (uint8_t)(0x60 + k), *now_ms);
+        if (k == 1u) {
+            size_t n = mac_build_broadcast(
+                &pk, f, sizeof f, false, (uint8_t)(0x70 + k), joiner, 0xA000u + k, rs, sizeof rs);
+            CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+        }
+        run_ms(now_ms, (k ? PAIR_DPAIR_DELAY_MS : PAIR_DPAIR_FALLBACK_MS) - 1000u);
+        CHECK_EQ(reports_of(TEST_ID_DPAIR, 0, NULL, 0), 0);
+        run_ms(now_ms, 6000);
+        /* The pair's two reports, then d/pair's first. */
+        int ra1 = -1, ra2 = -1, dp = -1;
+        for (unsigned i = 0; i < n_rep; i++) {
+            if (rep_log[i].id == 0xFFFFu && rep_kind[i] == TXK_RA_PAIR) {
+                if (ra1 < 0) {
+                    ra1 = (int)i;
+                } else if (ra2 < 0) {
+                    ra2 = (int)i;
+                }
+            }
+            if (rep_log[i].id == TEST_ID_DPAIR && dp < 0) {
+                dp = (int)i;
+            }
+        }
+        CHECK(ra1 >= 0 && ra2 > ra1 && dp > ra2);
+        CHECK_EQ(pair_stats()->ra_pairs, pairs + 1u);
+        CHECK_EQ(link_stats()->ra_before_dpair, before + (k == 0u ? 1u : 0u));
+        if (k == 0u) {
+            CHECK(drain_notes(last, sizeof last) >= 1u);
+            /* the note came right when the pair was queued */
+        }
+        link_pair_close();
+        run_ms(now_ms, 12000);
+        CHECK(!link_pair_frames_queued());
+    }
+}
+
 static void test_from_network(void) {
     static const bool want[LINK_RX_COUNT] = {
         [LINK_RX_BAD_CRC]       = false,
@@ -2268,5 +2328,6 @@ int main(void) {
     test_ra_admission(&now_ms);
     test_pair_jobs_end_with_window(&now_ms);
     test_icmp_link(&now_ms);
+    test_ra_before_dpair_link(&now_ms);
     return TEST_REPORT("test_link");
 }

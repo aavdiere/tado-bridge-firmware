@@ -364,12 +364,14 @@ static void minute_step(unsigned step) {
                 (unsigned long)ps->req[PAIR_REQ_FULL],
                 (unsigned long)ps->req[PAIR_REQ_LIMIT],
                 (unsigned long)ps->req[PAIR_REQ_NOT_TARGET]);
-            LOG("pair: totals: windows %lu, paired %lu, joiner frames %lu, RA pairs %lu, d/pair "
-                "sent %lu delivered %lu failed %lu, beacons not built for airtime %lu",
+            LOG("pair: totals: windows %lu, paired %lu, joiner frames %lu, RA pairs %lu (before "
+                "d/pair %lu), d/pair sent %lu delivered %lu failed %lu, beacons not built for "
+                "airtime %lu",
                 (unsigned long)ps->windows,
                 (unsigned long)ps->paired,
                 (unsigned long)ps->joiner_frames,
                 (unsigned long)ps->ra_pairs,
+                (unsigned long)ls->ra_before_dpair,
                 (unsigned long)ps->dpair_sent,
                 (unsigned long)ps->dpair_delivered,
                 (unsigned long)ps->dpair_failed,

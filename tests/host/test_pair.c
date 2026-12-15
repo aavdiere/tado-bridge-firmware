@@ -655,6 +655,51 @@ static void test_several_joiners(void) {
     pair_close();
 }
 
+/* #88: d/pair is due and the exchange has sent neither an advertisement
+ * pair nor a d/pair (the joiner sent no Router Solicitation): the link
+ * layer sends the pair first. Not before d/pair is due, not once a pair
+ * went (the joiner's solicitation asked for it), not after a d/pair, not
+ * once skipped; a new exchange asks again. */
+static void test_ra_before_dpair(void) {
+    uint8_t c[64];
+    pair_init();
+    uint32_t t0 = 5000u;
+    CHECK(!pair_dpair_wants_ra(t0));
+    CHECK(pair_open(NULL, net_key, rnd, t0, PAIR_WINDOW_MS));
+    CHECK(!pair_dpair_wants_ra(t0));
+    CHECK(pair_beacon_sent(joiner, t0));
+    CHECK(!pair_dpair_wants_ra(t0 + PAIR_DPAIR_FALLBACK_MS - 1u));
+    CHECK(pair_dpair_wants_ra(t0 + PAIR_DPAIR_FALLBACK_MS));
+    /* d/pair itself would be due: the caller asks first. */
+    CHECK(pair_take_ra_pair(t0 + PAIR_DPAIR_FALLBACK_MS));
+    CHECK(!pair_dpair_wants_ra(t0 + PAIR_DPAIR_FALLBACK_MS));
+    CHECK_EQ(pair_dpair_due(c, sizeof c, t0 + PAIR_DPAIR_FALLBACK_MS + 2500u), PAIR_COAP_LEN);
+    CHECK(!pair_dpair_wants_ra(t0 + PAIR_DPAIR_FALLBACK_MS + 2500u));
+    pair_dpair_done(joiner, false);
+    pair_note_joiner(t0 + 20000u); /* arms the next one: no pair before it (a d/pair went) */
+    CHECK(!pair_dpair_wants_ra(t0 + 20000u + PAIR_DPAIR_DELAY_MS));
+    pair_close();
+
+    /* The joiner's solicitation came, but its pair could not be queued:
+     * the pair goes before the d/pair it armed. Skipped: d/pair goes
+     * without. */
+    CHECK(pair_open(NULL, net_key, rnd, t0, PAIR_WINDOW_MS));
+    CHECK(pair_beacon_sent(joiner, t0));
+    CHECK(!pair_note_joiner(t0)); /* its solicitation: d/pair 3 s later */
+    CHECK(pair_dpair_wants_ra(t0 + PAIR_DPAIR_DELAY_MS));
+    pair_dpair_skip_ra();
+    CHECK(!pair_dpair_wants_ra(t0 + PAIR_DPAIR_DELAY_MS));
+    CHECK_EQ(pair_dpair_due(c, sizeof c, t0 + PAIR_DPAIR_DELAY_MS), PAIR_COAP_LEN);
+    pair_dpair_done(joiner, true);
+    /* A new exchange (the first ended idle) asks again. */
+    uint32_t t = t0 + PAIR_DPAIR_DELAY_MS + PAIR_EXCHANGE_IDLE_MS + 10u;
+    CHECK(!pair_engaged(t));
+    CHECK(pair_note_joiner(t));
+    CHECK(pair_dpair_wants_ra(t + PAIR_DPAIR_DELAY_MS));
+    pair_close();
+    CHECK(!pair_dpair_wants_ra(t + PAIR_DPAIR_DELAY_MS));
+}
+
 int main(void) {
     test_key_and_vectors();
     test_requests_refused();
@@ -663,5 +708,6 @@ int main(void) {
     test_dpair();
     test_exchange();
     test_several_joiners();
+    test_ra_before_dpair();
     return TEST_REPORT("test_pair");
 }

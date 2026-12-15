@@ -272,6 +272,17 @@ bool pair_ra_pair_wanted(uint32_t now_ms);
 /* Counts one Router Advertisement pair (the exchange's, or the window's
  * first): false if pair_ra_pair_wanted() is false. */
 bool pair_take_ra_pair(uint32_t now_ms);
+/* d/pair is due (pair_dpair_due() would build it) and this exchange has
+ * sent neither an advertisement pair nor a d/pair: the joiner sent no
+ * Router Solicitation under the pairing key, as the 2026-12-15 real device
+ * that was not factory-reset (#88: it still had the stock bridge as its
+ * router). The link layer sends the pair first (pair_take_ra_pair()), so
+ * that the joiner learns our link-layer address from it and need not ask
+ * with a Neighbor Solicitation to send its 2.04, then d/pair after the
+ * pair has gone; or, if the pair cannot be queued, says so with
+ * pair_dpair_skip_ra() and d/pair goes without it. */
+bool pair_dpair_wants_ra(uint32_t now_ms);
+void pair_dpair_skip_ra(void);
 
 /* --- d/pair ------------------------------------------------------------------- */
 /* The d/pair message: 40 02 mid | b1 'd' | 04 'pair' | 11 2a |

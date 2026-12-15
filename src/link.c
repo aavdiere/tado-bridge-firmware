@@ -116,6 +116,10 @@ static uint8_t down_msg[RELAY_MSG_MAX];
 static volatile uint32_t router_gw, router_dns; /* written by the net task */
 static uint32_t          ra_due_ms, ra_last_ms, heard_ms, ra_went_ms;
 static bool              ra_armed, ra_sent_once, heard, ra_went;
+/* A pairing window's advertisement pair is queued: the exchange's d/pair
+ * waits until it has gone (#88), so that the joiner has our link-layer
+ * address before it answers d/pair. */
+static bool dpair_waits_ra;
 
 /* Datagram ids of the link's own frames, above the relay's (relay.h). The
  * link's answers, a zone push's empty 2.04 (#65) and the empty ACK to a
@@ -214,6 +218,7 @@ enum note_kind {
     NOTE_ICMP_PEER,  /* a: as NOTE_ICMP_COPY */
     NOTE_NS_INVALID, /* - */
     NOTE_ICMP_DONE,  /* a: 1 delivered */
+    NOTE_RA_FIRST,   /* the advertisement pair before the d/pair (#88) */
     NOTE_KINDS,
 };
 struct link_note {
@@ -440,6 +445,12 @@ bool link_note_next(char *out, size_t cap) {
                      "icmp: answer datagram %u %s",
                      (unsigned)n.id,
                      n.a ? "delivered" : "FAILED (no ack)");
+            break;
+        case NOTE_RA_FIRST:
+            snprintf(out,
+                     cap,
+                     "pair: d/pair due, no Router Solicitation from the joiner: advertisement "
+                     "pair queued first, d/pair after it");
             break;
         default:
             snprintf(out, cap, "link: note %u", (unsigned)n.kind);
@@ -1019,6 +1030,47 @@ void link_set_router(uint32_t gateway, uint32_t dns) {
     router_dns = dns;
 }
 
+/* An advertisement is queued (counted, its kind for the reports). */
+static void ra_queued(uint32_t now_ms, enum txkind kind) {
+    stats.ra_queued++;
+    ra_kind      = (uint8_t)kind;
+    ra_rs        = false;
+    ra_last_ms   = now_ms;
+    ra_sent_once = true;
+}
+
+/* A pairing window's advertisement pair (#19): the copy under the network
+ * key with Frame Pending, then the same under the pairing key, so that the
+ * joiner can read one (freedo docs/PROTOCOL.md:667-672); both or neither.
+ * An advertisement outside pairing still waiting (for airtime) does not
+ * hold the pair back: the pair's first copy, under the network key,
+ * serves the members as well (#67, review of 6c58bde); one already on the
+ * air finishes, and the pair waits for it. False if it was not queued. */
+static bool ra_pair_queue(uint32_t now_ms) {
+    if (csl_broadcasts_queued() != 0) {
+        (void)csl_drop_plain_broadcasts();
+    }
+    if (csl_broadcasts_queued() != 0 || !csl_room_for_broadcasts(2)) {
+        return false; /* the one before is still queued */
+    }
+    uint8_t  pkt[LOWPAN_RA_LEN];
+    uint32_t gw = router_gw, dns = router_dns;
+    /* The pool has room for both, so neither enqueue fails. */
+    bool ok = lowpan_build_ra(pkt, sizeof pkt, own, (const uint8_t *)&gw, (const uint8_t *)&dns)
+                  == LOWPAN_RA_LEN
+              && pair_take_ra_pair(now_ms)
+              && csl_enqueue_broadcast(
+                  pkt, sizeof pkt, ID_RA, CSL_JOB_PAIRING | CSL_JOB_PENDING, CSL_KEY_NETWORK)
+              && csl_enqueue_broadcast(pkt, sizeof pkt, ID_RA, CSL_JOB_PAIRING, CSL_KEY_PAIRING);
+    if (!ok) {
+        return false;
+    }
+    stats.ra_pairs_queued++;
+    ra_queued(now_ms, TXK_RA_PAIR);
+    dpair_waits_ra = true;
+    return true;
+}
+
 static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
     if (!ra_armed) {
         /* First one soon after the key is set, then every 200-600 s. */
@@ -1039,18 +1091,13 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
     if (!pairing && (!heard || (uint32_t)(now_ms - heard_ms) > RA_LISTENER_MS)) {
         return; /* nobody to hear it; a pair is for the joiner */
     }
-    if (pairing && csl_broadcasts_queued() != 0) {
-        /* An advertisement outside pairing still waiting (for airtime) does
-         * not hold the pair back: the pair's first copy, under the network
-         * key, serves the members as well (#67, review of 6c58bde). One
-         * already on the air finishes. */
-        (void)csl_drop_plain_broadcasts();
-    }
-    if (pairing && (csl_broadcasts_queued() != 0 || !csl_room_for_broadcasts(2))) {
-        ra_due_ms = now_ms + RA_SOLICITED_MS; /* the one before is still queued: try again */
+    if (pairing) {
+        if (!ra_pair_queue(now_ms)) {
+            ra_due_ms = now_ms + RA_SOLICITED_MS; /* try again */
+        }
         return;
     }
-    if (!pairing && csl_broadcasts_queued() != 0) {
+    if (csl_broadcasts_queued() != 0) {
         /* An advertisement still queued (it may wait minutes for airtime,
          * src/csl.h "Airtime admission") serves this one too: not a second
          * one behind it (row 46). */
@@ -1059,32 +1106,12 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
     }
     uint8_t  pkt[LOWPAN_RA_LEN];
     uint32_t gw = router_gw, dns = router_dns;
-    bool     ok = lowpan_build_ra(pkt, sizeof pkt, own, (const uint8_t *)&gw, (const uint8_t *)&dns)
-                  == LOWPAN_RA_LEN;
-    if (pairing) {
-        /* In a pairing window: the copy under the network key with Frame
-         * Pending, then the same under the pairing key, so that the joiner
-         * can read one (freedo docs/PROTOCOL.md:667-672). The pool has room
-         * for both, so neither enqueue fails. */
-        ok = ok && pair_take_ra_pair(now_ms)
-             && csl_enqueue_broadcast(
-                 pkt, sizeof pkt, ID_RA, CSL_JOB_PAIRING | CSL_JOB_PENDING, CSL_KEY_NETWORK)
-             && csl_enqueue_broadcast(pkt, sizeof pkt, ID_RA, CSL_JOB_PAIRING, CSL_KEY_PAIRING);
-        if (ok) {
-            stats.ra_pairs_queued++;
-        }
-    } else {
-        bool high = ra_rs || !ra_went || (uint32_t)(now_ms - ra_went_ms) >= RA_OVERDUE_MS;
-        ok        = ok
-                    && csl_enqueue_broadcast(
-                        pkt, sizeof pkt, ID_RA, high ? CSL_JOB_HIGH : 0u, CSL_KEY_NETWORK);
-    }
-    if (ok) {
-        stats.ra_queued++;
-        ra_kind      = pairing ? TXK_RA_PAIR : ra_rs ? TXK_RA_SOLICITED : TXK_RA_PERIODIC;
-        ra_rs        = false;
-        ra_last_ms   = now_ms;
-        ra_sent_once = true;
+    bool     high = ra_rs || !ra_went || (uint32_t)(now_ms - ra_went_ms) >= RA_OVERDUE_MS;
+    if (lowpan_build_ra(pkt, sizeof pkt, own, (const uint8_t *)&gw, (const uint8_t *)&dns)
+            == LOWPAN_RA_LEN
+        && csl_enqueue_broadcast(
+            pkt, sizeof pkt, ID_RA, high ? CSL_JOB_HIGH : 0u, CSL_KEY_NETWORK)) {
+        ra_queued(now_ms, ra_rs ? TXK_RA_SOLICITED : TXK_RA_PERIODIC);
     } else {
         ra_due_ms = now_ms + RA_SOLICITED_MS; /* the one before is still queued: try again */
     }
@@ -1093,10 +1120,28 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
 /* d/pair, when the window says it is due: a link-local UDP datagram from
  * port 5683 to 5683 (freedo tado/build_resources.go:476-478) under the
  * pairing key to the exchange's joiner, ahead of nothing (the joiner has
- * no other downlinks yet). */
-static void pair_downlink(uint32_t now_ms) {
+ * no other downlinks yet), after the exchange's advertisement pair has
+ * gone (#88; the one its Router Solicitation asked for, or one sent first
+ * here when it sent none). */
+static void pair_downlink(uint32_t now_ms, uint32_t rnd) {
     uint8_t target[MAC_EUI_LEN];
-    if (csl_free_jobs() == 0 || !pair_joiner(target)) {
+    if (dpair_waits_ra || csl_free_jobs() == 0 || !pair_joiner(target)) {
+        return; /* the exchange's advertisement pair goes first (#88) */
+    }
+    if (pair_dpair_wants_ra(now_ms)) {
+        /* The joiner sent no Router Solicitation (#88, the 2026-12-15 real
+         * device): the pair first, so that it learns our link-layer
+         * address; d/pair on a later pass, once the pair has gone. One that
+         * cannot be queued now does not hold d/pair back. */
+        if (ra_pair_queue(now_ms)) {
+            /* It serves a solicitation that was due too: the next is the
+             * periodic one, not a second pair in this exchange. */
+            ra_due_ms = now_ms + RA_MIN_MS + rnd % RA_SPAN_MS;
+            stats.ra_before_dpair++;
+            note(NOTE_RA_FIRST, 0, 0);
+        } else {
+            pair_dpair_skip_ra();
+        }
         return;
     }
     uint8_t coap[PAIR_COAP_LEN];
@@ -1227,8 +1272,13 @@ advertise:
         pair_jobs_left = csl_pairing_jobs() != 0;
     }
     if (link_ready()) {
+        /* Before an advertisement can be queued in this pass: one queued
+         * after the pair has gone must not hold d/pair back. */
+        if (dpair_waits_ra && csl_broadcasts_queued() == 0) {
+            dpair_waits_ra = false;
+        }
         router_advertisement(now_ms, rnd);
-        pair_downlink(now_ms);
+        pair_downlink(now_ms, rnd);
         extui_poll(now_ms, rnd);
     }
 }
