@@ -285,8 +285,7 @@ static void minute_step(unsigned step) {
     }
     if (step == 4) {
         LOG("link: totals: to server %lu, dup %lu, mic fail %lu, dropped %lu, downlinks %lu "
-            "refused "
-            "%lu, RA %lu, zone acks %lu dropped %lu",
+            "refused %lu, RA %lu (not, one queued %lu), zone acks %lu dropped %lu",
             (unsigned long)ls->rx[LINK_RX_FORWARDED],
             (unsigned long)ls->rx[LINK_RX_DUPLICATE],
             (unsigned long)ls->rx[LINK_RX_MIC_FAIL],
@@ -294,6 +293,7 @@ static void minute_step(unsigned step) {
             (unsigned long)ls->down_queued,
             (unsigned long)(ls->down_refused + ls->down_full),
             (unsigned long)ls->ra_queued,
+            (unsigned long)ls->ra_collapsed,
             (unsigned long)ls->zone_acks_queued,
             (unsigned long)ls->zone_acks_dropped);
         if (ls->zone_fwd_queued || ls->zone_fwd_collapsed || ls->zone_fwd_dropped
@@ -353,15 +353,15 @@ static void minute_step(unsigned step) {
                 (unsigned long)ps->req[PAIR_REQ_LIMIT],
                 (unsigned long)ps->req[PAIR_REQ_NOT_TARGET]);
             LOG("pair: totals: windows %lu, paired %lu, joiner frames %lu, RA pairs %lu, d/pair "
-                "sent "
-                "%lu delivered %lu failed %lu",
+                "sent %lu delivered %lu failed %lu, beacons not built for airtime %lu",
                 (unsigned long)ps->windows,
                 (unsigned long)ps->paired,
                 (unsigned long)ps->joiner_frames,
                 (unsigned long)ps->ra_pairs,
                 (unsigned long)ps->dpair_sent,
                 (unsigned long)ps->dpair_delivered,
-                (unsigned long)ps->dpair_failed);
+                (unsigned long)ps->dpair_failed,
+                (unsigned long)ls->beacons_airtime);
         }
     }
 }

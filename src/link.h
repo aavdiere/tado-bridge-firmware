@@ -99,6 +99,9 @@ struct link_stats {
     uint32_t down_queued, down_refused, down_full;
     uint32_t ra_queued, rs_seen;
     uint32_t ra_pairs_queued, beacons_sent, beacons_dropped, dpair_queued;
+    /* Not queued: an advertisement was still queued (row 46). Beacons not
+     * sent: the hour's airtime over AIRTIME_ADMIT_HIGH_US with it. */
+    uint32_t ra_collapsed, beacons_airtime;
     uint32_t zone_acks_queued, zone_acks_dropped; /* answers to zone pushes (#65) */
     /* Zone relay between members (#65 step 3): hops queued, then delivered
      * (Enhanced ACK) or failed (final report); copies of a hop in flight
@@ -106,7 +109,8 @@ struct link_stats {
      * reason not to forward: not a member, too large, bad checksum, ...). */
     uint32_t zone_fwd_queued, zone_fwd_delivered, zone_fwd_failed;
     uint32_t zone_fwd_collapsed, zone_fwd_dropped, zone_fwd_refused;
-    uint32_t zone_fwd_airtime; /* not forwarded: over half the hour's airtime (#65 review L4) */
+    uint32_t
+        zone_fwd_airtime; /* not forwarded: airtime over AIRTIME_ADMIT_HIGH_US (#65 review L4) */
     /* Empty ACKs to a device's CON answer to our z/extui request (#65
      * review L2): queued, or not (no job free). */
     uint32_t extui_acks_queued, extui_acks_dropped;
@@ -130,8 +134,8 @@ void link_on_report(const struct csl_report *r);
 bool link_extui_log(char *out, size_t cap);
 
 /* Port, src/radio.c (and the host tests): airtime charged in the last hour
- * (src/airtime.h), asked before a z/extui request is queued and before a
- * zone relay hop is (#65 review L4). */
+ * (src/airtime.h), asked before a z/extui request is queued, before a
+ * zone relay hop is (#65 review L4) and before a beacon is built. */
 uint32_t link_port_airtime_used_us(void);
 
 /* --- Pairing (#19, src/pair.h) ------------------------------------------------- */

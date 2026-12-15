@@ -306,10 +306,25 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK_EQ(pair_stats()->req[PAIR_REQ_FULL], 1);
     dl_room = true;
     CHECK_EQ(link_on_frame(f, n, false, now_us, *now_ms), LINK_RX_BAD_CRC);
+    /* No beacon once the hour's airtime with it would pass the pairing
+     * threshold (row 46); nothing taken (seq, counter), counted. At the
+     * threshold, as before. */
+    uint32_t ctr = link_counter(), no_air = link_stats()->beacons_airtime;
+    sim_airtime_us = AIRTIME_ADMIT_HIGH_US - AIRTIME_FRAME_US(PAIR_BEACON_LEN) + 1u;
+    n              = beacon_request(f, stranger, 2);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
+    CHECK(link_beacon(&bl, &ans) == NULL);
+    CHECK_EQ(link_stats()->beacons_airtime, no_air + 1u);
+    CHECK_EQ(link_counter(), ctr);
+    sim_airtime_us = AIRTIME_ADMIT_HIGH_US - AIRTIME_FRAME_US(PAIR_BEACON_LEN);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_ANSWER);
+    link_beacon_done(false, *now_ms);
+    CHECK_EQ(link_stats()->beacons_airtime, no_air + 1u);
+    sim_airtime_us = 0;
     /* The joiner's: a beacon, with the bridge's next seq and counter, that
      * the transmit gate passes only as a pairing frame answering that
      * request. */
-    uint32_t ctr = link_counter();
+    ctr = link_counter();
     n            = beacon_request(f, joiner, 0x7b);
     CHECK_EQ(link_on_frame(f, n, false, now_us, *now_ms), LINK_RX_BAD_CRC);
     CHECK(link_beacon(&bl, &ans) == NULL);
@@ -622,6 +637,42 @@ static unsigned reports_of(uint16_t id, unsigned from, struct csl_report *out, u
  * train; a device the window names that does not pair keeps its anchor, as
  * does every other device. Nothing in this port answers, so every train
  * ends without an Enhanced ACK. */
+/* Outside pairing, an advertisement still queued (waiting for airtime,
+ * here for the counter reservation) serves the next one: solicitations
+ * 10 s apart queue no second one behind it (row 46), and once it has gone
+ * the next solicitation queues one again. */
+static void test_ra_collapse(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX];
+    static const uint8_t rs[] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 45000, 45000); /* nothing goes */
+    size_t n = mac_build_broadcast(&key, f, sizeof f, false, 0x61, dev, 0x6001, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    uint32_t ras = link_stats()->ra_queued, col = link_stats()->ra_collapsed;
+    run_ms(now_ms, 3000);
+    CHECK_EQ(csl_broadcasts_queued(), 1);
+    CHECK_EQ(link_stats()->ra_queued, ras + 1u);
+    for (uint8_t k = 0; k < 3; k++) {
+        n = mac_build_broadcast(
+            &key, f, sizeof f, false, (uint8_t)(0x62 + k), dev, 0x6002u + k, rs, sizeof rs);
+        CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+        run_ms(now_ms, 11000u); /* the 10 s hold-off (src/link.c RA_HOLDOFF_MS) */
+    }
+    CHECK_EQ(csl_broadcasts_queued(), 1);
+    CHECK_EQ(link_stats()->ra_queued, ras + 1u);
+    CHECK(link_stats()->ra_collapsed >= col + 3u);
+    unsigned before = n_bcast;
+    link_set_counter_limit(UINT32_MAX);
+    run_ms(now_ms, 3000);
+    CHECK_EQ(csl_broadcasts_queued(), 0);
+    CHECK_EQ(n_bcast, before + 1u);
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x66, dev, 0x6006, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 11000u); /* the 10 s hold-off (src/link.c RA_HOLDOFF_MS) */
+    CHECK_EQ(link_stats()->ra_queued, ras + 2u);
+}
+
 static void test_repair_anchor(uint32_t *now_ms) {
     static uint8_t       f[MAC_FRAME_MAX];
     static const uint8_t rs[]   = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
@@ -1085,8 +1136,8 @@ static void test_member_add(uint32_t *now_ms) {
 /* z/extui (#65 step 2) through the link layer: a member's first uplink of
  * the boot makes its read due; the GET goes out link-local from port 4005
  * under the network key, not before EXTUI_HEARD_DELAY_MS, not while the
- * airtime is above half the budget or the job pool is short; the device's
- * fragmented 2.05 with another node's endpoints is taken (not for the
+ * airtime is above AIRTIME_ADMIT_HIGH_US (27 s) or the job pool is short;
+ * the device's fragmented 2.05 with another node's endpoints is taken (not for the
  * server) and the PUT with ours follows in two fragments; its 2.04 ends
  * it. A non-member gets nothing. */
 static void dev_frames(const uint8_t *src, uint8_t seq, const uint8_t *coap, size_t n, uint32_t now_ms,
@@ -1163,11 +1214,11 @@ static void test_extui_link(uint32_t *now_ms) {
         lines++;
     }
     CHECK_EQ(lines, 1);
-    sim_airtime_us = AIRTIME_BUDGET_US / 2u + 1u;
+    sim_airtime_us = AIRTIME_ADMIT_HIGH_US + 1u;
     run_ms(now_ms, EXTUI_HEARD_DELAY_MS + 2000u);
     CHECK_EQ(extui_stats()->reads, reads);
     /* The pool short of EXTUI_JOBS_SPARE + 2 free jobs: still nothing. */
-    sim_airtime_us = AIRTIME_BUDGET_US / 2u;
+    sim_airtime_us = AIRTIME_ADMIT_HIGH_US;
     while (csl_free_jobs() >= 18u) {
         CHECK(csl_enqueue_data(dev, dg, dl, 0x0200, 0, CSL_KEY_NETWORK));
     }
@@ -1438,9 +1489,9 @@ static void test_zone_relay_link(uint32_t *now_ms) {
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAYED);
 
-    /* Over half the hour's airtime: no new hop (#65 review L4), counted;
-     * at half, as before. A copy still queued stays a copy. */
-    sim_airtime_rx_us = AIRTIME_BUDGET_US / 2u + 1u;
+    /* Airtime over AIRTIME_ADMIT_HIGH_US (27 s; half the budget until row
+     * 46): no new hop (#65 review L4), counted; at it, forwarded. A copy still queued stays a copy. */
+    sim_airtime_rx_us = AIRTIME_ADMIT_HIGH_US + 1u;
     n = ctx0_frame(f, ma, mb, 0x52, COAP_CON, COAP_PUT, 0x7200, 5683, 5683);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAY_DUP);
@@ -1451,7 +1502,7 @@ static void test_zone_relay_link(uint32_t *now_ms) {
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAY_AIRTIME);
     CHECK_EQ(link_stats()->zone_fwd_airtime, over + 1u);
     CHECK_EQ(csl_free_jobs(), jobs);
-    sim_airtime_rx_us = AIRTIME_BUDGET_US / 2u;
+    sim_airtime_rx_us = AIRTIME_ADMIT_HIGH_US;
     n = ctx0_frame(f, mb, ma, 0x54, COAP_CON, COAP_PUT, 0x7300, 5683, 5683);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
     CHECK(link_zone_note() && link_zone_note()->verdict == ZONE_RELAYED);
@@ -1778,6 +1829,7 @@ int main(void) {
     CHECK_EQ(n_bcast, before);
 
     test_pairing(&now_ms);
+    test_ra_collapse(&now_ms);
     test_repair_anchor(&now_ms);
     test_several_joiners(&now_ms);
     test_dpair_list_full(&now_ms);

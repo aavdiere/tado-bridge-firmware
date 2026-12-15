@@ -135,18 +135,24 @@ _Static_assert(EXTUI_DEVICES == MEMBERS_MAX, "a z/extui slot for every member");
 
 /* z/extui requests (#65 step 2, src/extui.h) leave this many jobs free for
  * the server's downlinks and the zone answers, and start only while the
- * hour's airtime is at most half the budget (src/airtime.h): a read of a
- * device without an anchor costs a full 1 s train [I]. Two frames at most:
- * the write is 9 + 93 bytes, the read 9 + 27 (tests/host/test_extui.c). */
+ * hour's airtime is at most the coordinator's threshold for short trains
+ * (AIRTIME_ADMIT_HIGH_US, 27 s, src/airtime.h). Half the budget (15 s)
+ * until row 46 of docs/open-questions.md: the two-device bench uses about
+ * 23.5 s per hour, so no request ever went and a moved device kept its
+ * stale endpoints. The coordinator admits each of their frames on its own
+ * (a read of a device without an anchor, a full 1 s train, only up to
+ * AIRTIME_ADMIT_LOW_US); this gate only keeps an exchange from being
+ * started when even a short train would wait. Two frames at most: the
+ * write is 9 + 93 bytes, the read 9 + 27 (tests/host/test_extui.c). */
 #define EXTUI_JOBS_SPARE  16u
 #define EXTUI_FRAMES_MAX  2u
-#define EXTUI_AIRTIME_MAX (AIRTIME_BUDGET_US / 2u)
+#define EXTUI_AIRTIME_MAX AIRTIME_ADMIT_HIGH_US
 #define EXTUI_POLL_MS     100u
 _Static_assert(EXTUI_JOBS_SPARE + EXTUI_FRAMES_MAX < CSL_JOB_POOL, "room for a z/extui request");
 /* The zone relay (#65 step 3) starts a new hop only while the hour's
- * airtime is at most half the budget, as the z/extui requests (#65 review
- * L4): a hop to a device without an anchor costs a full 1 s train [I]. */
-#define ZONE_FWD_AIRTIME_MAX (AIRTIME_BUDGET_US / 2u)
+ * airtime is at most the same threshold, as the z/extui requests (#65
+ * review L4; half the budget until row 46, for the same reason). */
+#define ZONE_FWD_AIRTIME_MAX AIRTIME_ADMIT_HIGH_US
 /* The millisecond clock of the last link_poll() or link_on_frame(), for the
  * coordinator's reports, which carry no time (link_on_report()). */
 static uint32_t link_ms;
@@ -363,7 +369,7 @@ extui_ack_send(const uint8_t src[MAC_EUI_LEN], const struct relay_uplink *up, ui
  * address (#65 step 3, src/zone.h "Relay"): forwarded to it over the air
  * as an ordinary downlink (network key, the coordinator's queue, its next
  * sample), once while a copy is in flight, and only while the hour's
- * airtime is at most half the budget (#65 review L4). Runs where
+ * airtime is at most ZONE_FWD_AIRTIME_MAX (#65 review L4). Runs where
  * zone_datagram() runs: after this frame's Enhanced ACK, nothing on its
  * path. */
 static void zone_forward(const struct mac_data *d, const struct relay_uplink *up, bool src_member) {
@@ -607,7 +613,12 @@ static enum link_rx on_broadcast(const uint8_t *frame, size_t len, uint32_t now_
  * seq and frame counter (freedo docs/PROTOCOL.md:651-656). The beacon is
  * built here, before the radio task's wait, so nothing but the
  * transmission itself is left for the deadline; the room check is a scan
- * of at most 64 entries of 8 bytes [I]. */
+ * of at most 64 entries of 8 bytes [I]. No beacon once the hour's airtime
+ * with it would pass AIRTIME_ADMIT_HIGH_US, the pairing threshold (row 46):
+ * an exchange it starts would only wait for its advertisement pair and
+ * d/pair. The check reads the limiter (src/airtime.c: advances at most 61
+ * one-minute buckets, a few microseconds) before the spin to
+ * PAIR_BEACON_TX_AT_US, so the beacon's moment does not move. */
 static enum link_rx on_beacon_request(const uint8_t *frame, size_t len, uint32_t now_ms) {
     beacon_len   = 0;
     uint8_t  seq = 0;
@@ -618,8 +629,14 @@ static enum link_rx on_beacon_request(const uint8_t *frame, size_t len, uint32_t
         relay_ipv6_from_wire(frame + 7, ip);
         room = devlist_room(ip);
     }
-    if (!net_key.set || pair_check_request(frame, len, room, now_ms) != PAIR_REQ_OK
-        || !csl_take_seq_counter(&seq, &ctr)) {
+    if (!net_key.set || pair_check_request(frame, len, room, now_ms) != PAIR_REQ_OK) {
+        return LINK_RX_BEACON_REQ;
+    }
+    if (link_port_airtime_used_us() + AIRTIME_FRAME_US(PAIR_BEACON_LEN) > AIRTIME_ADMIT_HIGH_US) {
+        stats.beacons_airtime++;
+        return LINK_RX_BEACON_REQ;
+    }
+    if (!csl_take_seq_counter(&seq, &ctr)) {
         return LINK_RX_BEACON_REQ;
     }
     beacon_len = pair_build_beacon(beacon, net_pan, seq, frame + 7, own, ctr);
@@ -730,6 +747,13 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
     }
     if (pairing && (csl_broadcasts_queued() != 0 || !csl_room_for_broadcasts(2))) {
         ra_due_ms = now_ms + RA_SOLICITED_MS; /* the one before is still queued: try again */
+        return;
+    }
+    if (!pairing && csl_broadcasts_queued() != 0) {
+        /* An advertisement still queued (it may wait minutes for airtime,
+         * src/csl.h "Airtime admission") serves this one too: not a second
+         * one behind it (row 46). */
+        stats.ra_collapsed++;
         return;
     }
     uint8_t  pkt[LOWPAN_RA_LEN];
