@@ -35,7 +35,7 @@ Per frame it prints:
 Timing: the sync start comes from a least-squares fit of every bit-boundary
 zero crossing of the demodulated frequency (linear interpolation between
 samples at fs/decim), so its precision is well below one sample; see
-docs/test-bench.md for the measured spread. Filter delays are removed so
+docs/bench-radio.md for the measured spread. Filter delays are removed so
 times refer to the raw IQ sample index. --ppm corrects the dongle's crystal
 error in both frequency and time (do not also pass -p to rtl_sdr).
 

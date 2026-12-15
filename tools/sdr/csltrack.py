@@ -16,7 +16,7 @@ Times are stream seconds (segment k starts at k * --seg-s) and UTC from
 <prefix>.times.csv: UTC = stream time + min(host_time - offset/2/fs), i.e.
 the earliest host arrival; good to the USB buffering (a few to tens of ms).
 Intervals between frames come from demod.py's sync fits (576 kS/s at
-fs 2.88 MS/s, decim 5; sub-us precision, docs/test-bench.md).
+fs 2.88 MS/s, decim 5; sub-us precision, docs/bench-radio.md).
 
   python3 -I tools/sdr/csltrack.py --dir ~/ib01-captures/<run> --ch 16
 """

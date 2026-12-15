@@ -97,7 +97,7 @@ endif()
 # Channel 26 stays under the hard rule of CLAUDE.md; its P7.1 exception
 # (owner, 2026-11-20) allows a transmitter there only in an image built with
 # this opt-in, with a fw-reviewer "safe to flash" verdict for it, under the
-# abort rules of docs/test-bench.md "P7.1 channel 26, plan". Checked again
+# abort rules of docs/bench-radio.md "P7.1 channel 26, plan". Checked again
 # in src/txgate.h. From the top-level
 # Makefile: `make RADIO_NET_CHANNEL=n` (and RADIO_ALLOW_CH26=1 for 26).
 # Before project(), so a refused value stops the configure at once.
@@ -120,7 +120,7 @@ if(RADIO_NET_CHANNEL EQUAL 26)
             "tado network (CLAUDE.md hard rule, docs/test-bench.md \"The other tado network\"). "
             "Only its P7.1 exception allows a transmitter there: an image built with "
             "RADIO_ALLOW_CH26=ON as well, a fw-reviewer \"safe to flash\" verdict for it, and "
-            "the abort rules of docs/test-bench.md \"P7.1 channel 26, plan\".")
+            "the abort rules of docs/bench-radio.md \"P7.1 channel 26, plan\".")
     endif()
     message("Radio: network channel 26, THE PROTECTED CHANNEL (RADIO_ALLOW_CH26=ON, stage P7.1)")
 else()

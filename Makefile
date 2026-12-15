@@ -23,7 +23,7 @@ $(error RADIO_ALLOW_CH26 must be 0 or 1, not '$(RADIO_ALLOW_CH26)')
 endif
 ifeq ($(RADIO_NET_CHANNEL),26)
 ifneq ($(RADIO_ALLOW_CH26),1)
-$(error RADIO_NET_CHANNEL=26 is the protected channel, the owner's stock tado network (CLAUDE.md hard rule). A stage P7.1 channel-26 image needs RADIO_ALLOW_CH26=1 as well, and the P7.1 gates before it is flashed (docs/test-bench.md "P7.1 channel 26, plan"))
+$(error RADIO_NET_CHANNEL=26 is the protected channel, the owner's stock tado network (CLAUDE.md hard rule). A stage P7.1 channel-26 image needs RADIO_ALLOW_CH26=1 as well, and the P7.1 gates before it is flashed (docs/bench-radio.md "P7.1 channel 26, plan"))
 endif
 else ifeq ($(RADIO_ALLOW_CH26),1)
 $(error RADIO_ALLOW_CH26=1 is for RADIO_NET_CHANNEL=26 only, not '$(RADIO_NET_CHANNEL)')

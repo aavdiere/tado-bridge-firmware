@@ -184,7 +184,7 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
  * end, or at any loop pass in between (about one, 2-3 ms in; the task
  * waits for the rest of the 3.968 ms). Sync words show tado frames; the
  * RSSI also shows other users of the band, which the sync words miss
- * (test-bench.md: LoRaWAN-like bursts on neighbouring channels). In RX the
+ * (bench-radio.md: LoRaWAN-like bursts on neighbouring channels). In RX the
  * RSSI register updates continuously until a sync word freezes it
  * (cc110l.txt:2113-2115). The chip's frequency registers are read back
  * here as well: if they are not what was written, the transaction ends as

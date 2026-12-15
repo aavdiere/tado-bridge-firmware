@@ -4,7 +4,7 @@
 Receive-only on the SDR, and never writes to the bridge: no memory write over
 SWD, no arm word. One RTL-SDR cannot cover the test channel 16 (866.3242 MHz)
 and the protected channel 26 (868.3237 MHz) at once: the span is 2.0 MHz, the
-dongle gives 2.4 MS/s without drops, and docs/test-bench.md uses only +-0.8 MHz
+dongle gives 2.4 MS/s without drops, and docs/bench-radio.md uses only +-0.8 MHz
 of a view for decoding. So this script keeps one librtlsdr session streaming
 and retunes between two centre frequencies, each 400 kHz below its channel to
 keep the dongle's DC spike out of the band:
@@ -88,7 +88,7 @@ def chf(n):
     return CH0 + n * SP
 
 
-# 400 kHz below each channel, rounded as in docs/test-bench.md
+# 400 kHz below each channel, rounded as in docs/bench-radio.md
 FC = {"A": 865924158, "B": 867923670}
 assert all(abs(chf(n) - 400e3 - FC[k]) < 2 for k, n in (("A", OUR_CH), ("B", PROT_CH)))
 

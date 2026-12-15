@@ -49,7 +49,7 @@
 #include <stdint.h>
 
 /* Channel plan: protected channel, owner decision of 2026-11-11
- * (docs/test-bench.md "Channel scan result"); test channel 16, owner
+ * (docs/bench-radio.md "Channel scan result"); test channel 16, owner
  * decision of 2026-11-17 (was 10: the spare device scans 11, 16, 21 and 26
  * for a network and never asked on 10; docs/README.md "Project
  * decisions"). Channel 16 is 10 channels (2.0 MHz) from channel 26.
@@ -63,7 +63,7 @@
  * rule of CLAUDE.md; its P7.1 exception (owner, 2026-11-20) allows a
  * transmitter there only in an image built with this opt-in, with a
  * fw-reviewer "safe to flash" verdict for it, and under the abort rules of
- * docs/test-bench.md "P7.1 channel 26, plan". Checked here, in the
+ * docs/bench-radio.md "P7.1 channel 26, plan". Checked here, in the
  * Makefile and in CMake; a source compiled without both definitions does
  * not build. */
 #ifndef RADIO_NET_CHANNEL

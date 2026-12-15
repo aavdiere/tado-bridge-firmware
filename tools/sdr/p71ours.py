@@ -3,7 +3,7 @@
 
 Receive-only, offline. Reads a demod.py --csv file of one plain capture of
 channel 26 (tools/sdr/timedcap.py, demod.py --channels 26 --redact --csv) and
-checks every frame of ours against abort rule 3 of docs/test-bench.md
+checks every frame of ours against abort rule 3 of docs/bench-radio.md
 ("P7.1 channel 26, plan"), and measures our timing:
 
   trains   our wake-up trains (median step within --step-us +-15 us, or

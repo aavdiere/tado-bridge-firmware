@@ -36,11 +36,11 @@ bridge (only the bridge sends wake-up trains on the test channel).
 the spare device's frames count as ours, never as stock. A wake-up train with
 a median step within --ours-step-us +-15 us, or followed within 20 ms by a Data
 frame of ours, is ours (the bridge's step is 4048 us; stock trains step
-3.94-3.99 or 4.40-4.45 ms, docs/test-bench.md "Stock network reference").
+3.94-3.99 or 4.40-4.45 ms, docs/bench-radio.md "Stock network reference").
 The coordinator is the most frequent source of Data frames that follow a
 rendezvous-0 wake-up, ours excluded.
 
-Short-address check (D7, docs/test-bench.md "P7.1 channel 26, plan" step 1):
+Short-address check (D7, docs/bench-radio.md "P7.1 channel 26, plan" step 1):
 with --spare-cmake, the 2-byte short address of every stock wake-up frame and
 the first two wire bytes (swapped) of every stock address seen (Data
 destination and source, ACK source and destination) are compared by SHA-256

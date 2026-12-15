@@ -47,7 +47,7 @@ static long long dist(const struct txgate_radio *r, long long hz) {
 
 static void test_carrier(void) {
     struct txgate_radio r = plan(0);
-    CHECK(dist(&r, 863124939ll) <= 1); /* docs/test-bench.md: channel 0 = 863.124939 MHz */
+    CHECK(dist(&r, 863124939ll) <= 1); /* docs/bench-radio.md: channel 0 = 863.124939 MHz */
     r = plan(26);
     CHECK(dist(&r, PROTECTED_HZ) <= 1);
     r = plan(10);

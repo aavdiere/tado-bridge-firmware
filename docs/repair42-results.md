@@ -1,6 +1,6 @@
 # Re-pair of a known device (#42): results
 
-Bench run r4 of 2026-12-07, channel 16 only (nothing of ours was seen on channel 26; it was not in the SDR view). Captures and outputs stay outside git, in `~/ib01-captures/repair42b/`. Tags: **[V]** measured on hardware, **[D]** documented, **[I]** our inference. Background: issue #42 (first `d/pair` train of a re-pair used the stale anchor of the device's earlier membership), earlier bench run `test-bench.md`, "Remote pairing trigger (#40) result" and "Joiner report (#41)".
+Bench run r4 of 2026-12-07, channel 16 only (nothing of ours was seen on channel 26; it was not in the SDR view). Captures and outputs stay outside git, in `~/ib01-captures/repair42b/`. Tags: **[V]** measured on hardware, **[D]** documented, **[I]** our inference. Background: issue #42 (first `d/pair` train of a re-pair used the stale anchor of the device's earlier membership), earlier bench run `bench-radio.md`, "Remote pairing trigger (#40) result" and "Joiner report (#41)".
 
 ## Result in one line
 

@@ -17,7 +17,7 @@ Not answered by this plan: a soak run, moving the live network's devices, other 
 
 ## Owner decisions for this stage (2026-12-07)
 
-- **The old backup is safe to run.** The owner's live tado setup is entirely different hardware, so the bench bridge's stock network (channel 26 in its backup, `test-bench.md:53`) is not the live network. The stock firmware runs as stock, on its own channel 26; no channel patch. Both networks must cope with a neighbour on the same channel anyway.
+- **The old backup is safe to run.** The owner's live tado setup is entirely different hardware, so the bench bridge's stock network (channel 26 in its backup, `test-bench.md:60`) is not the live network. The stock firmware runs as stock, on its own channel 26; no channel patch. Both networks must cope with a neighbour on the same channel anyway.
 - **The stock firmware may transmit** for this stage, on channel 26 included (exception to the channel-26 rule in `CLAUDE.md`, for P8.2 and the stock image only).
 - **Capture C (proxy to the tado cloud) is approved:** the bench bridge's real stock login goes to tado's cloud through tanoclo's proxy.
 - **The spare device** leaves our test network for the stock bridge during capture B and comes back in step 6; the owner puts it in pairing mode when asked.
@@ -31,13 +31,13 @@ Unchanged: our own firmware keeps every radio rule of `CLAUDE.md` and `test-benc
 - **Patched stock image**, built outside git (e.g. `~/ib01-backups/p82/`), from the P0 backup (`~/ib01-backups/2026-11-11/`, `hardware.md:249-274`) with tanoclo's scripts: server address to the bench tanoclo (`tanoclo/patch_ib_firmware/patch_endpoint.sh`), the trust anchor to the bench CA chain (`clone_chain.sh`, `clone_rootca.sh`, `patch_rootca_validate.sh`), CRC fixed (`patch_crc.sh`); see `tanoclo/patch_ib_firmware/README.md` and `tanoclo/QUICKSTART.md:31-93`. Byte diff against the backup: only the endpoint, the CA and the CRC may differ. **As done (2026-12-07):** the trust anchor is tanoclo's clone of tado's root, not the bench CA, and the step 2 review replaced tanoclo's CRC step (the stock bootloader ignores its descriptor) with an in-place fix of the active descriptor, keeping the external flash stock (`stock-capture-results.md`, steps 0 and 2).
 - **tado root CA** for tanoclo's proxy (`TADO_ROOT_CA`, `tanoclo/ws-server/lib/proxy-manager.js:50-60,198`), taken from the owner's backup (`tanoclo/patch_ib_firmware/README.md:321`, offset `0x59FF0`, 639 bytes; `direct-cloud-plan.md:11`), kept outside git.
 - **Name resolution:** the bench dnsmasq resolves the patched endpoint to `10.42.0.1`.
-- **Firewall:** the laptop forwards nothing from `10.42.0.0/24` to the internet, so the bridge can only reach tanoclo; only tanoclo's proxy talks to the cloud. The NAT risk is in `test-bench.md:1026`.
+- **Firewall:** the laptop forwards nothing from `10.42.0.0/24` to the internet, so the bridge can only reach tanoclo; only tanoclo's proxy talks to the cloud. The NAT risk is in `test-bench.md:164`.
 - **tanoclo checks:** the command routes reach a stock bridge: `identify`, `reboot`, `rfkey/refresh`, `pairing` (`tanoclo/ws-server/lib/command-api.js:679-683,745-760`; `commands/device.js:269,287,482`); there is no route for `d/info` yet, so it goes with `send-raw` (`command-api.js:653`). Proxy logging on (`proxy-manager.js:195-237`; `tanoclo/QUICKSTART.md:199-213`). The proxy's firmware block stays on (`proxy-manager.js:274-306`).
 
 ### 1. Save the current state (#51)
 
 - Read the external flash (our identity, network, counter and boot-state records) and internal flash into `~/ib01-backups/p82-before/`, twice, compared (`tanoclo/patch_ib_firmware/read.sh`).
-- Note the running image (app `303e1bbb...`, bootloader `ed7fce09...`, `repair42-results.md`) and the spare's row in the bench database (as in `test-bench.md:1036-1040`).
+- Note the running image (app `303e1bbb...`, bootloader `ed7fce09...`, `repair42-results.md`) and the spare's row in the bench database (as in `bench-radio.md:375-379`).
 
 ### 2. Review (#52)
 

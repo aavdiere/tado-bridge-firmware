@@ -26,7 +26,7 @@ Since P5 (#19) the bridge pairs only the one device named in the build (`PAIR_TA
 
 ## Risk: devices of the stock network that scan on channel 16
 
-Earlier windows saw stock devices of the owner's real network send Beacon Requests on channel 16: they scan every channel when they search (`docs/test-bench.md:1090`; stock device 1 and 2, -56 to -80 dBm at the bridge, run 1 and run 2 of #41). The bridge ignored them because they were not the named target (`PAIR_REQ_NOT_TARGET`). With any-device pairing, **a stock device that happens to be searching while our window is open would join our network and leave the stock one.** Stock bridges have the same behaviour; it is the reason stock pairing is short and user-started.
+Earlier windows saw stock devices of the owner's real network send Beacon Requests on channel 16: they scan every channel when they search (`docs/bench-radio.md:429`; stock device 1 and 2, -56 to -80 dBm at the bridge, run 1 and run 2 of #41). The bridge ignored them because they were not the named target (`PAIR_REQ_NOT_TARGET`). With any-device pairing, **a stock device that happens to be searching while our window is open would join our network and leave the stock one.** Stock bridges have the same behaviour; it is the reason stock pairing is short and user-started.
 
 **Owner decision (2026-12-10): (b), as stock; later the same day the length part of (c): every window lasts at most 120 s (any number of devices in it, `docs/README.md` "Project decisions").** The options that were offered:
 

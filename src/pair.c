@@ -11,7 +11,7 @@
  * - C, no allocation; the CCM* is src/ccm.c through src/mac.c.
  * - Any tado device may join, one exchange at a time (#62, owner decision
  *   2026-12-10); a channel-26 build's window names its one device and
- *   answers no other (#19, docs/test-bench.md). freedo records every
+ *   answers no other (#19, docs/bench-radio.md). freedo records every
  *   joiner and lets the operator pick one.
  * - The bridge is on its own: d/pair is sent by the window itself, a few
  *   seconds after the joiner has taken the beacon, not on an operator's
