@@ -24,7 +24,9 @@
  * - d/pair's session values are derived from a random seed per window
  *   (SHA-256), not drawn one by one.
  * - The beacon carries the network record's PAN (#43), not freedo's
- *   constant cd ab. */
+ *   constant cd ab.
+ * - No advertisement pair when the window opens (#75): the joiner's
+ *   solicitation asks for one, or the d/pair sends one first (#88). */
 #include "pair.h"
 
 #include "mbedtls/platform_util.h"
@@ -68,7 +70,6 @@ static struct {
     struct ccm_key key; /* the pairing key's schedule */
     uint8_t        seed[PAIR_SEED_LEN];
     uint16_t       mid_off;
-    bool           first_pair; /* the window's first advertisement pair went */
 
     /* The exchange (pair.h): going on, its number in this window (from 1),
      * the time of its last progress, and what it sent. */
@@ -146,10 +147,9 @@ void pair_close(void) {
     ccm_clear_key(&w.key);
     mbedtls_platform_zeroize(w.net_key, sizeof w.net_key);
     mbedtls_platform_zeroize(w.seed, sizeof w.seed);
-    w.open       = false;
-    w.engaged    = false;
-    w.armed      = false;
-    w.first_pair = false;
+    w.open    = false;
+    w.engaged = false;
+    w.armed   = false;
 }
 
 /* The exchange is over (paired, failed or idle): no d/pair is due any more
@@ -338,19 +338,20 @@ bool pair_note_joiner(uint32_t now_ms) {
     return started;
 }
 
+/* No pair at the window's opening (#75, C6 of docs/polite-access-plan.md):
+ * the joiner's solicitation asks for one (freedo docs/PROTOCOL.md:875-876:
+ * within 1.4 s), or the d/pair does (pair_dpair_wants_ra(), #88). Stock
+ * sends one before any joiner frame (:872-873); without a joiner it is 2 s
+ * of airtime for nobody. */
 bool pair_ra_pair_wanted(uint32_t now_ms) {
-    return pair_active(now_ms)
-           && (w.engaged ? w.ex_ra_pairs < PAIR_EX_RA_PAIRS_MAX : !w.first_pair);
+    return pair_active(now_ms) && w.engaged && w.ex_ra_pairs < PAIR_EX_RA_PAIRS_MAX;
 }
 
 bool pair_take_ra_pair(uint32_t now_ms) {
     if (!pair_ra_pair_wanted(now_ms)) {
         return false;
     }
-    if (w.engaged) {
-        w.ex_ra_pairs++;
-    }
-    w.first_pair = true;
+    w.ex_ra_pairs++;
     stats.ra_pairs++;
     return true;
 }

@@ -15,7 +15,10 @@
  *   3. While an exchange goes on every Router Advertisement goes twice:
  *      under the network key with Frame Pending, then under the pairing
  *      key; a Router Solicitation of the joiner under the pairing key asks
- *      for such a pair (pair_take_ra_pair()).
+ *      for such a pair (pair_take_ra_pair()). None goes when the window
+ *      opens (#75; stock sends one then): if the joiner sends no
+ *      solicitation, a pair goes before its d/pair (#88,
+ *      pair_dpair_wants_ra()).
  *   4. d/pair goes to the joiner under the pairing key: CON POST, empty
  *      token, Content-Format 42, an 8-byte single-use option 2048, and one
  *      TLV, tag 0x12, length 16, the network key (pair_dpair_due()).
@@ -53,8 +56,7 @@
  *
  * Limits: the window is bounded in time (PAIR_WINDOW_MS at most), each
  * exchange in what it sends (PAIR_EX_BEACONS_MAX, PAIR_EX_RA_PAIRS_MAX,
- * PAIR_EX_DPAIR_MAX), and the window's first advertisement pair is its
- * own. Over a window, the driver's airtime budget (30 s per hour,
+ * PAIR_EX_DPAIR_MAX). Over a window, the driver's airtime budget (30 s per hour,
  * src/airtime.h) is the bound: until #62 the limits were per window (one
  * named device).
  *
@@ -264,13 +266,14 @@ size_t pair_build_beacon(uint8_t       out[PAIR_BEACON_LEN],
 bool pair_note_joiner(uint32_t now_ms);
 
 /* The next Router Advertisement should go as a pair: during an exchange
- * while it has one of its PAIR_EX_RA_PAIRS_MAX left, or as the window's
- * first. Between exchanges the periodic advertisements go as outside a
- * window, so that a window spends no pairs while nobody joins. */
+ * while it has one of its PAIR_EX_RA_PAIRS_MAX left (#75: not as the
+ * window's first; until then one went a second after the opening).
+ * Between exchanges the periodic advertisements go as outside a window,
+ * so that a window spends no pairs while nobody joins. */
 bool pair_ra_pair_wanted(uint32_t now_ms);
 
-/* Counts one Router Advertisement pair (the exchange's, or the window's
- * first): false if pair_ra_pair_wanted() is false. */
+/* Counts one Router Advertisement pair of the exchange: false if
+ * pair_ra_pair_wanted() is false. */
 bool pair_take_ra_pair(uint32_t now_ms);
 /* d/pair is due (pair_dpair_due() would build it) and this exchange has
  * sent neither an advertisement pair nor a d/pair: the joiner sent no

@@ -1081,12 +1081,12 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
         return;
     }
     ra_due_ms = now_ms + RA_MIN_MS + rnd % RA_SPAN_MS;
-    /* In a pairing window, the window's first advertisement and every one
-     * during an exchange (while it has a pair left) go as a pair, or wait
-     * until one fits: never as a lone copy that the joiner cannot read, so
-     * an exchange sends at most PAIR_EX_RA_PAIRS_MAX pairs and nothing else
-     * in their place. Between exchanges the periodic ones go as outside a
-     * window (pair_ra_pair_wanted()). */
+    /* In a pairing window, every advertisement during an exchange (while
+     * it has a pair left) goes as a pair, or waits until one fits: never as
+     * a lone copy that the joiner cannot read, so an exchange sends at most
+     * PAIR_EX_RA_PAIRS_MAX pairs and nothing else in their place. Between
+     * exchanges, and when the window opens (#75), the periodic ones go as
+     * outside a window (pair_ra_pair_wanted()). */
     bool pairing = pair_ra_pair_wanted(now_ms);
     if (!pairing && (!heard || (uint32_t)(now_ms - heard_ms) > RA_LISTENER_MS)) {
         return; /* nobody to hear it; a pair is for the joiner */
@@ -1349,10 +1349,11 @@ bool link_pair_open(const uint8_t *only,
         || !pair_open(only, key, rnd, now_ms, window_ms)) {
         return false;
     }
-    /* The window's first advertisement pair goes a second from now, before
-     * any frame of the joiner (freedo docs/PROTOCOL.md:673-674). */
-    ra_due_ms = now_ms + RA_SOLICITED_MS;
-    ra_armed  = true;
+    /* No advertisement pair now (#75, C6 of docs/polite-access-plan.md):
+     * stock sends one before any frame of the joiner (freedo
+     * docs/PROTOCOL.md:872-873), 2 s of airtime whether or not a device
+     * joins. The joiner's solicitation asks for one, or its d/pair sends
+     * one first (#88). */
     return true;
 }
 

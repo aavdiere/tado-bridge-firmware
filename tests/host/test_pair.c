@@ -239,11 +239,13 @@ static void test_window(void) {
     CHECK(pair_active(t0 + PAIR_WINDOW_MS - 1u));
     CHECK(!pair_active(t0 + PAIR_WINDOW_MS));
 
-    /* Advertisement pairs: the window's first, then PAIR_EX_RA_PAIRS_MAX
-     * per exchange, none between exchanges, none when closed. */
+    /* Advertisement pairs: none at the window's opening (#75), then
+     * PAIR_EX_RA_PAIRS_MAX per exchange, none between exchanges, none when
+     * closed. */
     CHECK(!pair_take_ra_pair(0));
     CHECK(pair_open(NULL, net_key, rnd, 0, PAIR_WINDOW_MS));
-    CHECK(pair_take_ra_pair(1));
+    CHECK(!pair_ra_pair_wanted(1));
+    CHECK(!pair_take_ra_pair(1));
     CHECK(!pair_take_ra_pair(2));
     for (unsigned ex = 0; ex < 3u; ex++) {
         uint32_t t = 1000u + ex * (PAIR_EXCHANGE_IDLE_MS + 5000u); /* in 120 s */
@@ -445,11 +447,10 @@ static void test_exchange(void) {
     CHECK(pair_open(NULL, net_key, rnd, t0, PAIR_WINDOW_MS));
     CHECK(!pair_engaged(t0));
 
-    /* The window's first advertisement goes as a pair; later ones only
-     * during an exchange. */
-    CHECK(pair_ra_pair_wanted(t0 + 1000u));
-    CHECK(pair_take_ra_pair(t0 + 1000u));
+    /* No advertisement pair at the window's opening (#75): only during an
+     * exchange. */
     CHECK(!pair_ra_pair_wanted(t0 + 1000u));
+    CHECK(!pair_take_ra_pair(t0 + 1000u));
 
     /* Exchange 1: a beacon sent, then no progress. */
     uint32_t t  = t0 + 2000u;
