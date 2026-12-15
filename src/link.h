@@ -115,6 +115,13 @@ struct link_stats {
     /* Empty ACKs to a device's CON answer to our z/extui request (#65
      * review L2): queued, or not (no job free). */
     uint32_t extui_acks_queued, extui_acks_dropped;
+    /* ICMPv6 for our own addresses (#88): Neighbor Solicitations (of them
+     * not valid, RFC 4861 7.1.1) and Echo Requests seen from devices of our
+     * network or the window's joiner; answers queued, copies not queued
+     * again, not queued (no slot or job), and how they ended. */
+    uint32_t ns_own, ns_invalid, echo_own, na_queued, echo_queued;
+    uint32_t icmp_copy, icmp_full, icmp_delivered, icmp_failed;
+    uint32_t notes_lost; /* log notes dropped, the ring full (link_note_next()) */
 };
 const struct link_stats *link_stats(void);
 
@@ -138,6 +145,13 @@ void        link_tx_minute(struct txkind_minute *out);
  * after link_poll() and after a frame's log line, never before an ACK or
  * a beacon. */
 bool link_extui_log(char *out, size_t cap);
+
+/* Radio task: the next note of what the link did on its own for a device
+ * (#88: an ICMPv6 answer queued, not queued, or how it ended; #73 the
+ * unicast Router Advertisement), a whole log line without CRLF; false if
+ * none waits. Called where link_extui_log() is. No address in it. */
+#define LINK_NOTE_MAX 128u
+bool link_note_next(char *out, size_t cap);
 
 /* Port, src/radio.c (and the host tests): airtime charged in the last hour
  * (src/airtime.h), asked before a z/extui request is queued, before a

@@ -21,6 +21,7 @@
  *   extui      the bridge's z/extui requests and its empty ACKs to their
  *              CON answers (#65 step 2)
  *   d/pair     the network key to a joiner (#19)
+ *   icmp       the bridge's Neighbor Advertisements and Echo Replies (#88)
  *   RA periodic, solicited (an RS came since the last), pair (a pairing
  *              window's two copies, each counted)
  *
@@ -35,6 +36,7 @@ enum txkind {
     TXK_ZONE_RELAY,
     TXK_EXTUI,
     TXK_DPAIR,
+    TXK_ICMP,
     TXK_RA_PERIODIC,
     TXK_RA_SOLICITED,
     TXK_RA_PAIR,

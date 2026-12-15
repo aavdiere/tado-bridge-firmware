@@ -172,7 +172,7 @@ struct anchor_err_minute radio_aerr;
  * minute's counters and clears them, so every 60 s figure covers the same
  * 60 s however late its step is written; totals are read when their step runs.
  * One step is at most two lines. Radio task, in quiet(). */
-#define MINUTE_STEPS 10u
+#define MINUTE_STEPS 11u
 _Static_assert((MINUTE_STEPS * MINUTE_SLOT_MS) < 60000u, "the report ends within its minute");
 static struct counters          snap;
 static struct anchor_err_minute snap_aerr; /* S2-1 (#68) */
@@ -400,6 +400,22 @@ static void minute_step(unsigned step) {
         LOG("%s", l1);
         LOG("%s", l2);
     }
+    if (step == 10) {
+        /* ICMPv6 for our own addresses (#88): every minute, so that a
+         * device resolving our address shows up. */
+        LOG("link: icmp totals: NS for us %lu (not valid %lu), echo %lu; answers NA %lu echo %lu, "
+            "delivered %lu failed %lu, not queued: copy %lu full %lu; notes lost %lu",
+            (unsigned long)ls->ns_own,
+            (unsigned long)ls->ns_invalid,
+            (unsigned long)ls->echo_own,
+            (unsigned long)ls->na_queued,
+            (unsigned long)ls->echo_queued,
+            (unsigned long)ls->icmp_delivered,
+            (unsigned long)ls->icmp_failed,
+            (unsigned long)ls->icmp_copy,
+            (unsigned long)ls->icmp_full,
+            (unsigned long)ls->notes_lost);
+    }
 }
 
 /* Notification bits taken while a frame of ours is on the air, for the task
@@ -466,6 +482,10 @@ void radio_extui_log(void) {
     static char t[EXTUI_TEXT_MAX]; /* radio task only; off its stack */
     while (link_extui_log(t, sizeof t)) {
         LOG("extui: %s", t);
+    }
+    static char nt[LINK_NOTE_MAX]; /* the link's own answers (#88, #73) */
+    while (link_note_next(nt, sizeof nt)) {
+        LOG("%s", nt);
     }
 }
 

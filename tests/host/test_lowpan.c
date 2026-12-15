@@ -295,6 +295,31 @@ static void test_ra(void) {
     CHECK_MEM(out, v_ra.pkt.p, LOWPAN_RA_LEN);
     CHECK_EQ(lowpan_build_ra(out, LOWPAN_RA_LEN - 1, v_ra.src.p, gw, gw), 0);
     CHECK(LOWPAN_RA_LEN <= MAC_BCAST_MAX_PKT);
+
+    /* To one device (#73): the same message after IPHC 7b 33 3a, its
+     * checksum over the device's fe80:: address; one Data frame. */
+    static const uint8_t dev[8] = {0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xC5, 0x1B, 0x00};
+    uint8_t              uni[LOWPAN_RA_UNICAST_LEN];
+    CHECK_EQ(lowpan_build_ra_to(uni, sizeof uni, v_ra.src.p, dev, gw, gw), LOWPAN_RA_UNICAST_LEN);
+    CHECK_EQ(lowpan_build_ra_to(uni, sizeof uni - 1u, v_ra.src.p, dev, gw, gw), 0);
+    CHECK(LOWPAN_RA_UNICAST_LEN <= MAC_DATA_MAX_DGRAM);
+    CHECK_EQ(uni[0], 0x7B);
+    CHECK_EQ(uni[1], 0x33);
+    CHECK_EQ(uni[2], 58);
+    CHECK_MEM(uni + 3 + 4, out + 4 + 4, LOWPAN_RA_MSG_LEN - 4u); /* all but the checksum */
+    CHECK_EQ(uni[3], 134);
+    uint8_t src[16] = {0xFE, 0x80}, dst[16] = {0xFE, 0x80};
+    lowpan_iid_from_wire(v_ra.src.p, src + 8);
+    lowpan_iid_from_wire(dev, dst + 8);
+    CHECK_EQ(lowpan_icmp6_checksum(src, dst, uni + 3, LOWPAN_RA_MSG_LEN), 0);
+    /* The broadcast form verifies against ff02::1 the same way. */
+    uint8_t all[16] = {0xFF, 0x02};
+    all[15]         = 1;
+    CHECK_EQ(lowpan_icmp6_checksum(src, all, out + 4, LOWPAN_RA_MSG_LEN), 0);
+    CHECK_EQ(lowpan_build_ra_to(uni, sizeof uni, v_ra.src.p, NULL, gw, gw), 0); /* 84 needed */
+    uint8_t again[LOWPAN_RA_LEN];
+    CHECK_EQ(lowpan_build_ra_to(again, sizeof again, v_ra.src.p, NULL, gw, gw), LOWPAN_RA_LEN);
+    CHECK_MEM(again, v_ra.pkt.p, LOWPAN_RA_LEN);
 }
 
 int main(void) {

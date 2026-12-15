@@ -6,6 +6,7 @@
 #include "airtime.h"
 #include "csl.h"
 #include "extui.h"
+#include "icmp6.h"
 #include "lowpan.h"
 #include "pair.h"
 #include "pair_found.h"
@@ -1813,6 +1814,268 @@ static void test_tx_kinds(uint32_t *now_ms) {
     auto_ack = NULL;
 }
 
+/* --- ICMPv6 for our own addresses (#88) ---------------------------------------- */
+/* fe80:: (ctx0 false) or aaaa:: plus the IID of wire. */
+static void ip_of(const uint8_t wire[8], bool ctx0, uint8_t out[16]) {
+    memset(out, 0, 16);
+    out[0] = ctx0 ? 0xAA : 0xFE;
+    out[1] = ctx0 ? 0xAA : 0x80;
+    lowpan_iid_from_wire(wire, out + 8);
+}
+
+/* The Neighbor Solicitation src broadcasts for our fe80:: address, as the
+ * 2026-12-15 joiner did (IPHC 7b 39, to ff02::1:ffXX:XXXX), with its source
+ * link-layer option. */
+static size_t ns_pkt(uint8_t *p, const uint8_t *src, const uint8_t *target_wire) {
+    uint8_t s16[16], t16[16], g[16] = {0xFF, 0x02};
+    ip_of(src, false, s16);
+    ip_of(target_wire, false, t16);
+    g[11]    = 0x01;
+    g[12]    = 0xFF;
+    memcpy(g + 13, t16 + 13, 3);
+    size_t i = 0;
+    p[i++]   = 0x7B;
+    p[i++]   = 0x39;
+    p[i++]   = 58;
+    p[i++]   = 0x02;
+    memcpy(p + i, g + 11, 5);
+    i += 5;
+    uint8_t *m = p + i;
+    memset(m, 0, 40);
+    m[0] = 135;
+    memcpy(m + 8, t16, 16);
+    m[24] = 1;
+    m[25] = 2;
+    for (unsigned k = 0; k < 8; k++) {
+        m[26 + k] = src[7 - k];
+    }
+    uint16_t c = lowpan_icmp6_checksum(s16, g, m, 40);
+    m[2]       = (uint8_t)(c >> 8);
+    m[3]       = (uint8_t)c;
+    return i + 40;
+}
+
+/* The Neighbor Advertisement in the Data frame f (len bytes) under k: to
+ * dst, from us, for our fe80:: address. */
+static void check_na(const uint8_t *f, size_t len, const struct ccm_key *k, const uint8_t *dst) {
+    static uint8_t  body[MAC_FRAME_MAX];
+    struct mac_data d;
+    CHECK_EQ(mac_open_data(k, f, len, body, sizeof body, &d), MAC_OPEN_OK);
+    CHECK_MEM(d.dst, dst, 8);
+    CHECK_EQ(d.dgram_len, 43);
+    if (d.dgram_len != 43) {
+        return;
+    }
+    uint8_t self[16], to[16];
+    ip_of(own, false, self);
+    ip_of(dst, false, to);
+    CHECK_EQ(d.dgram[0], 0x7B); /* hop limit 255 */
+    CHECK_EQ(d.dgram[1], 0x33);
+    CHECK_EQ(d.dgram[2], 58);
+    CHECK_EQ(d.dgram[3], 136);
+    CHECK_EQ(d.dgram[7], 0xE0); /* R, S, O */
+    CHECK_MEM(d.dgram + 11, self, 16);
+    CHECK_EQ(d.dgram[27], 2); /* target link-layer address: our EUI-64 */
+    CHECK_EQ(d.dgram[28], 2);
+    for (unsigned i = 0; i < 8; i++) {
+        CHECK_EQ(d.dgram[29 + i], own[7 - i]);
+    }
+    CHECK_EQ(lowpan_icmp6_checksum(self, to, d.dgram + 3, 40), 0);
+}
+
+/* The link's notes waiting, the last one into last (if any). */
+static unsigned drain_notes(char *last, size_t cap) {
+    char     t[LINK_NOTE_MAX];
+    unsigned k = 0;
+    while (link_note_next(t, sizeof t)) {
+        CHECK(strlen(t) < LINK_NOTE_MAX - 1u);
+        CHECK(strlen(t) < 189u - 20u); /* a log line, with its prefix */
+        snprintf(last, cap, "%s", t);
+        k++;
+    }
+    return k;
+}
+
+/* #88 (a), (c): a solicitation for our address from a device of our
+ * network gets a unicast advertisement under the network key; one from the
+ * window's joiner under the pairing key gets it under the pairing key; an
+ * echo request to us gets its reply; a copy while the answer waits gets
+ * none; a solicitation for another node, under a wrong key, or from a
+ * stranger under the pairing key gets nothing; everything is counted. */
+static void test_icmp_link(uint32_t *now_ms) {
+    static uint8_t f[MAC_FRAME_MAX], p[MAC_FRAME_MAX];
+    char           last[LINK_NOTE_MAX] = "";
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 95000, UINT32_MAX);
+    run_ms(now_ms, 2000);
+    drain_notes(last, sizeof last);
+
+    /* A device of our network (it holds the key) broadcasts the
+     * solicitation: one advertisement, to it, on its next sample. */
+    size_t pl = ns_pkt(p, dev, own);
+    size_t n  = mac_build_broadcast(&key, f, sizeof f, false, 0x11, dev, 0x9001, p, pl);
+    n_data_log  = 0; /* the log holds 16 */
+    unsigned nd = 0;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    CHECK_EQ(link_stats()->ns_own, 1);
+    CHECK_EQ(link_stats()->na_queued, 1);
+    CHECK_EQ(drain_notes(last, sizeof last), 1);
+    CHECK(strstr(last, "neighbor solicitation for our fe80:: address: advertisement queued") != NULL);
+    /* Asked again while it waits: no second copy. */
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x12, dev, 0x9002, p, pl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    CHECK_EQ(link_stats()->ns_own, 2);
+    CHECK_EQ(link_stats()->na_queued, 1);
+    CHECK_EQ(link_stats()->icmp_copy, 1);
+    drain_notes(last, sizeof last);
+    CHECK(strstr(last, "still queued") != NULL);
+    auto_ack = dev;
+    n_rep    = 0;
+    run_ms(now_ms, 3000);
+    CHECK(n_data_log > nd);
+    if (n_data_log > nd) {
+        check_na(data_log[nd], data_log_len[nd], &key, dev);
+    }
+    CHECK_EQ(link_stats()->icmp_delivered, 1);
+    CHECK_EQ(rep_kind[0], TXK_ICMP);
+    drain_notes(last, sizeof last);
+    CHECK(strstr(last, "delivered") != NULL);
+    /* Once it has gone, a new solicitation gets a new one. */
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x13, dev, 0x9003, p, pl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    CHECK_EQ(link_stats()->na_queued, 2);
+    run_ms(now_ms, 3000);
+    CHECK_EQ(link_stats()->icmp_delivered, 2);
+
+    /* Unicast to us in a Data frame (IPHC 7b 33, to our fe80::): the same. */
+    uint8_t s16[16], self[16];
+    ip_of(dev, false, s16);
+    ip_of(own, false, self);
+    uint8_t u[27] = {0x7B, 0x33, 58, 135};
+    memcpy(u + 3 + 8, self, 16);
+    uint16_t c = lowpan_icmp6_checksum(s16, self, u + 3, 24);
+    u[5]       = (uint8_t)(c >> 8);
+    u[6]       = (uint8_t)c;
+    n          = mac_build_data(&key, f, sizeof f, false, 0x14, own, dev, 0x9004, u, sizeof u);
+    n_data_log = 0;
+    nd         = 0;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK_EQ(link_stats()->na_queued, 3);
+    run_ms(now_ms, 3000);
+    CHECK(n_data_log > nd);
+    if (n_data_log > nd) {
+        check_na(data_log[nd], data_log_len[nd], &key, dev);
+    }
+    CHECK_EQ(link_uplink_peek(f, sizeof f), 0); /* nothing of it to the server */
+
+    /* An echo request to our fe80:: address: the reply. */
+    uint8_t e[14] = {0x7A, 0x33, 58, 128, 0, 0, 0, 0x40, 0x40, 0x07, 0x08, 1, 2, 3};
+    c             = lowpan_icmp6_checksum(s16, self, e + 3, 11);
+    e[5]          = (uint8_t)(c >> 8);
+    e[6]          = (uint8_t)c;
+    n             = mac_build_data(&key, f, sizeof f, false, 0x15, own, dev, 0x9005, e, sizeof e);
+    n_data_log = 0;
+    nd            = 0;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_NOT_RELAYED);
+    CHECK_EQ(link_stats()->echo_own, 1);
+    CHECK_EQ(link_stats()->echo_queued, 1);
+    run_ms(now_ms, 3000);
+    CHECK(n_data_log > nd);
+    if (n_data_log > nd) {
+        static uint8_t  body[MAC_FRAME_MAX];
+        struct mac_data d;
+        CHECK_EQ(mac_open_data(&key, data_log[nd], data_log_len[nd], body, sizeof body, &d),
+                 MAC_OPEN_OK);
+        CHECK_EQ(d.dgram_len, sizeof e);
+        CHECK_EQ(d.dgram[3], 129);
+        CHECK_MEM(d.dgram + 7, e + 7, sizeof e - 7u);
+        CHECK_EQ(lowpan_icmp6_checksum(self, s16, d.dgram + 3, 11), 0);
+    }
+    auto_ack = NULL;
+
+    /* Not ours to answer: another node's address; a wrong key; a stranger
+     * under the pairing key without a window. Nothing queued, nothing
+     * counted as ours. */
+    uint32_t ns = link_stats()->ns_own, q = link_stats()->na_queued;
+    pl          = ns_pkt(p, dev, joiner);
+    n           = mac_build_broadcast(&key, f, sizeof f, false, 0x16, dev, 0x9006, p, pl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    struct ccm_key wrong;
+    ccm_set_key(&wrong, v_key2.p);
+    pl = ns_pkt(p, dev, own);
+    n  = mac_build_broadcast(&wrong, f, sizeof f, false, 0x17, dev, 0x9007, p, pl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_MIC_FAIL);
+    ccm_set_key(&pk, pair_static_key);
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 0x18, joiner, 0x9008, p, pl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_MIC_FAIL);
+    CHECK_EQ(link_stats()->ns_own, ns);
+    CHECK_EQ(link_stats()->na_queued, q);
+    CHECK_EQ(drain_notes(last, sizeof last) >= 1u, true); /* the answers' ends only */
+    CHECK(strstr(last, "neighbor solicitation") == NULL);
+
+    /* In a window: the joiner's solicitation under the pairing key (before
+     * it has our key) gets the advertisement under the pairing key, a
+     * window frame; a stranger's is not even tried. */
+    uint8_t rnd[PAIR_RAND_LEN];
+    memset(rnd, 0x33, sizeof rnd);
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    beacon_to(joiner, 0x50, *now_ms);
+    pl = ns_pkt(p, joiner, own);
+    n  = mac_build_broadcast(&pk, f, sizeof f, false, 0x19, stranger, 0x9009, p, pl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_MIC_FAIL);
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 0x1A, joiner, 0x900A, p, pl);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    CHECK_EQ(link_stats()->na_queued, q + 1u);
+    CHECK_EQ(csl_pairing_jobs(), 1); /* a window frame: it goes with the window */
+    drain_notes(last, sizeof last);
+    CHECK(strstr(last, "pairing key: advertisement queued") != NULL);
+    n_data_log = 0;
+    nd = 0;
+    run_ms(now_ms, 2500);
+    CHECK(n_data_log > nd);
+    if (n_data_log > nd) {
+        check_na(data_log[nd], data_log_len[nd], &pk, joiner);
+    }
+    link_pair_close();
+    run_ms(now_ms, 12000);
+    CHECK(!link_pair_frames_queued());
+
+    /* The 2026-12-15 case: the joiner took our key from the fallback
+     * d/pair and asks for our address under the network key. It is no
+     * member yet and has no anchor, and the hour is between the 24 s and
+     * the 27 s class: its advertisement still goes (27 s class during its
+     * exchange), under the network key. */
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
+    beacon_to(joiner, 0x51, *now_ms);
+    sim_csl_airtime_us = 25500000u;
+    n  = mac_build_broadcast(&key, f, sizeof f, false, 0x1B, joiner, 0x900B, p, pl);
+    n_data_log = 0;
+    nd = 0;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    CHECK_EQ(link_stats()->na_queued, q + 2u);
+    CHECK_EQ(csl_pairing_jobs(), 0);
+    run_ms(now_ms, 2500);
+    CHECK(n_data_log > nd);
+    if (n_data_log > nd) {
+        check_na(data_log[nd], data_log_len[nd], &key, joiner);
+    }
+    /* Outside its exchange the same device's goes in the 24 s class: it
+     * waits. */
+    link_pair_close();
+    run_ms(now_ms, 12000);
+    n  = mac_build_broadcast(&key, f, sizeof f, false, 0x1C, joiner, 0x900C, p, pl);
+    n_data_log = 0;
+    nd = 0;
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 5000);
+    CHECK_EQ(n_data_log, nd);
+    sim_csl_airtime_us = 0;
+    run_ms(now_ms, 15000); /* the next look admits it */
+    CHECK(n_data_log > nd);
+    drain_notes(last, sizeof last);
+}
+
 static void test_from_network(void) {
     static const bool want[LINK_RX_COUNT] = {
         [LINK_RX_BAD_CRC]       = false,
@@ -2004,5 +2267,6 @@ int main(void) {
     test_tx_kinds(&now_ms);
     test_ra_admission(&now_ms);
     test_pair_jobs_end_with_window(&now_ms);
+    test_icmp_link(&now_ms);
     return TEST_REPORT("test_link");
 }

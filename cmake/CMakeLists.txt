@@ -425,6 +425,7 @@ add_executable(${BINARY}
     ../src/msgq.c
     ../src/relay.c
     ../src/link.c
+    ../src/icmp6.c
     ../src/txkind.c
     ../src/zone.c
     ../src/extui.c

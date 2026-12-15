@@ -602,23 +602,46 @@ enum lowpan_reasm_result lowpan_reasm_add(struct lowpan_reasm *r,
     return LOWPAN_REASM_DONE;
 }
 
+/* --- ICMPv6 checksum -------------------------------------------------------- */
+uint16_t lowpan_icmp6_checksum(const uint8_t  src[16],
+                               const uint8_t  dst[16],
+                               const uint8_t *msg,
+                               size_t         len) {
+    return fold(sum16(pseudo(src, dst, (uint32_t)len, LOWPAN_NH_ICMPV6), msg, len));
+}
+
 /* --- Router Advertisement ------------------------------------------------- */
 size_t lowpan_build_ra(uint8_t      *out,
                        size_t        cap,
                        const uint8_t src_wire[8],
                        const uint8_t gateway[4],
                        const uint8_t dns[4]) {
-    if (cap < LOWPAN_RA_LEN) {
+    return lowpan_build_ra_to(out, cap, src_wire, NULL, gateway, dns);
+}
+
+size_t lowpan_build_ra_to(uint8_t      *out,
+                          size_t        cap,
+                          const uint8_t src_wire[8],
+                          const uint8_t dst_wire[8],
+                          const uint8_t gateway[4],
+                          const uint8_t dns[4]) {
+    size_t len = dst_wire ? LOWPAN_RA_UNICAST_LEN : LOWPAN_RA_LEN;
+    if (cap < len) {
         return 0;
     }
     /* IPHC 7b 3b: TF elided, next header inline (ICMPv6), hop limit 255,
-     * source from the L2 address, destination ff02::1 as one byte. */
-    out[0]     = 0x7B;
-    out[1]     = 0x3B;
-    out[2]     = LOWPAN_NH_ICMPV6;
-    out[3]     = 0x01;
-    uint8_t *m = out + 4;
-    memset(m, 0, LOWPAN_RA_LEN - 4u);
+     * source from the L2 address, destination ff02::1 as one byte. To one
+     * device (#73): 7b 33, the destination its link-local address, from
+     * the L2 destination. */
+    out[0]   = 0x7B;
+    out[1]   = dst_wire ? IPHC_LL1 : 0x3B;
+    out[2]   = LOWPAN_NH_ICMPV6;
+    size_t h = 3;
+    if (!dst_wire) {
+        out[h++] = 0x01;
+    }
+    uint8_t *m = out + h;
+    memset(m, 0, len - h);
     m[0]  = 134;  /* Router Advertisement */
     m[4]  = 64;   /* hop limit */
     m[5]  = 0x40; /* other configuration */
@@ -647,9 +670,11 @@ size_t lowpan_build_ra(uint8_t      *out,
     uint8_t                         src[16], dst[16] = {0xFF, 0x02};
     dst[15] = 0x01;
     (void)lowpan_addr_ipv6(&ll, src_wire, src);
-    uint32_t msg_len = LOWPAN_RA_LEN - 4u;
-    uint16_t ck      = fold(sum16(pseudo(src, dst, msg_len, LOWPAN_NH_ICMPV6), m, msg_len));
-    m[2]             = (uint8_t)(ck >> 8);
-    m[3]             = (uint8_t)ck;
-    return LOWPAN_RA_LEN;
+    if (dst_wire) {
+        (void)lowpan_addr_ipv6(&ll, dst_wire, dst);
+    }
+    uint16_t ck = lowpan_icmp6_checksum(src, dst, m, LOWPAN_RA_MSG_LEN);
+    m[2]        = (uint8_t)(ck >> 8);
+    m[3]        = (uint8_t)ck;
+    return len;
 }

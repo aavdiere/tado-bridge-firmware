@@ -49,7 +49,7 @@ void txkind_lines(const struct txkind_minute *m,
     snprintf(l1,
              TXKIND_LINE_MAX + 1u,
              "tx: 60 s by kind (count ms): srv req %u %lu, srv ans %u %lu, zone ans %u %lu, zone "
-             "relay %u %lu, extui %u %lu, d/pair %u %lu",
+             "relay %u %lu, extui %u %lu, d/pair %u %lu, icmp %u %lu",
              (unsigned)m->n[TXK_SRV_REQ],
              ms(m->air_us[TXK_SRV_REQ]),
              (unsigned)m->n[TXK_SRV_ANS],
@@ -61,7 +61,9 @@ void txkind_lines(const struct txkind_minute *m,
              (unsigned)m->n[TXK_EXTUI],
              ms(m->air_us[TXK_EXTUI]),
              (unsigned)m->n[TXK_DPAIR],
-             ms(m->air_us[TXK_DPAIR]));
+             ms(m->air_us[TXK_DPAIR]),
+             (unsigned)m->n[TXK_ICMP],
+             ms(m->air_us[TXK_ICMP]));
     snprintf(l2,
              TXKIND_LINE_MAX + 1u,
              "tx: 60 s by kind: RA per %u %lu, sol %u %lu, pair %u %lu, beacon %lu %lu, ack %lu "

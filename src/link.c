@@ -5,6 +5,7 @@
 #include "csl.h"
 #include "devlist.h"
 #include "extui.h"
+#include "icmp6.h"
 #include "lowpan.h"
 #include "members.h"
 #include "msgq.h"
@@ -17,6 +18,7 @@
 
 #include "mbedtls/platform_util.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Queues between the radio task and the net task, in static RAM
@@ -191,16 +193,61 @@ static struct zone_hops hops;
  * coordinator's reports. The kind of a datagram id: a server downlink's
  * from relay_req (bit id % 256 set: a request), which holds every id
  * queued since there are fewer jobs than 256 ids; an answer id's from
- * answer_extui (set: an empty ACK to a z/extui answer, else a zone
- * answer); a Router Advertisement's from ra_kind, the kind of the one set
- * queued (no other is queued before it has gone, router_advertisement()).
- * ra_rs: a Router Solicitation came since the last advertisement was
- * queued. */
+ * answer_kind (the kind it was queued as: a zone answer, an empty ACK to a
+ * z/extui answer, an ICMPv6 answer); a Router Advertisement's from
+ * ra_kind, the kind of the one set queued (no other is queued before it
+ * has gone, router_advertisement()). ra_rs: a Router Solicitation came
+ * since the last advertisement was queued. */
 static struct txkind_minute tx_minute;
 static uint8_t              relay_req[256u / 8u];
-static uint8_t              answer_extui[(ID_ANSWER_LAST - ID_ANSWER_FIRST + 8u) / 8u];
-static uint8_t              ra_kind = TXK_RA_PERIODIC;
-static bool                 ra_rs;
+static uint8_t              answer_kind[ID_ANSWER_LAST - ID_ANSWER_FIRST + 1u];
+/* --- Log notes (#88, #73), see link_note_next() --- */
+/* What the link did on its own for a device (#88, #73), for the radio
+ * task's log after the frame's line or after link_poll()
+ * (link_note_next()): fixed records, formatted only when logged. A full
+ * ring drops the newest and counts it. No address in the text. */
+enum note_kind {
+    NOTE_NA,         /* a: bit 0 our aaaa:: address, bit 1 under the pairing key */
+    NOTE_ECHO,       /* a: as NOTE_NA */
+    NOTE_ICMP_COPY,  /* a: the ICMPv6 type asked for */
+    NOTE_ICMP_FULL,  /* a: as NOTE_ICMP_COPY */
+    NOTE_ICMP_PEER,  /* a: as NOTE_ICMP_COPY */
+    NOTE_NS_INVALID, /* - */
+    NOTE_ICMP_DONE,  /* a: 1 delivered */
+    NOTE_KINDS,
+};
+struct link_note {
+    uint8_t  kind, a;
+    uint16_t id;
+};
+#define LINK_NOTES 8u
+static struct link_note notes[LINK_NOTES];
+static uint8_t          notes_head, notes_n;
+
+/* ICMPv6 answers (#88) queued and not yet reported final, one per device
+ * and type at most: a device that asks again while its answer waits (the
+ * 2026-12-15 joiner sent its solicitation three times, 10 s apart) gets no
+ * second copy, as freedo (tado/icmp.go answerICMPv6). ICMP_PEND bounds what
+ * the devices can make us send at once. An entry also ends ICMP_PEND_MS
+ * after it was queued, longer than a job can live (CSL_AIRTIME_LIFETIME_US
+ * plus its look, 104 s, then CSL_ATTEMPTS trains CSL_RETRY_GAP_US apart),
+ * so a report that never comes (a new key's csl_init() drops the queue
+ * unreported) cannot hold a slot for ever. */
+#define ICMP_PEND    4u
+#define ICMP_PEND_MS 120000u
+_Static_assert(ICMP_PEND_MS > CSL_AIRTIME_LIFETIME_US / 1000u + 11000u
+                                  + CSL_ATTEMPTS * (CSL_RETRY_GAP_US / 1000u + 1100u),
+               "an answer's slot outlives its job");
+static struct {
+    bool     used;
+    uint8_t  type; /* the answer's */
+    uint16_t id;
+    uint32_t queued_ms;
+    uint8_t  dst[MAC_EUI_LEN];
+} icmp_pend[ICMP_PEND];
+
+static uint8_t ra_kind = TXK_RA_PERIODIC;
+static bool    ra_rs;
 _Static_assert(CSL_JOB_POOL < 256u, "a server downlink's id bit is its own while it is queued");
 
 static void bit_set(uint8_t *bits, unsigned i, bool on) {
@@ -235,9 +282,12 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
     pair_init();
     beacon_len = 0;
     tx_minute  = (struct txkind_minute){0};
-    ra_kind    = TXK_RA_PERIODIC;
-    ra_rs      = false;
-    ra_went    = false;
+    memset(answer_kind, TXK_ZONE_ANS, sizeof answer_kind);
+    memset(icmp_pend, 0, sizeof icmp_pend);
+    notes_n = 0;
+    ra_kind = TXK_RA_PERIODIC;
+    ra_rs   = false;
+    ra_went = false;
     link_clear_key();
 }
 
@@ -283,6 +333,7 @@ void link_set_key(uint16_t      pan,
     csl_restart(first_counter, counter_limit);
     extui_init(own);       /* its queued requests went with the coordinator's queue */
     zone_hops_init(&hops); /* and the hops */
+    memset(icmp_pend, 0, sizeof icmp_pend); /* and the ICMPv6 answers, unreported */
     ra_armed = false;
     ra_went  = false; /* a new network has had none of ours */
 }
@@ -299,6 +350,7 @@ void link_clear_key(void) {
     csl_restart(0, 0);
     extui_init(own);
     zone_hops_init(&hops);
+    memset(icmp_pend, 0, sizeof icmp_pend);
     ra_armed = false;
     ra_went  = false;
 }
@@ -321,6 +373,196 @@ bool link_uplink_room(void) {
 
 const struct link_stats *link_stats(void) {
     return &stats;
+}
+
+/* --- Log notes ---------------------------------------------------------------- */
+
+static void note(enum note_kind k, unsigned a, uint16_t id) {
+    if (notes_n == LINK_NOTES) {
+        stats.notes_lost++;
+        return;
+    }
+    notes[(notes_head + notes_n) % LINK_NOTES] = (struct link_note){(uint8_t)k, (uint8_t)a, id};
+    notes_n++;
+}
+
+static const char *icmp_name(unsigned type) {
+    return type == ICMP6_NS ? "neighbor solicitation" : "echo request";
+}
+
+bool link_note_next(char *out, size_t cap) {
+    if (notes_n == 0 || cap == 0) {
+        return false;
+    }
+    struct link_note n = notes[notes_head];
+    notes_head         = (uint8_t)((notes_head + 1u) % LINK_NOTES);
+    notes_n--;
+    const char *scope = (n.a & 1u) ? "aaaa::" : "fe80::";
+    const char *key   = (n.a & 2u) ? ", pairing key" : "";
+    switch ((enum note_kind)n.kind) {
+        case NOTE_NA:
+            snprintf(out,
+                     cap,
+                     "icmp: neighbor solicitation for our %s address%s: advertisement queued as "
+                     "datagram %u",
+                     scope,
+                     key,
+                     (unsigned)n.id);
+            break;
+        case NOTE_ECHO:
+            snprintf(out,
+                     cap,
+                     "icmp: echo request to our %s address%s: reply queued as datagram %u",
+                     scope,
+                     key,
+                     (unsigned)n.id);
+            break;
+        case NOTE_ICMP_COPY:
+            snprintf(
+                out, cap, "icmp: %s: an answer to it is still queued, not again", icmp_name(n.a));
+            break;
+        case NOTE_ICMP_FULL:
+            snprintf(
+                out, cap, "icmp: %s: NOT ANSWERED, no answer slot or job free", icmp_name(n.a));
+            break;
+        case NOTE_ICMP_PEER:
+            snprintf(out, cap, "icmp: %s: not the named spare, no answer", icmp_name(n.a));
+            break;
+        case NOTE_NS_INVALID:
+            snprintf(out,
+                     cap,
+                     "icmp: neighbor solicitation for our address not valid (hop limit, "
+                     "destination or options): no answer");
+            break;
+        case NOTE_ICMP_DONE:
+            snprintf(out,
+                     cap,
+                     "icmp: answer datagram %u %s",
+                     (unsigned)n.id,
+                     n.a ? "delivered" : "FAILED (no ack)");
+            break;
+        default:
+            snprintf(out, cap, "link: note %u", (unsigned)n.kind);
+            break;
+    }
+    return true;
+}
+
+/* --- ICMPv6 answers (#88) ------------------------------------------------------ */
+/* The answer id just queued is used: the next answer takes the next. */
+static void answer_id_used(void) {
+    answer_next_id = answer_next_id < ID_ANSWER_LAST ? (uint16_t)(answer_next_id + 1u)
+                                                     : (uint16_t)ID_ANSWER_FIRST;
+}
+
+/* An ICMPv6 packet from src (to l2_dst, NULL for a broadcast) that opened
+ * under key: a device of our network (the network key; it holds our key),
+ * or the open window's joiner under the pairing key (src/pair.h,
+ * pair_is_joiner(), checked by the caller). The CLAUDE.md rule (never
+ * answer what is not addressed to us) holds: icmp6_answer() answers only a
+ * solicitation for one of our own addresses, or an echo to one. The
+ * answer is an ordinary downlink: queued with the coordinator, sent on the
+ * device's next sample behind a wake-up train (a short one on an anchor,
+ * admitted in the 27 s class then, src/csl.h), through the transmit gate.
+ * Runs in frame_done(), after the frame's own Enhanced ACK: nothing here is
+ * on that path. The window's joiner gets its answer in the 27 s class
+ * (CSL_JOB_HIGH) during its exchange: its 2.04 to d/pair waits for it. */
+static void icmp_in(const uint8_t  src[MAC_EUI_LEN],
+                    const uint8_t *l2_dst,
+                    const uint8_t *pkt,
+                    size_t         len,
+                    enum csl_key   key,
+                    uint32_t       now_ms) {
+    uint8_t         ans[LOWPAN_FRAME_MAX];
+    enum icmp6_seen seen  = ICMP6_SEEN_NONE;
+    uint8_t         type  = 0;
+    size_t          n     = icmp6_answer(pkt, len, src, l2_dst, own, ans, sizeof ans, &seen, &type);
+    unsigned        asked = seen == ICMP6_SEEN_NS_OWN ? ICMP6_NS : ICMP6_ECHO_REQ;
+    switch (seen) {
+        case ICMP6_SEEN_NS_OWN:
+            stats.ns_own++;
+            break;
+        case ICMP6_SEEN_NS_INVALID:
+            stats.ns_own++;
+            stats.ns_invalid++;
+            note(NOTE_NS_INVALID, 0, 0);
+            return;
+        case ICMP6_SEEN_ECHO_OWN:
+            stats.echo_own++;
+            break;
+        default:
+            return;
+    }
+    if (n == 0) {
+        return; /* an echo across scopes, or too large for one frame */
+    }
+#if TXGATE_NET_ON_PROTECTED
+    if (!txgate_unicast_allowed(src)) {
+        note(NOTE_ICMP_PEER, asked, 0);
+        return;
+    }
+#endif
+    unsigned slot = ICMP_PEND;
+    for (unsigned i = 0; i < ICMP_PEND; i++) {
+        if (icmp_pend[i].used && (uint32_t)(now_ms - icmp_pend[i].queued_ms) >= ICMP_PEND_MS) {
+            icmp_pend[i].used = false; /* its report never came */
+        }
+        if (icmp_pend[i].used && icmp_pend[i].type == type
+            && memcmp(icmp_pend[i].dst, src, MAC_EUI_LEN) == 0) {
+            stats.icmp_copy++;
+            note(NOTE_ICMP_COPY, asked, 0);
+            return;
+        }
+        if (!icmp_pend[i].used && slot == ICMP_PEND) {
+            slot = i;
+        }
+    }
+    unsigned flags = key == CSL_KEY_PAIRING ? CSL_JOB_PAIRING : 0u;
+    if (pair_is_joiner(src) && pair_engaged(now_ms)) {
+        flags |= CSL_JOB_HIGH;
+    }
+    uint16_t id = answer_next_id;
+    if (slot == ICMP_PEND || !csl_enqueue_data(src, ans, n, id, flags, key)) {
+        stats.icmp_full++;
+        note(NOTE_ICMP_FULL, asked, 0);
+        return;
+    }
+    icmp_pend[slot].used      = true;
+    icmp_pend[slot].type      = type;
+    icmp_pend[slot].id        = id;
+    icmp_pend[slot].queued_ms = now_ms;
+    memcpy(icmp_pend[slot].dst, src, MAC_EUI_LEN);
+    answer_kind[id - ID_ANSWER_FIRST] = TXK_ICMP;
+    answer_id_used();
+    struct icmp6_in in;
+    unsigned        a = key == CSL_KEY_PAIRING ? 2u : 0u;
+    if (icmp6_parse(pkt, len, src, l2_dst, &in) && in.src_ctx0) {
+        a |= 1u;
+    }
+    if (type == ICMP6_NA) {
+        stats.na_queued++;
+        note(NOTE_NA, a, id);
+    } else {
+        stats.echo_queued++;
+        note(NOTE_ECHO, a, id);
+    }
+}
+
+/* The coordinator's final report of datagram id to dst: an ICMPv6 answer's
+ * slot is free again. */
+static void icmp_done(uint16_t id, const uint8_t dst[MAC_EUI_LEN], bool delivered) {
+    for (unsigned i = 0; i < ICMP_PEND; i++) {
+        if (icmp_pend[i].used && icmp_pend[i].id == id
+            && memcmp(icmp_pend[i].dst, dst, MAC_EUI_LEN) == 0) {
+            icmp_pend[i].used = false;
+            if (delivered) {
+                stats.icmp_delivered++;
+            } else {
+                stats.icmp_failed++;
+            }
+            note(NOTE_ICMP_DONE, delivered, id);
+        }
+    }
 }
 
 /* --- Receive ---------------------------------------------------------------- */
@@ -377,12 +619,6 @@ static enum link_rx on_pairing(bool rs, uint32_t now_ms) {
     return LINK_RX_PAIRING;
 }
 
-/* The answer id just queued is used: the next answer takes the next. */
-static void answer_id_used(void) {
-    answer_next_id = answer_next_id < ID_ANSWER_LAST ? (uint16_t)(answer_next_id + 1u)
-                                                     : (uint16_t)ID_ANSWER_FIRST;
-}
-
 /* A device's CON answer to our z/extui request (the separate response
  * after its empty ACK) gets our empty ACK (#65 review L2), else it sends
  * it again up to four times. To the device that sent it (a member: its
@@ -405,7 +641,7 @@ extui_ack_send(const uint8_t src[MAC_EUI_LEN], const struct relay_uplink *up, ui
     if (n != 0
         && relay_send_ll(&relay, src, up->dport, up->port, ack, n, answer_next_id)
                == RELAY_DOWN_QUEUED) {
-        bit_set(answer_extui, answer_next_id - ID_ANSWER_FIRST, true);
+        answer_kind[answer_next_id - ID_ANSWER_FIRST] = TXK_EXTUI;
         answer_id_used();
         stats.extui_acks_queued++;
     } else {
@@ -522,7 +758,7 @@ static void zone_datagram(const struct mac_data *d, const struct relay_uplink *u
         stats.zone_acks_dropped++;
         return;
     }
-    bit_set(answer_extui, id - ID_ANSWER_FIRST, false);
+    answer_kind[id - ID_ANSWER_FIRST] = TXK_ZONE_ANS;
     answer_id_used();
     zone_last.verdict   = ZONE_QUEUED;
     zone_last.answer_id = id;
@@ -547,7 +783,9 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
         memcpy(src + 5, mac_eui_suffix, 3);
         if (pair_is_joiner(src)
             && mac_open_data(pair_key(), frame, len, plain, sizeof plain, &d) == MAC_OPEN_OK) {
-            return on_pairing(is_router_solicitation(d.dgram, d.dgram_len), now_ms);
+            enum link_rx r = on_pairing(is_router_solicitation(d.dgram, d.dgram_len), now_ms);
+            icmp_in(d.src, own, d.dgram, d.dgram_len, CSL_KEY_PAIRING, now_ms);
+            return r;
         }
         return LINK_RX_MIC_FAIL;
     }
@@ -620,9 +858,10 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
         case RELAY_UP_DUPLICATE:
             return LINK_RX_DUPLICATE;
         case RELAY_UP_NOT_UDP:
-            if (is_router_solicitation(d.dgram, d.dgram_len)) {
+            if (is_router_solicitation(up.dgram, up.dgram_len)) {
                 solicit(now_ms);
             }
+            icmp_in(d.src, own, up.dgram, up.dgram_len, CSL_KEY_NETWORK, now_ms);
             zone_datagram(&d, &up);
             return LINK_RX_NOT_RELAYED;
         case RELAY_UP_NOT_OURS:
@@ -643,7 +882,9 @@ static enum link_rx on_broadcast(const uint8_t *frame, size_t len, uint32_t now_
         if (len >= MAC_HDR_LEN && pair_is_joiner(frame + 5)
             && mac_open(pair_key(), frame, len, plain, sizeof plain, &n) == MAC_OPEN_OK
             && n >= 2u) {
-            return on_pairing(is_router_solicitation(plain + 2, n - 2u), now_ms);
+            enum link_rx r = on_pairing(is_router_solicitation(plain + 2, n - 2u), now_ms);
+            icmp_in(frame + 5, NULL, plain + 2, n - 2u, CSL_KEY_PAIRING, now_ms);
+            return r;
         }
         return LINK_RX_MIC_FAIL;
     }
@@ -651,6 +892,9 @@ static enum link_rx on_broadcast(const uint8_t *frame, size_t len, uint32_t now_
     heard_ms = now_ms;
     if (is_router_solicitation(plain + 2, n - 2u)) {
         solicit(now_ms);
+    }
+    if (len >= MAC_HDR_LEN) {
+        icmp_in(frame + 5, NULL, plain + 2, n - 2u, CSL_KEY_NETWORK, now_ms); /* src in the clear */
     }
     return LINK_RX_BROADCAST;
 }
@@ -1000,7 +1244,7 @@ enum txkind link_tx_kind(uint16_t id) {
         return TXK_EXTUI;
     }
     if (id >= ID_ANSWER_FIRST && id <= ID_ANSWER_LAST) {
-        return bit_get(answer_extui, id - ID_ANSWER_FIRST) ? TXK_EXTUI : TXK_ZONE_ANS;
+        return (enum txkind)answer_kind[id - ID_ANSWER_FIRST];
     }
     if (id == ID_DPAIR) {
         return TXK_DPAIR;
@@ -1033,6 +1277,9 @@ void link_on_report(const struct csl_report *r) {
         pair_dpair_done(r->dst, r->outcome == CSL_DELIVERED);
     }
     extui_report(r->id, r->dst, r->final, r->outcome == CSL_DELIVERED, link_ms); /* its ids only */
+    if (r->final && r->id >= ID_ANSWER_FIRST && r->id <= ID_ANSWER_LAST) {
+        icmp_done(r->id, r->dst, r->outcome == CSL_DELIVERED); /* its ids only */
+    }
     if (r->id >= ID_HOP_FIRST && r->id <= ID_HOP_LAST && r->final) {
         zone_hop_release(&hops, r->id - ID_HOP_FIRST);
         if (r->outcome == CSL_DELIVERED) {

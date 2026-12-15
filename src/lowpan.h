@@ -182,16 +182,39 @@ enum lowpan_reasm_result lowpan_reasm_add(struct lowpan_reasm *r,
 /* Datagrams still incomplete (after dropping expired ones). */
 unsigned lowpan_reasm_pending(struct lowpan_reasm *r, uint32_t now_ms);
 
+/* --- ICMPv6 ----------------------------------------------------------------- */
+/* RFC 4443 checksum of the ICMPv6 message msg (len bytes) from src to dst:
+ * the value to write into msg[2..3] when they are zero, or 0 when msg
+ * carries a correct checksum. */
+uint16_t
+lowpan_icmp6_checksum(const uint8_t src[16], const uint8_t dst[16], const uint8_t *msg, size_t len);
+
 /* --- Router Advertisement ------------------------------------------------- */
 /* The Router Advertisement the bridge broadcasts to ff02::1, as a
  * compressed packet for mac_build_broadcast() (freedo tado/broadcast.go:
  * 189-240). gateway and dns are IPv4 addresses in network order. Returns
  * the length (84) or 0 if cap is too small. */
-#define LOWPAN_RA_LEN 84u
+#define LOWPAN_RA_MSG_LEN 80u /* the ICMPv6 message */
+#define LOWPAN_RA_LEN     84u
 size_t lowpan_build_ra(uint8_t      *out,
                        size_t        cap,
                        const uint8_t src_wire[8],
                        const uint8_t gateway[4],
                        const uint8_t dns[4]);
+
+/* The same advertisement, unicast to the device dst_wire (#73, RFC 4861
+ * 6.2.6 lets a router answer a solicitation to the soliciting host's
+ * address), for one Data frame: IPHC 7b 33, both addresses link-local and
+ * elided (from the L2 addresses), so the checksum is over the device's
+ * fe80:: address; the message is the broadcast one's. dst_wire NULL: the
+ * broadcast form, lowpan_build_ra(). Returns LOWPAN_RA_UNICAST_LEN (83),
+ * or 0 if cap is too small. */
+#define LOWPAN_RA_UNICAST_LEN 83u
+size_t lowpan_build_ra_to(uint8_t      *out,
+                          size_t        cap,
+                          const uint8_t src_wire[8],
+                          const uint8_t dst_wire[8],
+                          const uint8_t gateway[4],
+                          const uint8_t dns[4]);
 
 #endif

@@ -169,5 +169,38 @@ int main(void) {
     CHECK(n_data >= 1u);
     CHECK_MEM(data_dst, spare, 8);
     CHECK_EQ(extui_stats()->reads, 0);
+
+    /* #88: a Neighbor Solicitation for our address is answered for the
+     * named spare only (src/txgate.h rule 6). */
+    for (unsigned k = 0; k < 2u; k++) {
+        const uint8_t *src = k ? spare : other;
+        uint8_t        s16[16] = {0xFE, 0x80}, t16[16] = {0xFE, 0x80}, g[16] = {0xFF, 0x02};
+        lowpan_iid_from_wire(src, s16 + 8);
+        lowpan_iid_from_wire(own, t16 + 8);
+        g[11]          = 0x01;
+        g[12]          = 0xFF;
+        memcpy(g + 13, t16 + 13, 3);
+        uint8_t p[9 + 24] = {0x7B, 0x39, 58, 0x02, 0x01, 0xFF, t16[13], t16[14], t16[15], 135};
+        memcpy(p + 9 + 8, t16, 16);
+        uint16_t c = lowpan_icmp6_checksum(s16, g, p + 9, 24);
+        p[11]      = (uint8_t)(c >> 8);
+        p[12]      = (uint8_t)c;
+        n          = mac_build_broadcast(&key, f, sizeof f, false, (uint8_t)(9 + k), src,
+                                         900u + k, p, sizeof p);
+        unsigned nd = n_data;
+        CHECK_EQ(link_on_frame(f, n, true, now_us, now_ms), LINK_RX_BROADCAST);
+        CHECK_EQ(link_stats()->ns_own, k + 1u);
+        CHECK_EQ(link_stats()->na_queued, k);
+        char t[LINK_NOTE_MAX];
+        CHECK(link_note_next(t, sizeof t));
+        CHECK(strstr(t, k ? "advertisement queued" : "not the named spare") != NULL);
+        run_ms(&now_ms, 15000);
+        CHECK_EQ(n_data, nd + k * CSL_ATTEMPTS);
+        if (k) {
+            CHECK_MEM(data_dst, spare, 8);
+        }
+        while (link_note_next(t, sizeof t)) {
+        }
+    }
     return TEST_REPORT("test_link_ch26");
 }
