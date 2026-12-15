@@ -46,7 +46,7 @@ int main(void) {
     timebase_init();
     faults_init();
     log_init();
-    /* One log line holds 191 characters (src/log.c). The variant comes from
+    /* One log line holds 191 characters (src/log_fmt.h). The variant comes from
      * the build's switches themselves (RADIO_TX_ALLOWED, the CMake option;
      * radio_pair_scope(): a device named by PAIR_TARGET_EUI64 in a channel-26
      * build only, #62),

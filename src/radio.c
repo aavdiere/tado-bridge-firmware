@@ -251,7 +251,7 @@ static void minute_step(unsigned step) {
                 FREQOFF_LIMIT_HZ % 1000u / 100u,
                 snap_fr.verdict == FREQOFF_WARN ? "; check the crystal (#11)" : "");
         }
-        /* Two lines: one log line holds 191 characters (src/log.c). */
+        /* Two lines: one log line holds 191 characters (src/log_fmt.h). */
         LOG("link: 60 s: acks prepared %lu sent %lu too late %lu, tx frames %lu fail %lu refused "
             "%lu "
             "(no pll lock %lu)",
@@ -345,7 +345,7 @@ static void minute_step(unsigned step) {
                 (unsigned long)snap.beacon_late,
                 (unsigned long)snap.beacon_closed,
                 (unsigned long)snap.beacon_fail);
-            LOG("pair: 60 s: totals: requests answered %lu, not answered: another exchange on %lu, "
+            LOG("pair: totals: requests answered %lu, not answered: another exchange on %lu, "
                 "device list full %lu, beacons of the exchange used %lu, not the named device %lu",
                 (unsigned long)ps->req[PAIR_REQ_OK],
                 (unsigned long)ps->req[PAIR_REQ_BUSY],

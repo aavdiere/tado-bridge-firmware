@@ -207,7 +207,7 @@ void               zone_hop_release(struct zone_hops *t, unsigned slot);
  * at most ZONE_TEXT_MAX - 1 characters, always terminated. No address, no
  * payload, no token, no key. */
 #define ZONE_TEXT_MAX \
-    160u /* with the 23-character prefix, within the 191 of a log line (src/log.c) */
+    160u /* with the 23-character prefix, within the 191 of a log line (src/log_fmt.h) */
 void zone_note_text(const struct zone_note *n, char *out, size_t cap);
 
 #endif

@@ -214,7 +214,7 @@ static void task(void *arg) {
     fwupd_init((const uint8_t *)FWIMG_APP_BASE, image_size(), image_desc.fw_version, t);
     struct fwupd_info in;
     fwupd_info(&in);
-    /* One log line holds 191 characters (src/log.c): ids as 16 hex digits,
+    /* One log line holds 191 characters (src/log_fmt.h): ids as 16 hex digits,
      * their first 8 bytes. */
     char run[17], cand[17], prev[17];
     fwupd_hex(run, in.run_id, 8u);

@@ -32,6 +32,7 @@ void log_lock_init(void) {
 
 void log_printf(const char *fmt, ...) {
     char line[192];
+    _Static_assert(sizeof line >= 3, "log_format() needs room for a character and CRLF");
     bool use_lock = lock && !panicking && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
     if (use_lock) {
         xSemaphoreTake(lock, portMAX_DELAY);
