@@ -60,6 +60,15 @@ well under 1 us; UTC from segcap's host-time log, good to tens of ms.
   python3 -I tools/sdr/watch26.py --dir ~/ib01-captures/p81/stage4-sdr \\
       --cmake config/local.cmake
   (P10 stage 3: --dir ~/ib01-captures/p10/s3-sdr)
+
+Long runs (disk): --prune deletes a segment's raw .cu8 once it is decoded
+(<seg>.csv.ok) and the next segment is analysed too (a train across the
+boundary is then classified), unless the segment holds an ALERT frame (ours
+on 26, not an image); segments with an IQ image of ours on 26 are kept up to
+--keep-images of them. The CSVs stay. --min-free-gb G with --stopfile F:
+when the capture's file system has less than G GB free, F is created (segcap
+stops on it) and a DISK GUARD line goes into the summary. 2.88 MS/s cu8 is
+5.76 MB/s, 1.73 GB per 300 s segment.
 """
 import argparse
 import collections
@@ -68,6 +77,7 @@ import datetime
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -84,6 +94,10 @@ ap.add_argument("--fs", type=float, default=2.88e6)
 ap.add_argument("--seg-s", type=float, default=300.0)
 ap.add_argument("--step-us", type=float, default=4051.0)
 ap.add_argument("--summary", default="summary.txt")
+ap.add_argument("--prune", action="store_true")
+ap.add_argument("--keep-images", type=int, default=3)
+ap.add_argument("--min-free-gb", type=float, default=0.0)
+ap.add_argument("--stopfile", default=None)
 a = ap.parse_args()
 D = os.path.expanduser(a.dir)
 P = os.path.join(D, a.prefix)
@@ -159,6 +173,8 @@ def median(v):
 
 state = dict(segs=[], rows={16: [], 26: []})
 alerts = []          # persistent ALERT lines
+disk_lines = []      # persistent DISK GUARD and prune lines
+pruned, kept = [], {}
 review = []          # lines for review (images, offset matches, frames to the bridge)
 
 
@@ -359,6 +375,11 @@ def write_summary(res, note=""):
     L = []
     for line in alerts:
         L.append(line)
+    L += disk_lines
+    if a.prune:
+        free = shutil.disk_usage(D).free / 1e9
+        L.append(f"prune: raw segments deleted {len(pruned)}, kept {len(kept)} "
+                 f"({', '.join(f'{k:03d} {v}' for k, v in sorted(kept.items())) or '-'}); free {free:.1f} GB")
     try:
         L += [l.rstrip("\n") for l in open(os.path.join(D, "notes.txt"))]
     except FileNotFoundError:
@@ -458,9 +479,43 @@ def write_summary(res, note=""):
     os.replace(tmp, os.path.join(D, a.summary))
 
 
+def prune(final=False):
+    """Delete decoded raw segments that hold nothing to keep (see --prune)."""
+    if not a.prune or res is None:
+        return
+    real = {r["seg"] for r in res[26]["real"]}
+    img = {r["seg"] for r in res[26]["img"]}
+    last = max(state["segs"])
+    for k in sorted(state["segs"]):
+        if k in kept or k in pruned or (k == last and not final):
+            continue
+        raw = "%s_%03d.cu8" % (P, k)
+        if not os.path.exists("%s_%03d.csv.ok" % (P, k)) or not os.path.exists(raw):
+            continue
+        if k in real:
+            kept[k] = "ALERT"
+        elif k in img and sum(1 for v in kept.values() if v == "image") < a.keep_images:
+            kept[k] = "image"
+        else:
+            os.remove(raw)
+            pruned.append(k)
+
+
+def disk_guard():
+    if a.min_free_gb <= 0 or not a.stopfile:
+        return
+    free = shutil.disk_usage(D).free / 1e9
+    if free < a.min_free_gb and not os.path.exists(a.stopfile):
+        open(a.stopfile, "a").write(f"watch26 disk guard {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%SZ} "
+                                    f"free {free:.1f} GB < {a.min_free_gb} GB\n")
+        disk_lines.append(f"DISK GUARD {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%SZ}: free {free:.1f} GB "
+                          f"< {a.min_free_gb} GB, created {a.stopfile} (SDR capture stops)")
+
+
 res = None
 last_write = 0
 while True:
+    disk_guard()
     try:
         done = [l.strip() for l in open(P + ".done") if l.strip()]
     except FileNotFoundError:
@@ -488,6 +543,7 @@ while True:
                 alerts.append(line)
                 with open(os.path.join(D, "ALERT"), "a") as f:     # for whoever polls the folder
                     f.write(line + "\n")
+        prune()
         write_summary(res)
         last_write = time.time()
     if time.time() - last_write >= 60:
@@ -496,6 +552,7 @@ while True:
     finished = os.path.exists(P + ".done") and os.path.exists(os.path.join(D, "capture.start")) \
         and "end " in open(os.path.join(D, "capture.start")).read()
     if finished and not todo and len(state["segs"]) == len(done):
+        prune(final=True)
         write_summary(res, "(final)")
         print("watch26: done", len(state["segs"]), "segments")
         break
