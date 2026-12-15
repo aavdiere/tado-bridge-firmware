@@ -293,6 +293,15 @@ Owner decision 2026-11-20 (`docs/README.md`, "Project decisions"): the tanoclo p
 - **Agent:** main session and `docs-keeper` prepare; the owner opens the pull request.
 - **Done when:** the owner has opened the pull request with the collected changes.
 
+### P11: Airtime: polite access and traffic cuts
+
+Owner decision 2026-12-15 (`docs/README.md`, "Project decisions"). Milestone "P11 Airtime: polite access and traffic cuts". Plan and scope: `docs/polite-access-plan.md`.
+
+- **Stage 1 (#67):** airtime admission, defer, ACK reserve, anchored retry, gates at 27 s (commits `5c93ebc`..`6c58bde`); open until bench-verified.
+- **S2 measure (#68-#71), S3 traffic cuts (#72-#77), S4 polite access behind `RADIO_PSA`, default 0 (#78-#85), S5 PSA bench run and default decision (#86, #87).**
+- **#88:** answer Neighbor Solicitation and Echo for our own address (found in the real-device pairing, `docs/test-bench-p10.md`).
+- **Done when:** S5-2 has recorded the `RADIO_PSA` default with its evidence.
+
 ## Equipment
 
 - ST-Link V2 and access to the SWD test points.

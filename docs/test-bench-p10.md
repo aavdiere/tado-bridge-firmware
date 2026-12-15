@@ -28,4 +28,16 @@ The RTT and OpenOCD logs of this night were on the previous laptop and are no lo
 - **Finding (row 45):** the RTT 1 KB up buffer (`src/rtt.c`) drops the tail of the once-a-minute report burst. Fix is an owner decision.
 - **Observation (row 46):** in the tado-image cloud run of 2026-12-10 after 23:54, "airtime last hour" reached 27.4-28.8 s of the 30 s budget; cause unknown.
 - **Later:** the owner removed the DOCKER-USER cloud access rules 2026-12-11 (the tado image can no longer reach the cloud from the bench); the long unattended run moved to a later evening, not yet done. 2026-12-15: workspace on a new laptop, bridge reconnected to tanoclo 20:16 UTC.
-- **Remaining for #63:** pair a real tado device in a 120 s window.
+- **Remaining for #63:** none; a real device was paired 2026-12-15 (below).
+
+## Real device 2026-12-15 (UTC) [V]
+
+Real device: a VA02 valve (serial in the analysis, not repeated here). Analysis of the first window: `~/ib01-captures/run-1215/keep/pair-real-notes.txt` (outside git, SDR plus RTT).
+
+- **First attempt, 20:35:27Z, failed.** The valve had not been factory-reset: it was a working member of the owner's stock network until 15 s before the window (stock bridge EUI tail `...18:83:46:d3`, channel 26). It took our network key through our `d/pair` fallback (12 s after the beacon). It then multicast a Neighbor Solicitation for our link-local address 3 times, 10 s apart; our firmware answers only Router Solicitations (`src/link.c:275-279`), so its 2.04 was never sent and the exchange closed "no progress". It sent its unicasts to the stock bridge's EUI, which we do not ACK (rule kept). 0 frames of ours on channel 26 (SDR).
+- **Owner factory reset, then window 2: PAIRED 20:39:36Z**, found copies 1 and 2 answered 2.03. Issue for the NS/NA and Echo answer, an RA before the `d/pair` fallback and an NS count: #88.
+- **extui:** the write fixed stale endpoints (they pointed at the stock bridge, EUI tail `...18:83:46:d3`) at 21:09:21Z after a reboot.
+- **Zone relay** between the two members verified from 21:15:52Z, both ways. Setpoint 22 C through tanoclo reached both valves (21:17Z), back to schedule 21:19Z.
+- **Not relayed:** a wheel change to 25 C on the reset valve at 21:22:43Z was not relayed to the spare, because the 15 s gate held it back (gates moved to 27 s in `6c58bde`, #67).
+- **Airtime exhaustion 20:55-21:08Z**, ended by `d/reboot` at 21:08:47Z; second `d/reboot` at 21:15:04Z (permission of 2026-12-15, `docs/README.md`).
+- **Result:** real device paired, found x2 2.03, zone relay verified: the last open item of #63 is done.
