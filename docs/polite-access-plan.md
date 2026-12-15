@@ -183,8 +183,8 @@ Milestone proposal: **"Airtime: polite access and traffic cuts"**. Stage 1 belon
 
 ### Stage S2: measure (no behaviour change)
 
-1. **S2-1 Log CSL anchor error on every Enhanced ACK.** The predicted sample against the phase the ACK reports, in µs, with the anchor's age. Acceptance: host test; minute line with min/median/max and count; 4 h on 2 valves recorded in `radio-runtime.md` [V].
-2. **S2-2 Count downlinks by kind.** Server request, server answer, zone answer, z/extui, relay hop, RA periodic, RA solicited, retry; with airtime per kind each minute. Acceptance: host test; 4 h run summarised; the model table above replaced by measured rates.
+1. **S2-1 Log CSL anchor error on every Enhanced ACK.** The predicted sample against the phase the ACK reports, in µs, with the anchor's age. Acceptance: host test; minute line with min/median/max and count; 4 h on 2 valves recorded in `radio-runtime.md` [V]. **Status 2026-12-15: built (commits 6771f5d, 0460226), host tests pass; the line also gives per device the oldest anchor and the base guard it needed (`radio-runtime.md`, "Measurement log lines of stage S2"). Open: `fw-reviewer` verdict, then the 4 h bench run.**
+2. **S2-2 Count downlinks by kind.** Server request, server answer, zone answer, z/extui, relay hop, RA periodic, RA solicited, retry; with airtime per kind each minute. Acceptance: host test; 4 h run summarised; the model table above replaced by measured rates. **Status 2026-12-15: built (commit 282bb35), host tests pass; also counted: d/pair, RA pairs, Enhanced Beacons, our Enhanced ACKs and the minute's total. Open: `fw-reviewer` verdict, then the 4 h bench run.**
 3. **S2-3 Measure the spacing of a device's fragments and back-to-back frames.** From RTT stamps of frames from one source less than 200 ms apart. Acceptance: histogram for 2 valves over 4 h; answers whether G4 breaks fragmented uplinks.
 4. **S2-4 Measure the occupied channel width (99 %) of our frames on the SDR.** Acceptance: OCW in kHz, method and the threshold limits of G2 computed from it, recorded in `radio-runtime.md`; captures kept out of git.
 
