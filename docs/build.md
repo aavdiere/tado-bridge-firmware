@@ -93,7 +93,7 @@ Code: `src/net.c` (net task, netif glue, DHCP and DNS), `src/lwipopts.h` (option
 
 **Router LED (PB0):** off without link, blinking at 2 Hz with link but no address, on with a DHCP lease (P3 "done when": the router LED shows link and DHCP).
 
-**Log lines.** At boot: `ip: lwIP 2.2.1, DHCP as tado-bridge, server ...`. Then `ip: DHCP lease <ip>/<mask>, gateway ..., DNS ..., lease N s`, `dns: ...`, and `ip: address lost (DHCP state N)` if the lease goes. Every 60 s: the two `eth: 60 s:` counter lines (new: `no pbuf`, and `drop` for frames refused while the link is down or too long) and `ip: 60 s: address ..., server ... is ...`.
+**Log lines.** At boot: `ip: lwIP 2.2.1, DHCP as tado-bridge, server ...`. Then `ip: DHCP lease <ip>/<mask>, gateway ..., DNS ..., lease N s`, `dns: ...`, and `ip: address lost (DHCP state N)` if the lease goes. Every 60 s, spread over the minute (one step every 4 s, `design.md`, "Minute report spread"): the two `eth: 60 s:` counter lines (new: `no pbuf`, and `drop` for frames refused while the link is down or too long) and `ip: 60 s: address ..., server ... is ...`.
 
 **Memory (Release, `make size`):** text 58844, data 124, bss 51508 bytes (before: 27728, 120, 34740). lwIP adds about 31 KB of flash. Its RAM is static: `ram_heap` (`MEM_SIZE` 6 KB) 6163 bytes, `PBUF_POOL` (6 buffers of 1516 bytes) 9195 bytes, other pools, PCBs, ARP and DNS tables under 1 KB: about 16.4 KB (`arm-none-eabi-nm -S`). The net task's stack is now 4 KB (1024 words) out of the FreeRTOS heap. Measured on the bench [V]: 766-768 words never used, so lwIP input and transmit with `LOG()` use about 1 KB. Heap free 23504-23512 bytes of 32768.
 
