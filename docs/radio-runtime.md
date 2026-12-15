@@ -665,11 +665,11 @@ Built 2026-12-16 on branch `s4-polite-access`, host-tested in both modes, **not 
 
 | Part | 1 % mode (default) | PSA mode | Code |
 | :--- | :--- | :--- | :--- |
-| Dense listen (G1, G9, #78) | yes, -85 dBm | yes, -88 dBm | `src/cca.c`, `lbt_listen_spin()` `src/radio_csl.c:273`, `src/radio.c:560` |
+| Dense listen (G1, G9, #78) | yes, -85 dBm | yes, -88 dBm | `src/cca.c`, `lbt_listen_spin()` `src/radio_csl.c:273`, `src/radio.c:593` |
 | Last sample right before the first frame's STX | yes | yes | `cc110l_tx_start_cca()` `src/cc110l.c:960`, sample at `:895`; `CSL_SEND_CCA` `src/csl.h:334` |
 | Random deferral after a busy listen (G3, #79) | yes | yes | `finish()` `src/csl.c:839`, `CSL_DEFER_*` `src/csl.h:58` |
 | Last-transmission stamp, transmissions within 100 ms counted (G4 data) | yes, counted only | gate | `last_emission()` `src/cc110l.c:304`, `cc110l_toff_left_us()` `:333` |
-| Budget per rolling hour, admission high / low | 30 s, 27 / 24 s | 90 s, 84 / 75 s | `src/airtime.h:66-73` |
+| Budget per rolling hour, admission high / low | 30 s, 27 / 24 s | 90 s, 84 / 75 s | `src/airtime.h:67-74` |
 | Charge | per frame | trains by span (G7, #80) | `psa_check()` `src/cc110l.c:809`, `train_cost()` `src/csl.c:959` |
 | Toff 100 ms after every transmission (G4, #81) | no | frames, Enhanced ACKs, beacons; listens planned after it | `psa_check()`, `cc110l_ack_prepare()` `src/cc110l.c:1059`, `toff_wait()` `src/csl.c:1154`, `beacon_answer()` `src/radio_pair.c:104` |
 | Ton 1 s per transmission (G5, #82) | no | driver refuses past 1 s; trains planned to 0.99 s | `psa_check()`, `start()` `src/csl.c:938`, `CSL_PSA_SPAN_MAX_US` `src/csl.h:107` |
@@ -693,7 +693,7 @@ The driver (`src/cc110l.c`) is the hard guard; the coordinator plans so that it 
 - **Span charge (G7).** A continuing frame is charged its airtime, the gap since the last frame's charged end, and `PSA_SETUP_US` = 200 µs for the time from the check to its STX, so a train is charged at least the time it holds the channel. A full train of 248 frames is thus charged its span plus about 50 ms; admission's bound `train_cost()` (`src/csl.c:959`): the span plus two wake-up frames, the frame and 5 ms of turnarounds, at most 0.99 s, plus 200 µs per frame (about 1.045 s for a full train).
 - **Toff (G4).** No new transmission less than `PSA_TOFF_US` = 100 ms after the last one ended: the driver refuses a frame (`CC_TX_TOFF`) and an Enhanced ACK (`cc110l_ack_prepare()`, counted `acks refused for toff`; the device sends its frame again); the beacon answer does not start its spin (counted busy). The coordinator asks `csl_port_tx_free_at()` (now + `cc110l_toff_left_us()`) and plans no listen before it; a transaction set up before an ACK of ours moves on without an attempt (`toff_wait()`, `listens moved for toff`). The two copies of a pairing window's advertisement are therefore at least 100 ms apart.
 - **Ton (G5).** The driver refuses a continuing frame that would end more than `PSA_TON_US` = 1 s after its transmission's first STX (`CC_TX_TON`). The coordinator cuts every train to `CSL_PSA_SPAN_MAX_US(len)`: 0.99 s less two wake-up frames, the frame and 5 ms; for a 127-byte frame a wake window of 955 ms, about 236 wake-up frames instead of 248; a full train keeps its start, an anchored one stays centred on the sample (`trains capped`). A device whose sample falls in the 45 ms not covered misses that full train (about 4.5 %, plan G5) and gets the retry.
-- **Wrap.** The stamp is 32-bit: the radio task calls `cc110l_toff_left_us()` on every loop pass (`src/radio.c:747`), which retires the last transmission once 100 ms have passed, so an old end never looks recent after the clock wraps (host test: 72 minutes later).
+- **Wrap.** The stamp is 32-bit: the radio task calls `cc110l_toff_left_us()` on every loop pass (`src/radio.c:780`), which retires the last transmission once 100 ms have passed, so an old end never looks recent after the clock wraps (host test: 72 minutes later).
 
 ### Listen before the Enhanced ACK (#83): timing analysis
 
@@ -715,7 +715,7 @@ Failure modes, all on the safe side: RX re-entered later than assumed: the first
 
 ### The 1 % build's Enhanced ACK and beacon timing
 
-- **Enhanced ACK: unchanged, by construction and by disassembly** [V] on the build host, 2026-12-16 (default build, base `c62a2bc` against this branch, `arm-none-eabi-objdump -d --disassemble=<f>` with addresses and literal pools masked): `exti1_isr` (152 instructions, `cc110l_ack_fire_from_isr()` and `tx_expect()` inlined), `exti0_isr` (28) and `cc110l_tx_expected` (26) are the same instruction for instruction, and so are their callees (`more`, `wait_so_low`, `spi1_select_from_isr`, `deselect_drained`, `spi1_xfer`, `state_blocks_flush`, `cc110l_cal_ok`, `txgate_check_channel`, same sizes); only the addresses of code and RAM variables moved. `tx_expect()` is `always_inline` so that it stays so. Host test: in 1 % mode an ACK reads no RSSI and takes the same 34 SPI bytes (`test_ack_listen()`). On the task side, `cc110l_ack_prepare()` adds one store (`sent_recent`) in its critical section, and `ack_consider()` one call (`cc110l_toff_left_us()`, the G4 count) before it, both before the frame has ended; the interrupt's path from the CRC-OK edge to the STX does not change.
+- **Enhanced ACK: unchanged, by construction and by disassembly** [V] on the build host, 2026-12-16 (default build, `main` at `8a47eee` against this branch, `tools/ack-path-diff.sh <base.elf> <new.elf>`: `arm-none-eabi-objdump -d --disassemble=<f>` with addresses and literal pools masked): `exti1_isr` (152 instructions, `cc110l_ack_fire_from_isr()` and `tx_expect()` inlined), `exti0_isr` (28) and `cc110l_tx_expected` (26) are the same instruction for instruction, and so are their callees (`more`, `wait_so_low`, `spi1_select_from_isr`, `deselect_drained`, `spi1_xfer`, `state_blocks_flush`, `cc110l_cal_ok`, `txgate_check_channel`, same sizes); only the addresses of code and RAM variables moved. `tx_expect()` is `always_inline` so that it stays so. Host test: in 1 % mode an ACK reads no RSSI and takes the same 34 SPI bytes (`test_ack_listen()`). On the task side, `cc110l_ack_prepare()` adds one store (`sent_recent`) in its critical section, and `ack_consider()` one call (`cc110l_toff_left_us()`, the G4 count) before it, both before the frame has ended; the interrupt's path from the CRC-OK edge to the STX does not change.
 - **Enhanced Beacon:** the spin to `PAIR_BEACON_TX_AT_US` and its checks compile as before (`#if RADIO_PSA`); in the driver the beacon (`answered` set) skips the new checks in 1 % builds (`rules`, `tx_begin()`), and `tx_begin()` is now inlined into the three transmit functions, so the beacon's path to its STX loses a call and gains at most a few compares, well under 0.1 µs [I] against the 1.5 ms and 3.4 ms margins ("Beacon answer timing").
 - **Wake-up trains:** the first frame now follows the listen's verdict in the same step with one more RSSI reading (about 10 µs [I]); the rest unchanged.
 
@@ -734,7 +734,7 @@ What a declaration for EN 300 220 polite spectrum access would state for a `RADI
 | Tdisregard | 5 ms | `src/psa.h:71` |
 | Ton_max | 1 s (driver), trains planned to 0.99 s with their frame | `src/psa.h:69-70` |
 | Toff_min | 100 ms after every transmission, Enhanced ACKs and beacons included | `src/psa.h:68` |
-| Tcum_on | at most 90 s per rolling hour (61 one-minute buckets), admission 84 / 75 s | `src/airtime.h:66-73` |
+| Tcum_on | at most 90 s per rolling hour (61 one-minute buckets), admission 84 / 75 s | `src/airtime.h:67-74` |
 
 ### Log
 
