@@ -49,6 +49,9 @@ bool csl_port_seq_seed(uint8_t *seed) {
     *seed = 1;
     return true;
 }
+uint32_t csl_port_airtime_used_us(void) {
+    return 0; /* the coordinator's admission: tests/host/test_csl.c */
+}
 void csl_port_listen_begin(void) {
 }
 bool csl_port_listen_busy(void) {

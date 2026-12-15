@@ -98,6 +98,13 @@ bool csl_port_seq_seed(uint8_t *seed) {
     *seed = 1;
     return true;
 }
+/* The coordinator's view of the hour's airtime (src/csl.h "Airtime
+ * admission"), apart from the link's gates above so that those tests do
+ * not hold the coordinator back. */
+static uint32_t sim_csl_airtime_us;
+uint32_t        csl_port_airtime_used_us(void) {
+    return sim_csl_airtime_us;
+}
 void csl_port_listen_begin(void) {}
 bool csl_port_listen_busy(void) {
     return false;

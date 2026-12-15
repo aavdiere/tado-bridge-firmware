@@ -36,9 +36,17 @@
  * - MAC sequence numbers (#66): freedo starts at 0 (tado/emu.go:5814); here
  *   the start is random after every csl_init() and 0 is skipped, as stock
  *   does, and a new frame skips the seqs that its device may still hold in
- *   its duplicate history (csl.h "MAC sequence numbers"). */
+ *   its duplicate history (csl.h "MAC sequence numbers").
+ * - Airtime admission (docs/open-questions.md row 46): a transaction starts
+ *   only if its whole cost fits under its threshold (csl.h "Airtime
+ *   admission", src/airtime.h); one that does not waits in its queue
+ *   instead of being cut off by the driver part way, and expires after
+ *   CSL_AIRTIME_LIFETIME_US. freedo's host has no such budget.
+ * - After one missed ACK the retry goes on the anchor with twice the guard,
+ *   and only after two on the full train (freedo: full train after one). */
 #include "csl.h"
 
+#include "airtime.h"
 #include "txgate.h"
 
 #include "mbedtls/platform_util.h"
@@ -54,6 +62,12 @@ _Static_assert(CSL_BODY_MAX >= MAC_DATA_MAX_DGRAM, "a job holds a full datagram"
 
 enum { KIND_DATA, KIND_BROADCAST };
 
+/* born: when the job was queued, in units of 2^20 us (1.05 s) of
+ * csl_port_now(), for CSL_AIRTIME_LIFETIME_US; it wraps after 19 hours,
+ * which only keeps a job longer. */
+#define BORN_SHIFT    20u
+#define BORN_LIFETIME ((CSL_AIRTIME_LIFETIME_US + (1u << BORN_SHIFT) - 1u) >> BORN_SHIFT)
+
 struct job {
     uint8_t  next;
     uint8_t  kind, flags, key;
@@ -61,6 +75,7 @@ struct job {
     uint8_t  seq;
     bool     seq_set;
     uint16_t id;
+    uint16_t born;
     uint8_t  len;
     uint8_t  body[CSL_BODY_MAX];
 };
@@ -76,11 +91,12 @@ struct neighbor {
     uint8_t  dst[MAC_EUI_LEN];
     uint8_t  head, tail, count;
     uint8_t  anchor;
-    uint64_t not_before; /* retry gap, or listen-before-transmit retry */
+    bool     air_wait;   /* the head job waits for airtime (csl_airtime_waiting()) */
+    uint64_t not_before; /* retry gap, listen-before-transmit retry, airtime recheck */
 };
 #define ANCHOR_NONE 0xFFu
 _Static_assert(CSL_ANCHORS < ANCHOR_NONE, "anchor index fits");
-_Static_assert(sizeof(struct neighbor) == 24u, "the anchor index fits the queue's padding");
+_Static_assert(sizeof(struct neighbor) == 24u, "the anchor index and air_wait fit the padding");
 
 /* A device of the anchor table (csl.h "Anchors"): its anchor, valid while
  * misses < CSL_ANCHOR_MISSES, and the seqs it last ACKed from us. 16 bytes
@@ -111,6 +127,10 @@ static struct {
     struct neighbor nb[CSL_NEIGHBORS];
     uint8_t         cursor;
     struct anchor   anchors[CSL_ANCHORS];
+    /* A pairing window's advertisement with Frame Pending has started: its
+     * pairing-key copy, behind it in the broadcast queue, was admitted with
+     * it (csl.h "Airtime admission"). */
+    bool pair_credit;
 
     /* The transaction in flight. Its job stays at the head of its queue. */
     enum state state;
@@ -231,25 +251,35 @@ static void anchor_miss(const struct neighbor *n) {
     }
 }
 
-/* The anchor a job of n may use. One that has missed once is skipped in
- * favour of the full train: a device that rebooted samples at a new phase,
- * and its uplinks do not show it (freedo anchorForJob with the bootstrap
- * flag). */
-static struct anchor *anchor_for(const struct neighbor *n) {
+/* The anchor a job of n may use, and whether its guard is widened. No
+ * miss in a row: the anchor. One: the anchor again with
+ * CSL_WIDE_GUARD_FACTOR times the guard, which costs about 44 wake-up
+ * frames instead of the full train's 248 (row 46: a single lost ACK sent
+ * the retry on the full train). Two or more: none, the full train, which
+ * finds a device that rebooted at a new phase, since its uplinks do not
+ * show it (freedo anchorForJob with the bootstrap flag goes there after
+ * one). A device that pairs again loses its anchor at once (#42,
+ * csl_anchor_forget()). */
+static struct anchor *anchor_for(const struct neighbor *n, bool *wide) {
     struct anchor *a = nb_dev(n);
-    return a && a->misses == 0 ? a : NULL;
+    if (!a || a->misses > 1u) {
+        return NULL;
+    }
+    *wide = a->misses == 1u;
+    return a;
 }
 
 /* Half the wake train around a sample: the base guard plus the clock error
- * that can have built up since the last refresh. An age of up to 143 s is
- * worked out in 32 bits, the same result without the library's 64-bit
- * division (fw-reviewer M1 of #65). */
-static uint32_t anchor_guard(const struct anchor *a, uint64_t sample_us) {
+ * that can have built up since the last refresh, times
+ * CSL_WIDE_GUARD_FACTOR for a wide retry. An age of up to 143 s is worked
+ * out in 32 bits, the same result without the library's 64-bit division
+ * (fw-reviewer M1 of #65). */
+static uint32_t anchor_guard(const struct anchor *a, uint64_t sample_us, bool wide) {
     uint64_t age   = sample_us > a->refresh_us ? sample_us - a->refresh_us : 0;
     uint64_t drift = age <= UINT32_MAX / CSL_GUARD_PPM
                          ? (uint64_t)((uint32_t)age * CSL_GUARD_PPM / 1000000u)
                          : age * CSL_GUARD_PPM / 1000000u;
-    uint64_t guard = CSL_SAMPLE_GUARD_US + drift;
+    uint64_t guard = (CSL_SAMPLE_GUARD_US + drift) * (wide ? CSL_WIDE_GUARD_FACTOR : 1u);
     return guard > CSL_GUARD_MAX_US ? CSL_GUARD_MAX_US : (uint32_t)guard;
 }
 
@@ -257,7 +287,8 @@ static uint32_t anchor_guard(const struct anchor *a, uint64_t sample_us) {
  * would get a train that starts late; the job waits one more period. The
  * periods since the anchor's sample are counted in 32 bits while that
  * sample is less than 71 minutes back (as above, M1). */
-static uint64_t anchor_next_sample(const struct anchor *a, uint64_t from, uint32_t *guard_us) {
+static uint64_t
+anchor_next_sample(const struct anchor *a, uint64_t from, bool wide, uint32_t *guard_us) {
     uint64_t sample   = a->sample_us;
     uint64_t earliest = from + CSL_SAMPLE_GUARD_US;
     if (sample < earliest) {
@@ -267,7 +298,7 @@ static uint64_t anchor_next_sample(const struct anchor *a, uint64_t from, uint32
         sample += (periods + 1u) * CSL_PERIOD_US;
     }
     for (;;) { /* the guard is at most half a period: one more period at most */
-        uint32_t guard = anchor_guard(a, sample);
+        uint32_t guard = anchor_guard(a, sample, wide);
         if (sample >= from + guard) {
             *guard_us = guard;
             return sample;
@@ -406,14 +437,16 @@ static void pool_init(void) {
     g.free_head  = 0;
     g.free_count = POOL_SLOTS;
     for (unsigned i = 0; i < CSL_NEIGHBORS; i++) {
-        g.nb[i].used   = false;
-        g.nb[i].head   = JOB_NONE;
-        g.nb[i].tail   = JOB_NONE;
-        g.nb[i].count  = 0;
-        g.nb[i].anchor = ANCHOR_NONE;
+        g.nb[i].used     = false;
+        g.nb[i].head     = JOB_NONE;
+        g.nb[i].tail     = JOB_NONE;
+        g.nb[i].count    = 0;
+        g.nb[i].anchor   = ANCHOR_NONE;
+        g.nb[i].air_wait = false;
     }
-    g.cursor = 0;
-    g.state  = ST_IDLE;
+    g.cursor      = 0;
+    g.state       = ST_IDLE;
+    g.pair_credit = false;
 }
 
 void csl_init(const struct csl_config *cfg) {
@@ -481,6 +514,7 @@ static struct neighbor *nb_find(const uint8_t dst[MAC_EUI_LEN], bool create) {
     free_slot->tail       = JOB_NONE;
     free_slot->count      = 0;
     free_slot->not_before = 0;
+    free_slot->air_wait   = false;
     /* The one scan of the anchor table for this queue; anchor_bind() keeps
      * the index from here on. */
     struct anchor *a  = dev_find(dst);
@@ -515,6 +549,7 @@ static bool enqueue(const uint8_t  dst[MAC_EUI_LEN],
     j->flags = (uint8_t)flags;
     j->key   = (uint8_t)key;
     j->id    = id;
+    j->born  = (uint16_t)(csl_port_now() >> BORN_SHIFT);
     j->len   = (uint8_t)len;
     memcpy(j->body, body, len);
 
@@ -562,6 +597,14 @@ unsigned csl_pairing_jobs(void) {
         for (uint8_t idx = g.nb[i].head; idx != JOB_NONE; idx = g.jobs[idx].next) {
             n += (g.jobs[idx].flags & CSL_JOB_PAIRING) != 0;
         }
+    }
+    return n;
+}
+
+unsigned csl_airtime_waiting(void) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < CSL_NEIGHBORS; i++) {
+        n += g.nb[i].used && g.nb[i].air_wait;
     }
     return n;
 }
@@ -621,6 +664,9 @@ report(const struct neighbor *n, const struct job *j, enum csl_outcome outcome, 
 /* Drop the head job for good, and with it the rest of its datagram. */
 static void drop_datagram(struct neighbor *n, enum csl_outcome outcome) {
     uint16_t id = g.jobs[n->head].id;
+    if (g.jobs[n->head].kind == KIND_BROADCAST) {
+        g.pair_credit = false; /* the copy behind it, if any, goes with it (same id) */
+    }
     report(n, &g.jobs[n->head], outcome, true);
     nb_pop(n);
     g.sent = 0;
@@ -713,6 +759,12 @@ static void start(unsigned i, uint64_t now) {
     g.sent        = 0;
     g.saw_invalid = false;
     g.anchored    = false;
+    n->air_wait   = false;
+    if (j->kind == KIND_BROADCAST) {
+        /* Admitted with its copy, or the copy that was (csl.h "Airtime
+         * admission"). */
+        g.pair_credit = (j->flags & CSL_JOB_PENDING) != 0;
+    }
     j->attempts++;
     if (!build_frame(n, j)) {
         g.state = ST_WAIT; /* finish() expects a transaction */
@@ -721,10 +773,11 @@ static void start(unsigned i, uint64_t now) {
     }
 
     uint32_t       lead = csl_port_random() % CSL_LBT_SLOTS * CSL_LBT_SLOT_US + CSL_LBT_LISTEN_US;
-    struct anchor *a    = j->kind == KIND_DATA ? anchor_for(n) : NULL;
+    bool           wide = false;
+    struct anchor *a    = j->kind == KIND_DATA ? anchor_for(n, &wide) : NULL;
     if (a) {
         uint32_t guard  = 0;
-        uint64_t sample = anchor_next_sample(a, now + lead, &guard);
+        uint64_t sample = anchor_next_sample(a, now + lead, wide, &guard);
         g.start_us      = sample - guard;
         g.wake_end_us   = sample + guard;
         g.anchored      = true;
@@ -737,9 +790,80 @@ static void start(unsigned i, uint64_t now) {
     g.state       = ST_WAIT;
 }
 
+/* --- Airtime admission (csl.h, src/airtime.h) ------------------------------ */
+/* The most a train of span_us can charge, with its frame (csl.h "Airtime
+ * admission"). 32-bit: span_us is at most CSL_BOOTSTRAP_US, the result
+ * at most 301 x 3.8 ms + 22 ms. */
+static uint32_t train_cost(uint32_t span_us) {
+    uint32_t frames = span_us / CSL_WAKE_AIR_US + 2u;
+    if (frames > CSL_WAKE_CAP + 1u) {
+        frames = CSL_WAKE_CAP + 1u;
+    }
+    return frames * AIRTIME_FRAME_US(MAC_WAKE_LEN) + AIRTIME_FRAME_US(MAC_FRAME_MAX);
+}
+_Static_assert((uint64_t)(CSL_WAKE_CAP + 1u) * AIRTIME_FRAME_US(MAC_WAKE_LEN) * 2u
+                       + 2u * AIRTIME_FRAME_US(MAC_FRAME_MAX)
+                   < UINT32_MAX / 2u,
+               "a pair's cost fits 32 bits");
+
+/* The pairing-key copy of a window's advertisement whose first copy (Frame
+ * Pending) has started: admitted with it. */
+static bool pair_copy(const struct job *j) {
+    return g.pair_credit && j->kind == KIND_BROADCAST && (j->flags & CSL_JOB_PAIRING)
+           && !(j->flags & CSL_JOB_PENDING);
+}
+
+/* Airtime still promised to such a copy while it waits in the broadcast
+ * queue: counted against every other transaction. */
+static uint32_t pair_reserve(void) {
+    const struct neighbor *b = &g.nb[0];
+    return b->used && b->head != JOB_NONE && pair_copy(&g.jobs[b->head]) ? train_cost(CSL_PERIOD_US)
+                                                                         : 0u;
+}
+
+/* May the head job j start a train of span_us now? anchored: on an anchor
+ * (wide or not). *used: the hour's airtime, asked of the port once per
+ * schedule() (UINT32_MAX: not yet). Thresholds: src/airtime.h. */
+static bool admitted(const struct job *j, uint32_t span_us, bool anchored, uint32_t *used) {
+    if (pair_copy(j)) {
+        return true;
+    }
+    uint64_t cost = train_cost(span_us);
+    uint64_t held = pair_reserve();
+    if (j->flags & CSL_JOB_PENDING) {
+        cost *= 2u; /* its pairing-key copy follows */
+        held = 0u;  /* the reserve is its own, from an earlier attempt */
+    }
+    bool high =
+        (j->flags & (CSL_JOB_PAIRING | CSL_JOB_PENDING)) || (j->kind == KIND_DATA && anchored);
+    uint32_t limit = high ? AIRTIME_ADMIT_HIGH_US : AIRTIME_ADMIT_LOW_US;
+    if (*used == UINT32_MAX) {
+        *used = csl_port_airtime_used_us();
+    }
+    return (uint64_t)*used + held + cost <= limit;
+}
+
+/* The head job of n did not get its airtime: it waits, or, once it has
+ * waited CSL_AIRTIME_LIFETIME_US since it was queued, it is dropped with
+ * the rest of its datagram (csl.h "Airtime admission"). Not an attempt.
+ * Returns when n should be looked at again. */
+static uint64_t airtime_wait(struct neighbor *n, uint64_t now) {
+    const struct job *j   = &g.jobs[n->head];
+    uint16_t          age = (uint16_t)((uint16_t)(now >> BORN_SHIFT) - j->born);
+    if (age >= BORN_LIFETIME) {
+        g.sent     = 0; /* report() reads the last transaction's */
+        g.anchored = false;
+        drop_datagram(n, CSL_NO_AIRTIME);
+        return now; /* the next datagram of n, if any, at once */
+    }
+    n->air_wait   = true;
+    n->not_before = now + CSL_AIRTIME_RECHECK_US;
+    return n->not_before;
+}
+
 /* Pick the neighbour whose train starts first, round-robin on a tie
- * (freedo cslScheduleNext). Returns the wait until a queue becomes ready
- * when none is. */
+ * (freedo cslScheduleNext), among those whose transaction fits the hour's
+ * airtime. Returns the wait until a queue becomes ready when none is. */
 /* Wait between checks while the counter reservation is used up. */
 #define COUNTER_WAIT_US 100000u
 
@@ -756,6 +880,7 @@ static uint32_t schedule(uint64_t now) {
     }
     int      best       = -1;
     uint64_t best_start = 0, soonest = UINT64_MAX;
+    uint32_t used = UINT32_MAX;
     for (unsigned step = 0; step < CSL_NEIGHBORS; step++) {
         unsigned         i = (g.cursor + step) % CSL_NEIGHBORS;
         struct neighbor *n = &g.nb[i];
@@ -766,12 +891,25 @@ static uint32_t schedule(uint64_t now) {
             soonest = n->not_before < soonest ? n->not_before : soonest;
             continue;
         }
-        uint64_t       st = now;
-        struct anchor *a  = g.jobs[n->head].kind == KIND_DATA ? anchor_for(n) : NULL;
+        const struct job *j    = &g.jobs[n->head];
+        uint64_t          st   = now;
+        bool              wide = false;
+        struct anchor    *a    = j->kind == KIND_DATA ? anchor_for(n, &wide) : NULL;
+        uint32_t          span = j->kind == KIND_DATA ? CSL_BOOTSTRAP_US : CSL_PERIOD_US;
         if (a) {
+            /* start() takes a lead of at most CSL_LBT_MAX_US: its sample is
+             * this one or earlier, so its guard and its cost are at most
+             * these. */
             uint32_t guard = 0;
-            st             = anchor_next_sample(a, now + CSL_LBT_MAX_US, &guard) - guard;
+            st             = anchor_next_sample(a, now + CSL_LBT_MAX_US, wide, &guard) - guard;
+            span           = 2u * guard;
         }
+        if (!admitted(j, span, a != NULL, &used)) {
+            uint64_t again = airtime_wait(n, now);
+            soonest        = again < soonest ? again : soonest;
+            continue;
+        }
+        n->air_wait = false;
         if (best < 0 || st < best_start) {
             best       = (int)i;
             best_start = st;

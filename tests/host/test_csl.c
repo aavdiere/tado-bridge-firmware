@@ -4,6 +4,7 @@
  * answer a Data frame with an Enhanced ACK. */
 #include "csl.h"
 
+#include "airtime.h"
 #include "txgate.h"
 
 #include "test.h"
@@ -117,6 +118,15 @@ bool csl_port_seq_seed(uint8_t *seed) {
     return seed_ready;
 }
 
+/* The hour's airtime as the coordinator's admission sees it: air_used,
+ * plus each frame's charge (AIRTIME_FRAME_US) while air_track is on. */
+static uint32_t air_used;
+static bool     air_track;
+
+uint32_t csl_port_airtime_used_us(void) {
+    return air_used;
+}
+
 void csl_port_listen_begin(void) {
     listens++;
     listen_at = now_us;
@@ -146,6 +156,9 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     static const struct txgate_radio radio = {0x21, 0x32, 0x76, TXGATE_TEST_CHANNEL, 0x22, 0xF8, 0};
     CHECK_EQ(txgate_check_frame(&radio, own, TEST_PAN, frame, len, NULL, flags), TXGATE_OK);
 
+    if (air_track) {
+        air_used += AIRTIME_FRAME_US(len);
+    }
     struct sent *s = &sent[n_sent < 4096 ? n_sent++ : 4095];
     s->start_us    = now_us + TX_SETUP_US;
     s->len         = (uint8_t)len;
@@ -256,6 +269,8 @@ static void reset(void) {
     n_devices    = 0;
     ack.pending  = false;
     train_seq    = -1;
+    air_used     = 0;
+    air_track    = false;
 }
 
 static struct device *add_device(struct device *d, uint8_t tag, uint64_t first_sample, int ppm) {
@@ -454,18 +469,23 @@ static void test_anchor_miss_falls_back(void) {
     run_until(now_us + 1500000);
     CHECK(csl_anchor_known(d.eui));
 
-    /* The device restarts at another phase: the short train misses it, the
-     * retry is a full train and finds it again. */
+    /* The device restarts at another phase: the short train misses it, so
+     * does the second attempt on the anchor with twice the guard (row 46);
+     * the third is a full train and finds it again. */
     d.first_sample_us += 500000;
     unsigned first = n_sent;
     CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
-    run_until(now_us + 6000000);
+    run_until(now_us + 9000000);
     CHECK_EQ(reports[1].outcome, CSL_NO_ACK);
     CHECK(reports[1].anchored && !reports[1].final);
-    CHECK_EQ(reports[2].outcome, CSL_DELIVERED);
-    CHECK(!reports[2].anchored);
+    CHECK_EQ(reports[2].outcome, CSL_NO_ACK);
+    CHECK(reports[2].anchored && !reports[2].final);
     CHECK_EQ(reports[2].attempt, 2);
-    CHECK(count_class(MAC_WAKEUP, first) > 250);
+    CHECK(reports[2].wake_frames >= 40 && reports[2].wake_frames <= 46);
+    CHECK_EQ(reports[3].outcome, CSL_DELIVERED);
+    CHECK(!reports[3].anchored);
+    CHECK_EQ(reports[3].attempt, 3);
+    CHECK(count_class(MAC_WAKEUP, first) > 250 + 40);
 
     /* Four misses in a row drop the anchor. */
     d.deaf = true;
@@ -1880,6 +1900,297 @@ static void test_seq_many_devices(void) {
     CHECK(csl_counter() - ctr0 > 255u * 40u);
 }
 
+
+/* --- Airtime admission (row 46, src/csl.h "Airtime admission") --------------- */
+#define COST_WAKE   AIRTIME_FRAME_US(MAC_WAKE_LEN)
+#define COST_FRAME  AIRTIME_FRAME_US(MAC_FRAME_MAX)
+#define COST_FULL   ((1000000u / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
+#define COST_SHORT  ((80000u / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
+/* A short train on an anchor up to a minute old: 30 ppm of drift adds up
+ * to 1.8 ms each side, one or two wake-up frames more. */
+#define SHORT_SLACK (2u * COST_WAKE)
+
+/* A device with an anchor placed by a delivered frame. */
+static void anchor_device(struct device *d, uint16_t id) {
+    CHECK(csl_enqueue_data(d->eui, body, sizeof body, id, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 2500000);
+    CHECK(csl_anchor_known(d->eui));
+}
+
+/* The estimate is an upper bound of what a train charges: a full train, a
+ * short one and a wide one, against the charges of the frames sent. */
+static void test_airtime_cost_bound(void) {
+    CHECK_EQ(COST_FULL, 273u * 3803u + 22318u);
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    air_track = true;
+    anchor_device(&d, 1);
+    CHECK(air_used <= COST_FULL);
+    CHECK(air_used > COST_FULL * 85u / 100u);
+    uint32_t before = air_used;
+    anchor_device(&d, 2);
+    CHECK_EQ(reports[1].attempt, 1);
+    CHECK(reports[1].anchored);
+    CHECK(air_used - before <= COST_SHORT);
+    CHECK(air_used - before > COST_SHORT * 70u / 100u);
+}
+
+/* Each threshold: what fits starts, what does not waits with its attempts
+ * unchanged and no report, its queue looked at again within
+ * CSL_AIRTIME_RECHECK_US, and other devices' jobs go meanwhile. */
+static void test_airtime_admission(void) {
+    reset();
+    struct device a, b;
+    add_device(&a, 0xA0, 250000, 0);
+    add_device(&b, 0xB0, 700000, 0);
+    anchor_device(&a, 1);
+    unsigned r0 = n_reports, s0 = n_sent;
+
+    /* A short train on the anchor: up to 27 s. */
+    air_used = AIRTIME_ADMIT_HIGH_US - COST_SHORT + 1u;
+    CHECK(csl_enqueue_data(a.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    uint32_t wait = csl_step();
+    CHECK(wait > CSL_AIRTIME_RECHECK_US - 1000u && wait <= CSL_AIRTIME_RECHECK_US);
+    CHECK(csl_idle());
+    CHECK_EQ(csl_airtime_waiting(), 1);
+    run_until(now_us + 25000000);
+    CHECK_EQ(n_sent, s0);
+    CHECK_EQ(n_reports, r0);
+    air_used = AIRTIME_ADMIT_HIGH_US - COST_SHORT - SHORT_SLACK;
+    run_until(now_us + 12000000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0].attempt, 1);
+    CHECK(reports[r0].anchored);
+    CHECK_EQ(csl_airtime_waiting(), 0);
+
+    /* A full train to a device without an anchor: up to 24 s. While it
+     * waits, a short train to another device goes. */
+    r0       = n_reports;
+    air_used = AIRTIME_ADMIT_LOW_US - COST_FULL + 1u;
+    CHECK(csl_enqueue_data(b.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0);
+    CHECK_EQ(csl_airtime_waiting(), 1);
+    CHECK(csl_enqueue_data(a.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].id, 4);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK_EQ(b.heard, 0);
+    air_used = AIRTIME_ADMIT_LOW_US - COST_FULL;
+    run_until(now_us + 12000000);
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK_EQ(reports[r0 + 1].id, 3);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0 + 1].attempt, 1);
+    CHECK(!reports[r0 + 1].anchored);
+
+    /* A Router Advertisement outside pairing: up to 24 s. */
+    r0       = n_reports;
+    air_used = AIRTIME_ADMIT_LOW_US - COST_FULL + 1u;
+    CHECK(csl_enqueue_broadcast(body, sizeof body, 5, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 5000000);
+    CHECK_EQ(n_reports, r0);
+    air_used = AIRTIME_ADMIT_LOW_US - COST_FULL;
+    run_until(now_us + 12000000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+
+    /* Pairing (a d/pair on the full train; under the network key here, so
+     * that the simulated device reads it): up to 27 s. */
+    csl_anchor_forget(b.eui);
+    r0       = n_reports;
+    air_used = AIRTIME_ADMIT_HIGH_US - COST_FULL + 1u;
+    CHECK(csl_enqueue_data(b.eui, body, sizeof body, 6, CSL_JOB_PAIRING, CSL_KEY_NETWORK));
+    run_until(now_us + 5000000);
+    CHECK_EQ(n_reports, r0);
+    air_used = AIRTIME_ADMIT_HIGH_US - COST_FULL;
+    run_until(now_us + 12000000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK(!reports[r0].anchored);
+}
+
+/* A pairing window's advertisement pair is admitted as one (27 s for
+ * both); once the first copy has started, the second is not held back,
+ * and other transactions count its cost until it starts. */
+static void test_airtime_pair(void) {
+    reset();
+    static struct ccm_key pair;
+    ccm_set_key(&pair, v_key2.p);
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, &pair}, .counter = 70, .counter_limit = UINT32_MAX};
+    memcpy(cfg.own, own, 8);
+    csl_init(&cfg);
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    unsigned r0 = n_reports;
+    uint8_t  pkt[84] = {0x7B, 0x3B, 58, 1, 134};
+
+    /* Room for one copy, not two: neither goes. */
+    air_used = AIRTIME_ADMIT_HIGH_US - 2u * COST_FULL + 1u;
+    CHECK(csl_enqueue_broadcast(
+        pkt, sizeof pkt, 0xFFFF, CSL_JOB_PAIRING | CSL_JOB_PENDING, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_broadcast(pkt, sizeof pkt, 0xFFFF, CSL_JOB_PAIRING, CSL_KEY_PAIRING));
+    run_until(now_us + 5000000);
+    CHECK_EQ(n_reports, r0);
+    CHECK_EQ(csl_broadcasts_queued(), 2);
+
+    /* Room for both: the first goes; then the hour fills (another
+     * transmitter's frames in this simulation) so that the second alone
+     * would not fit: it goes all the same, and a short train queued
+     * meanwhile waits behind its reserve. */
+    air_used = AIRTIME_ADMIT_HIGH_US - 2u * COST_FULL;
+    for (unsigned guard = 0; guard < 400 && n_reports == r0; guard++) {
+        run_until(now_us + 50000);
+    }
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK_EQ(csl_broadcasts_queued(), 1);
+    air_used = AIRTIME_ADMIT_HIGH_US - COST_FULL - COST_SHORT + 1u;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    uint32_t heard = d.heard;
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK_EQ(reports[r0 + 1].id, 0xFFFF);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(d.heard, heard);
+    CHECK_EQ(csl_airtime_waiting(), 1);
+    /* With the copy sent, nothing is reserved any more. */
+    air_used = AIRTIME_ADMIT_HIGH_US - COST_SHORT - SHORT_SLACK;
+    run_until(now_us + 12000000);
+    CHECK_EQ(n_reports, r0 + 3);
+    CHECK_EQ(reports[r0 + 2].outcome, CSL_DELIVERED);
+    CHECK_EQ(d.heard, heard + 1);
+}
+
+/* A job that waits for airtime is dropped once it has waited
+ * CSL_AIRTIME_LIFETIME_US since it was queued, at the first look after
+ * that, with the rest of its datagram; nothing is sent, no attempt
+ * counted, the pool is free again. */
+static void test_airtime_expiry(void) {
+    reset();
+    struct device d, e;
+    add_device(&d, 0xA0, 250000, 0);
+    add_device(&e, 0xB0, 500000, 0);
+    air_used = AIRTIME_BUDGET_US;
+    uint64_t t0 = now_us;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, CSL_JOB_MORE, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_broadcast(body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_until(t0 + 85000000);
+    CHECK_EQ(n_sent, 0);
+    CHECK_EQ(n_reports, 0);
+    CHECK_EQ(csl_airtime_waiting(), 2);
+    /* Queued later: its own lifetime. */
+    CHECK(csl_enqueue_data(e.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    run_until(t0 + CSL_AIRTIME_LIFETIME_US + CSL_AIRTIME_RECHECK_US + 1100000);
+    CHECK_EQ(n_sent, 0);
+    CHECK_EQ(n_reports, 4);
+    for (unsigned i = 0; i < 4 && i < n_reports; i++) {
+        CHECK(reports[i].final);
+        CHECK_EQ(reports[i].attempt, 0);
+        CHECK_EQ(reports[i].wake_frames, 0);
+        CHECK(reports[i].id != 4);
+        if (reports[i].id == 1 && i + 1 < n_reports && reports[i + 1].id == 1) {
+            CHECK_EQ(reports[i].outcome, CSL_NO_AIRTIME);
+            CHECK_EQ(reports[i + 1].outcome, CSL_ABANDONED);
+        }
+    }
+    CHECK_EQ(csl_airtime_waiting(), 1);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL - 1);
+    run_until(t0 + 85000000 + CSL_AIRTIME_LIFETIME_US + CSL_AIRTIME_RECHECK_US + 1100000);
+    CHECK_EQ(n_reports, 5);
+    CHECK_EQ(reports[4].id, 4);
+    CHECK_EQ(reports[4].outcome, CSL_NO_AIRTIME);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+    CHECK_EQ(csl_airtime_waiting(), 0);
+    CHECK_EQ(n_sent, 0);
+}
+
+/* Under load, with every frame charged: the hour never passes 27 s, every
+ * train that starts is whole (its Data frame follows a wake-up frame with
+ * rendezvous 0), and what does not fit waits and then expires. */
+static void test_airtime_ceiling(void) {
+    reset();
+    static struct device devs[4];
+    for (unsigned i = 0; i < 4; i++) {
+        add_device(&devs[i], (uint8_t)(0xA0 + 0x10 * i), 150000 + 200000 * i, 0);
+    }
+    anchor_device(&devs[0], 1);
+    anchor_device(&devs[1], 2);
+    air_track = true;
+    air_used  = AIRTIME_ADMIT_LOW_US - 3000000u;
+    unsigned r0 = n_reports, s0 = n_sent;
+    for (uint16_t k = 0; k < 40; k++) {
+        CHECK(csl_enqueue_data(devs[k % 4].eui, body, sizeof body, (uint16_t)(10 + k), 0,
+                               CSL_KEY_NETWORK));
+        if (k % 8 == 0) {
+            CHECK(csl_enqueue_broadcast(body, sizeof body, (uint16_t)(100 + k), 0,
+                                        CSL_KEY_NETWORK));
+        }
+    }
+    run_until(now_us + 400000000);
+    CHECK(air_used <= AIRTIME_ADMIT_HIGH_US);
+    unsigned delivered = 0, expired = 0, other = 0;
+    for (unsigned i = r0; i < n_reports; i++) {
+        if (reports[i].outcome == CSL_DELIVERED) {
+            delivered++;
+        } else if (reports[i].outcome == CSL_NO_AIRTIME) {
+            expired++;
+        } else {
+            other++;
+        }
+    }
+    CHECK(delivered > 10);
+    CHECK(expired > 0);
+    CHECK_EQ(other, 0);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+    for (unsigned i = s0 + 1; i < n_sent; i++) {
+        enum mac_class c = mac_classify(sent[i].frame, sent[i].len);
+        if (c == MAC_DATA || c == MAC_DATA_PENDING || c == MAC_BROADCAST) {
+            struct mac_wakeup w;
+            CHECK(mac_parse_wakeup(sent[i - 1].frame, sent[i - 1].len, &w));
+            CHECK_EQ(w.rendezvous, 0);
+        }
+    }
+    printf("test_csl: airtime ceiling: %u delivered, %u expired, %lu ms charged\n",
+           delivered, expired, (unsigned long)(air_used / 1000u));
+}
+
+/* After one missed ACK, attempt 2 goes on the anchor with twice the guard
+ * (about 44 wake-up frames, not 248): a device whose sample moved 60 ms,
+ * outside the 40 ms guard but inside 80 ms, is found there; the ACK
+ * refreshes the anchor, and the next frame has the normal guard again. */
+static void test_wide_retry(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    d.first_sample_us += 60000;
+    unsigned r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 6000000);
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK_EQ(reports[r0].outcome, CSL_NO_ACK);
+    CHECK(reports[r0].anchored);
+    CHECK(reports[r0].wake_frames >= 19 && reports[r0].wake_frames <= 24);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0 + 1].attempt, 2);
+    CHECK(reports[r0 + 1].anchored);
+    CHECK(reports[r0 + 1].wake_frames >= 40 && reports[r0 + 1].wake_frames <= 46);
+    CHECK(csl_anchor_known(d.eui));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 3);
+    CHECK_EQ(reports[r0 + 2].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0 + 2].attempt, 1);
+    CHECK(reports[r0 + 2].wake_frames >= 19 && reports[r0 + 2].wake_frames <= 24);
+}
+
 int main(void) {
     ccm_set_key(&key, v_key.p);
     test_bootstrap_then_anchored();
@@ -1911,5 +2222,11 @@ int main(void) {
     test_seq_unconfirmed();
     test_seq_many_devices();
     test_anchor_index();
+    test_airtime_cost_bound();
+    test_airtime_admission();
+    test_airtime_pair();
+    test_airtime_expiry();
+    test_airtime_ceiling();
+    test_wide_retry();
     return TEST_REPORT("test_csl");
 }

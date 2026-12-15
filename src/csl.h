@@ -14,6 +14,7 @@
 #define CSL_H
 
 #include "mac.h"
+#include "phy.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -46,6 +47,35 @@
  * provisional: 2-3 s, three attempts). */
 #define CSL_ATTEMPTS     3u
 #define CSL_RETRY_GAP_US 2000000u
+
+/* Airtime admission (docs/open-questions.md row 46, src/airtime.h). A
+ * transaction starts only if its whole cost fits under its threshold
+ * (AIRTIME_ADMIT_HIGH_US or AIRTIME_ADMIT_LOW_US) with the hour's airtime
+ * as csl_port_airtime_used_us() gives it. Cost: at most
+ * span / CSL_WAKE_AIR_US + 2 wake-up frames (back to back, none shorter on
+ * the air than its 23 bytes at the 160 us byte time, rounded down so the
+ * count rounds up; the first at the train's start, the last with
+ * rendezvous 0 after its end; at most CSL_WAKE_CAP + 1), each charged
+ * AIRTIME_FRAME_US(MAC_WAKE_LEN), plus a frame of MAC_FRAME_MAX bytes. A
+ * pairing window's Router Advertisement with Frame Pending is admitted
+ * with its pairing-key copy, as one: the copy is then not held back, and
+ * until it starts its cost is counted against every other transaction.
+ * A transaction that does not fit waits: its queue is looked at again
+ * CSL_AIRTIME_RECHECK_US later, its attempts unchanged, and other queues
+ * go on. A job still waiting for airtime CSL_AIRTIME_LIFETIME_US after it
+ * was queued is dropped (CSL_NO_AIRTIME, with the rest of its datagram):
+ * RFC 7252 4.8.2 MAX_TRANSMIT_WAIT (93 s), after which the CoAP peer of
+ * every datagram we queue (the server, a device's push, a z/extui
+ * exchange) has given up on it; a Router Advertisement is due again
+ * anyway. */
+#define CSL_WAKE_AIR_US         ((PHY_FRAME_EXTRA_BYTES + MAC_WAKE_LEN) * PHY_BYTE_US)
+#define CSL_AIRTIME_RECHECK_US  10000000u
+#define CSL_AIRTIME_LIFETIME_US 93000000u
+
+/* A retry on the anchor (docs/open-questions.md row 46): after one missed
+ * ACK in a row the next attempt goes on the anchor again with twice the
+ * guard; after two, on the full train (csl.c anchor_for()). */
+#define CSL_WIDE_GUARD_FACTOR 2u
 
 #define CSL_ANCHORS 64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
 /* Downlink frames that can wait at once, over all devices (owner decision
@@ -148,6 +178,9 @@ bool     csl_room_for_broadcasts(unsigned n);
 /* Jobs flagged CSL_JOB_PAIRING still queued, including one in flight. */
 unsigned csl_pairing_jobs(void);
 
+/* Queues whose head job waits for airtime now (the minute log). */
+unsigned csl_airtime_waiting(void);
+
 /* Drop everything queued and the transaction in flight (radio re-init). */
 void csl_flush(void);
 
@@ -241,6 +274,10 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags);
 void csl_port_listen_begin(void);
 bool csl_port_listen_busy(void);
 
+/* Airtime charged in the last hour (src/airtime.h), for the admission of
+ * a transaction. */
+uint32_t csl_port_airtime_used_us(void);
+
 /* Uniform random number for the backoff. */
 uint32_t csl_port_random(void);
 
@@ -250,13 +287,14 @@ uint32_t csl_port_random(void);
 bool csl_port_seq_seed(uint8_t *seed);
 
 enum csl_outcome {
-    CSL_DELIVERED, /* Enhanced ACK received (broadcast: sent) */
-    CSL_NO_ACK,    /* no answer in the ACK window */
-    CSL_BAD_ACK,   /* something that may have been a damaged ACK */
-    CSL_TX_FAILED, /* the radio did not send, or the transaction overran */
-    CSL_BUSY,      /* the channel stayed busy */
-    CSL_NO_KEY,    /* key not set, or the frame could not be built */
-    CSL_ABANDONED, /* an earlier fragment of the datagram failed */
+    CSL_DELIVERED,  /* Enhanced ACK received (broadcast: sent) */
+    CSL_NO_ACK,     /* no answer in the ACK window */
+    CSL_BAD_ACK,    /* something that may have been a damaged ACK */
+    CSL_TX_FAILED,  /* the radio did not send, or the transaction overran */
+    CSL_BUSY,       /* the channel stayed busy */
+    CSL_NO_KEY,     /* key not set, or the frame could not be built */
+    CSL_ABANDONED,  /* an earlier fragment of the datagram failed */
+    CSL_NO_AIRTIME, /* waited CSL_AIRTIME_LIFETIME_US for airtime: dropped, not sent */
 };
 
 struct csl_report {

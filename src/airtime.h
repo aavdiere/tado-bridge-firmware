@@ -10,18 +10,35 @@
 /* Rolling airtime limit for the transmitter (#17, duty cycle).
  *
  * The test channel 16 (866.3242 MHz) lies in the 865-868 MHz SRD band:
- * 25 mW e.r.p. and a duty cycle of at most 1 %, or listen-before-talk with
- * adaptive frequency agility instead [I: ERC Recommendation 70-03, Annex
- * 1, band h1.4, as recalled; not checked against a copy of the
- * Recommendation in this repository]. The duty cycle is taken over one
- * hour (EN 300 220 [I]): at most 36 s of transmission per hour. The
- * bridge's listen-before-transmit (docs/radio-runtime.md) is not the
- * regulated LBT+AFA, so the 1 % limit is the one that applies.
+ * Commission Implementing Decision (EU) 2017/1483, Annex, band 47: 25 mW
+ * e.r.p. and a duty cycle of at most 1 %, unless "techniques to access
+ * spectrum and mitigate interference" are used (checked 2026-12-15 [D],
+ * docs/radio-runtime.md "Airtime"); band 47b (866.2-866.4 MHz) needs
+ * Adaptive Power Control, which we do not have. Channel 26 is band 48,
+ * also 1 %. The duty cycle is taken over one hour (EN 300 220 [I]): at
+ * most 36 s of transmission per hour. The bridge's listen-before-transmit
+ * (docs/radio-runtime.md) is not the regulated LBT+AFA, so the 1 % limit is
+ * the one that applies.
  *
  * The limit here is AIRTIME_BUDGET_US = 30 s per rolling hour, 6 s below
  * the 1 %. Every frame the driver sends is charged before it is keyed:
  * Enhanced ACKs, wake-up trains, Router Advertisements, Data frames. A
  * frame that does not fit is refused, not delayed.
+ *
+ * Below that hard limit, the coordinator admits a transaction only if its
+ * whole cost (every wake-up frame and the frame) fits under an admission
+ * threshold (src/csl.c, docs/open-questions.md row 46): the last 3 s are
+ * kept for the Enhanced ACKs, so that a full hour never refuses an ACK nor
+ * cuts a train part way. A transaction that does not fit waits in its
+ * queue (CSL_AIRTIME_RECHECK_US), its attempts unchanged.
+ *   - AIRTIME_ADMIT_HIGH_US, 27 s: short trains on a known anchor (server
+ *     downlinks, zone answers, z/extui, relay hops), and pairing (the
+ *     window's Router Advertisement pairs, d/pair, the Enhanced Beacon);
+ *     the link's z/extui and zone relay gates (src/link.c) use it too.
+ *   - AIRTIME_ADMIT_LOW_US, 24 s: Router Advertisements outside pairing,
+ *     unicast full trains (no anchor yet) and full-train retries.
+ *   - AIRTIME_BUDGET_US, 30 s: the driver's hard limit, which the Enhanced
+ *     ACK meets alone.
  *
  * Window: AIRTIME_BUCKETS one-minute buckets, the current one and 60 full
  * ones before it, so a charge is weighed against everything charged in at
@@ -35,7 +52,12 @@
  * Enhanced ACK is charged when the task prepares it, not in the interrupt
  * that sends it). */
 
-#define AIRTIME_BUDGET_US 30000000u /* 30 s; 1 % of an hour would be 36 s */
+#define AIRTIME_BUDGET_US     30000000u /* 30 s; 1 % of an hour would be 36 s */
+#define AIRTIME_ADMIT_HIGH_US 27000000u /* short anchored trains, pairing */
+#define AIRTIME_ADMIT_LOW_US  24000000u /* RAs outside pairing, unicast full trains */
+_Static_assert(AIRTIME_ADMIT_LOW_US < AIRTIME_ADMIT_HIGH_US
+                   && AIRTIME_ADMIT_HIGH_US < AIRTIME_BUDGET_US,
+               "the Enhanced ACKs keep the last of the budget");
 #define AIRTIME_BUCKET_US 60000000u
 #define AIRTIME_BUCKETS   61u
 

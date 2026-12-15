@@ -264,11 +264,12 @@ static void minute_step(unsigned step) {
             (unsigned long)snap.tx_no_lock);
     }
     if (step == 3) {
-        LOG("link: airtime last hour %lu ms of %lu ms; 60 s: refused for airtime %lu frames, %lu "
-            "acks; "
-            "acks failed %lu (re-armed %lu)",
+        LOG("link: airtime last hour %lu ms of %lu ms, queues waiting for it %u; 60 s: dropped "
+            "for airtime %lu jobs, refused %lu frames, %lu acks; acks failed %lu (re-armed %lu)",
             (unsigned long)(cc110l_airtime_used_us() / 1000u),
             (unsigned long)(AIRTIME_BUDGET_US / 1000u),
+            csl_airtime_waiting(),
+            (unsigned long)snap.air_expired,
             (unsigned long)snap.tx_duty,
             (unsigned long)snap.ack_duty,
             (unsigned long)acks_failed,

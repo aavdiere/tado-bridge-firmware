@@ -50,6 +50,7 @@ struct counters {
     uint32_t ack_prepared, ack_sent, ack_late, tx_frames, tx_fail, tx_refused;
     uint32_t tx_no_lock;        /* of tx_refused: no calibration with PLL lock */
     uint32_t tx_duty, ack_duty; /* refused: the hour's airtime budget is spent */
+    uint32_t air_expired;       /* coordinator jobs dropped after waiting for airtime */
     uint32_t ack_rearm;         /* the ACK interrupt failed and the task re-armed RX */
     uint32_t lbt_rssi_busy;     /* listens found busy by RSSI */
     /* Enhanced Beacons (#19): sent, and not sent because the request's end

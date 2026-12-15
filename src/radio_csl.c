@@ -114,8 +114,11 @@ bool send_frame(const uint8_t *frame,
     if (r == CC_TX_DISABLED || r == CC_TX_REFUSED || r == CC_TX_BUSY || r == CC_TX_NO_LOCK
         || r == CC_TX_DUTY || r == CC_TX_NO_PA) {
         /* The chip was not touched: still receiving. A frame refused for
-         * airtime fails its transaction; the coordinator gives up on the
-         * datagram after CSL_ATTEMPTS (src/csl.h), it does not wait. */
+         * airtime fails its transaction, which the coordinator's admission
+         * (src/csl.h "Airtime admission") keeps from happening: it starts a
+         * transaction only if all of it fits 3 s or more below the limit.
+         * An Enhanced ACK or a beacon is refused here only if the hour is
+         * full regardless. */
         COUNT(tx_refused);
         if (r == CC_TX_NO_LOCK) {
             COUNT(tx_no_lock);
@@ -175,6 +178,10 @@ bool send_frame(const uint8_t *frame,
 
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     return send_frame(frame, len, NULL, flags, false, NULL);
+}
+
+uint32_t csl_port_airtime_used_us(void) {
+    return cc110l_airtime_used_us();
 }
 
 /* Listen before transmit: "a packet on the air" is a sync word seen at any
@@ -243,19 +250,23 @@ bool lbt_rssi_seen; /* lbt_rssi_max_x2 holds a value this minute */
 int  lbt_rssi_max_x2;
 
 static const char *const outcome_name[] = {
-    [CSL_DELIVERED] = "delivered",
-    [CSL_NO_ACK]    = "no ack",
-    [CSL_BAD_ACK]   = "bad ack",
-    [CSL_TX_FAILED] = "tx failed",
-    [CSL_BUSY]      = "channel busy",
-    [CSL_NO_KEY]    = "no key",
-    [CSL_ABANDONED] = "abandoned",
+    [CSL_DELIVERED]  = "delivered",
+    [CSL_NO_ACK]     = "no ack",
+    [CSL_BAD_ACK]    = "bad ack",
+    [CSL_TX_FAILED]  = "tx failed",
+    [CSL_BUSY]       = "channel busy",
+    [CSL_NO_KEY]     = "no key",
+    [CSL_ABANDONED]  = "abandoned",
+    [CSL_NO_AIRTIME] = "no airtime, dropped",
 };
 
 /* After the fact: the transaction is over when this runs. No address in the
  * log, only the MAC seq and our own datagram id. */
 void csl_port_report(const struct csl_report *r) {
     link_on_report(r);
+    if (r->outcome == CSL_NO_AIRTIME) {
+        COUNT(air_expired);
+    }
     if (r->outcome == CSL_BUSY && !r->final) {
         return; /* a busy listen is retried 20 ms later; the outcome gets its line */
     }
