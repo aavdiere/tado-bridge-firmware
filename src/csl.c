@@ -133,15 +133,17 @@ static struct {
     bool pair_credit;
 
     /* The transaction in flight. Its job stays at the head of its queue. */
-    enum state state;
-    bool       hold; /* csl_hold(): no new transaction (#22) */
-    uint8_t    nb_idx;
-    bool       anchored, saw_invalid;
-    uint16_t   sent;
-    uint32_t   counter_before;
-    uint64_t   listen_us, start_us, wake_end_us, window_end_us, deadline_us, data_sent_us;
-    uint8_t    frame[MAC_FRAME_MAX];
-    uint8_t    frame_len;
+    enum state            state;
+    bool                  hold; /* csl_hold(): no new transaction (#22) */
+    uint8_t               nb_idx;
+    bool                  anchored, saw_invalid;
+    uint16_t              sent;
+    uint32_t              air_us; /* charge of the frames sent in this attempt (csl_report) */
+    struct csl_anchor_err aerr;   /* of the ACK that ended it (csl_report) */
+    uint32_t              counter_before;
+    uint64_t listen_us, start_us, wake_end_us, window_end_us, deadline_us, data_sent_us;
+    uint8_t  frame[MAC_FRAME_MAX];
+    uint8_t  frame_len;
 } g;
 
 /* --- Anchors (freedo :1033-1122) ------------------------------------------- */
@@ -240,6 +242,35 @@ static struct anchor *anchor_put(const uint8_t dev[MAC_EUI_LEN], uint16_t phase,
 
 void csl_anchor_store(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us) {
     (void)anchor_put(dev, phase, end_us);
+}
+
+/* The anchor error of the ACK that just placed a's anchor (csl.h struct
+ * csl_anchor_err), against the anchor it replaced: sample `was`, refreshed
+ * at `then`. The difference of the two samples modulo one period, centred
+ * on 0. 32-bit arithmetic while the old sample is less than 71 minutes
+ * back, as anchor_guard() (fw-reviewer M1 of #65); an anchor that old has
+ * drifted by about 130 ms at 30 ppm, still inside half a period. */
+static void anchor_error(const struct anchor *a, uint64_t was, uint64_t then, bool stamp_ok) {
+    g.aerr.slot = (uint8_t)(a - g.anchors);
+    if (!stamp_ok || a->refresh_us < then) {
+        g.aerr.kind = CSL_AERR_NO_STAMP;
+        return;
+    }
+    /* Two ACKs less than a period apart can place the new sample before
+     * the old one. */
+    bool     back = a->sample_us < was;
+    uint64_t d    = back ? was - a->sample_us : a->sample_us - was;
+    uint32_t mod  = d <= UINT32_MAX ? (uint32_t)d % CSL_PERIOD_US : (uint32_t)(d % CSL_PERIOD_US);
+    if (back && mod != 0u) {
+        mod = CSL_PERIOD_US - mod;
+    }
+    int32_t  err = mod >= CSL_PERIOD_US / 2u ? (int32_t)mod - (int32_t)CSL_PERIOD_US : (int32_t)mod;
+    uint64_t age = a->refresh_us - then;
+    g.aerr.kind  = CSL_AERR_OK;
+    g.aerr.err_us = err;
+    g.aerr.age_ms = age <= UINT32_MAX          ? (uint32_t)age / 1000u
+                    : age / 1000u > UINT32_MAX ? UINT32_MAX
+                                               : (uint32_t)(age / 1000u);
 }
 
 /* The fourth miss in a row drops the anchor (misses reaches
@@ -656,6 +687,8 @@ report(const struct neighbor *n, const struct job *j, enum csl_outcome outcome, 
         .attempt     = j->attempts,
         .wake_frames = g.sent,
         .seq         = j->seq,
+        .air_us      = g.air_us,
+        .anchor      = g.aerr,
     };
     memcpy(r.dst, n->dst, MAC_EUI_LEN);
     csl_port_report(&r);
@@ -669,7 +702,8 @@ static void drop_datagram(struct neighbor *n, enum csl_outcome outcome) {
     }
     report(n, &g.jobs[n->head], outcome, true);
     nb_pop(n);
-    g.sent = 0;
+    g.sent   = 0;
+    g.air_us = 0; /* the rest of the datagram never ran */
     while (n->used && n->head != JOB_NONE && g.jobs[n->head].id == id) {
         report(n, &g.jobs[n->head], CSL_ABANDONED, true);
         nb_pop(n);
@@ -757,6 +791,8 @@ static void start(unsigned i, uint64_t now) {
     g.nb_idx      = (uint8_t)i;
     g.cursor      = (uint8_t)((i + 1u) % CSL_NEIGHBORS);
     g.sent        = 0;
+    g.air_us      = 0;
+    g.aerr.kind   = CSL_AERR_NONE;
     g.saw_invalid = false;
     g.anchored    = false;
     n->air_wait   = false;
@@ -851,8 +887,10 @@ static uint64_t airtime_wait(struct neighbor *n, uint64_t now) {
     const struct job *j   = &g.jobs[n->head];
     uint16_t          age = (uint16_t)((uint16_t)(now >> BORN_SHIFT) - j->born);
     if (age >= BORN_LIFETIME) {
-        g.sent     = 0; /* report() reads the last transaction's */
-        g.anchored = false;
+        g.sent      = 0; /* report() reads the last transaction's */
+        g.air_us    = 0;
+        g.aerr.kind = CSL_AERR_NONE;
+        g.anchored  = false;
         drop_datagram(n, CSL_NO_AIRTIME);
         return now; /* the next datagram of n, if any, at once */
     }
@@ -939,13 +977,24 @@ static unsigned tx_flags(const struct job *j) {
     return (j->flags & CSL_JOB_PAIRING) ? TXGATE_PAIRING : 0u;
 }
 
+/* csl_port_send(), and the frame's charge counted for the report (S2-2):
+ * only a frame the port says it sent, as the driver charges only those it
+ * keys. */
+static bool port_send(const uint8_t *frame, size_t len, unsigned flags) {
+    if (!csl_port_send(frame, len, flags)) {
+        return false;
+    }
+    g.air_us += AIRTIME_FRAME_US(len);
+    return true;
+}
+
 static bool send_wake(const struct neighbor *n, const struct job *j, uint16_t rendezvous) {
     uint8_t w[MAC_WAKE_LEN];
     /* The short address is the first two address bytes swapped (freedo
      * tado/net.go:57-64, cslParseTx :1696); ff ff wakes every device. */
     uint8_t dst_short[2] = {n->dst[1], n->dst[0]};
     mac_build_wakeup(w, g.cfg.pan, j->seq, dst_short, rendezvous);
-    return csl_port_send(w, sizeof w, tx_flags(j));
+    return port_send(w, sizeof w, tx_flags(j));
 }
 
 /* The last wake-up frame, then the Data frame at once (freedo cslSendData). */
@@ -956,7 +1005,7 @@ static void send_data(void) {
         finish(CSL_TX_FAILED);
         return;
     }
-    if (!csl_port_send(g.frame, g.frame_len, tx_flags(j))) {
+    if (!port_send(g.frame, g.frame_len, tx_flags(j))) {
         seq_unconfirmed(n, j); /* part of it may have gone out (#66 review L2, N2) */
         finish(CSL_TX_FAILED);
         return;
@@ -1067,11 +1116,25 @@ bool csl_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us
     }
     /* An end-of-frame stamp from before our Data frame is not this ACK's:
      * an anchor placed on it misses by up to a period. */
-    if (end_us < g.data_sent_us) {
+    bool stamp_ok = end_us >= g.data_sent_us;
+    if (!stamp_ok) {
         end_us = csl_port_now();
     }
     struct neighbor *n = &g.nb[g.nb_idx];
-    struct anchor   *a = anchor_put(n->dst, (uint16_t)(frame[21] | frame[22] << 8), end_us);
+    /* The anchor this ACK replaces, for the anchor error (S2-1). */
+    const struct anchor *old  = anchor_find(n->dst);
+    uint64_t             was  = old ? old->sample_us : 0u;
+    uint64_t             then = old ? old->refresh_us : 0u;
+    struct anchor       *a    = anchor_put(n->dst, (uint16_t)(frame[21] | frame[22] << 8), end_us);
+    /* anchor_put() replaces a stamp from the future or over a period old by
+     * now: then the anchor is not the ACK's own either. */
+    stamp_ok = stamp_ok && a->refresh_us == end_us;
+    if (old) {
+        anchor_error(a, was, then, stamp_ok);
+    } else {
+        g.aerr.kind = CSL_AERR_FIRST;
+        g.aerr.slot = (uint8_t)(a - g.anchors);
+    }
     /* The device took this seq (or had it already): it is in its history. */
     seq_record(a->seqs, CSL_SEQ_HIST, g.jobs[n->head].seq);
     finish(CSL_DELIVERED);

@@ -232,12 +232,15 @@ static void deliver_ack(struct device *d, const uint8_t *data, size_t len, uint6
     ack.pending = true;
 }
 
+static bool ack_no_stamp;
+
 /* Run the state machine until virtual time `until_us`. */
 static void run_until(uint64_t until_us) {
     for (unsigned guard = 0; guard < 2000000 && now_us < until_us; guard++) {
         if (ack.pending && now_us >= ack.end_us) {
             ack.pending = false;
-            (void)csl_on_frame(ack.frame, MAC_ACK_LEN, ack.crc_ok, ack.end_us);
+            /* ack_no_stamp: the end edge was missed, the stamp is an old one. */
+            (void)csl_on_frame(ack.frame, MAC_ACK_LEN, ack.crc_ok, ack_no_stamp ? 1u : ack.end_us);
         }
         uint32_t wait = csl_step();
         if (wait == 0) {
@@ -271,6 +274,7 @@ static void reset(void) {
     train_seq    = -1;
     air_used     = 0;
     air_track    = false;
+    ack_no_stamp = false;
 }
 
 static struct device *add_device(struct device *d, uint8_t tag, uint64_t first_sample, int ppm) {
@@ -783,6 +787,102 @@ static void test_drift(void) {
     }
 }
 
+/* S2-1 (#68): the anchor error of every Enhanced ACK, against the drift of
+ * the device's clock; and S2-2 (#69): each report's airtime is the charge
+ * of the frames its attempt sent. The model device samples at
+ * first + k x (1 s + ppm); the anchor sits up to one phase unit (320 us)
+ * after a sample, so the error is k x ppm within a unit. */
+static uint32_t charge_of(unsigned from, unsigned to) {
+    uint32_t us = 0;
+    for (unsigned i = from; i < to; i++) {
+        us += AIRTIME_FRAME_US(sent[i].len);
+    }
+    return us;
+}
+
+static void test_anchor_error(void) {
+    static const int      ppms[] = {-40, -6, 0, 25, 40};
+    static const unsigned gaps[] = {1, 27, 300, 3600};
+    for (unsigned p = 0; p < sizeof ppms / sizeof ppms[0]; p++) {
+        reset();
+        struct device d;
+        add_device(&d, 0xA0, 777777, ppms[p]);
+        CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+        run_until(now_us + 1500000);
+        CHECK_EQ(n_reports, 1);
+        CHECK_EQ(reports[0].anchor.kind, CSL_AERR_FIRST); /* no anchor before it */
+        CHECK_EQ(reports[0].air_us, charge_of(0, n_sent));
+        uint64_t last_ack = ack.end_us;
+        for (unsigned k = 0; k < sizeof gaps / sizeof gaps[0]; k++) {
+            run_until(now_us + (uint64_t)gaps[k] * 1000000u);
+            unsigned first = n_sent, r0 = n_reports;
+            CHECK(csl_enqueue_data(d.eui, body, sizeof body, (uint16_t)(2 + k), 0,
+                                   CSL_KEY_NETWORK));
+            run_until(now_us + 2500000);
+            CHECK_EQ(n_reports, r0 + 1);
+            const struct csl_report *r = &reports[r0];
+            CHECK_EQ(r->outcome, CSL_DELIVERED);
+            CHECK_EQ(r->air_us, charge_of(first, n_sent));
+            CHECK_EQ(r->anchor.kind, CSL_AERR_OK);
+            CHECK_EQ(r->anchor.slot, 0);
+            CHECK_EQ(r->anchor.age_ms, (uint32_t)((ack.end_us - last_ack) / 1000u));
+            long long periods = (long long)((ack.end_us - last_ack + 500000u) / 1000000u);
+            long long expect  = periods * ppms[p];
+            long long got     = r->anchor.err_us;
+            CHECK(got - expect > -330 && got - expect < 330);
+            last_ack = ack.end_us;
+        }
+    }
+
+    /* A device whose clock is off by more than the guard: the error still
+     * shows, centred on 0 within half a period. */
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 777777, -150);
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 1500000);
+    run_until(now_us + 2000000000u); /* 2000 s: -300 ms */
+    unsigned r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 10000000);
+    for (unsigned i = r0; i < n_reports; i++) {
+        if (reports[i].outcome == CSL_DELIVERED) {
+            CHECK_EQ(reports[i].anchor.kind, CSL_AERR_OK);
+            CHECK(reports[i].anchor.err_us < -290000 && reports[i].anchor.err_us > -320000);
+        } else {
+            CHECK_EQ(reports[i].anchor.kind, CSL_AERR_NONE);
+        }
+    }
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_DELIVERED);
+
+    /* An ACK whose end stamp is not its own: no error, counted as such. */
+    reset();
+    add_device(&d, 0xA0, 777777, 10);
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 1500000);
+    ack_no_stamp = true;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 2500000);
+    CHECK_EQ(n_reports, 2);
+    CHECK_EQ(reports[1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[1].anchor.kind, CSL_AERR_NO_STAMP);
+
+    /* A broadcast and a busy listen carry no error; the busy one no airtime. */
+    reset();
+    add_device(&d, 0xA0, 777777, 0);
+    CHECK(csl_enqueue_broadcast(body, sizeof body, 9, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 1500000);
+    CHECK_EQ(n_reports, 1);
+    CHECK_EQ(reports[0].anchor.kind, CSL_AERR_NONE);
+    CHECK_EQ(reports[0].air_us, charge_of(0, n_sent));
+    channel_busy = true;
+    CHECK(csl_enqueue_broadcast(body, sizeof body, 10, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 50000);
+    CHECK(n_reports >= 2);
+    CHECK_EQ(reports[1].outcome, CSL_BUSY);
+    CHECK_EQ(reports[1].air_us, 0);
+}
+
 static void test_pairing_flag(void) {
     reset();
     struct device d;
@@ -1018,7 +1118,8 @@ static void run_loop(struct loop_sim *s, uint64_t until_us) {
     for (unsigned guard = 0; guard < 4000000 && now_us < until_us; guard++) {
         if (ack.pending && now_us >= ack.end_us) {
             ack.pending = false;
-            (void)csl_on_frame(ack.frame, MAC_ACK_LEN, ack.crc_ok, ack.end_us);
+            /* ack_no_stamp: the end edge was missed, the stamp is an old one. */
+            (void)csl_on_frame(ack.frame, MAC_ACK_LEN, ack.crc_ok, ack_no_stamp ? 1u : ack.end_us);
         }
         if (s->refill) {
             s->refill();
@@ -2205,6 +2306,7 @@ int main(void) {
     test_limits();
     test_two_devices();
     test_drift();
+    test_anchor_error();
     test_pairing_flag();
     test_counter_limit();
     test_ra_pair();

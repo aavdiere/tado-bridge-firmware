@@ -297,6 +297,25 @@ enum csl_outcome {
     CSL_NO_AIRTIME, /* waited CSL_AIRTIME_LIFETIME_US for airtime: dropped, not sent */
 };
 
+/* The anchor error of an Enhanced ACK (S2-1, #68; docs/polite-access-plan.md
+ * S2): where the device's sample really was (the new anchor, placed from
+ * the ACK's CSL phase and its end-of-frame stamp) against where the anchor
+ * it replaces put it (that anchor's sample plus whole periods). Positive:
+ * the device sampled later than predicted. Worked out in the radio task
+ * from values csl_on_frame() has anyway; nothing in the interrupt. */
+enum csl_aerr {
+    CSL_AERR_NONE,     /* no Enhanced ACK */
+    CSL_AERR_OK,       /* err_us and age_ms hold the error */
+    CSL_AERR_NO_STAMP, /* the ACK's end stamp was not usable: no error worked out */
+    CSL_AERR_FIRST,    /* no anchor before this ACK (new device, or dropped): nothing predicted */
+};
+struct csl_anchor_err {
+    uint8_t  kind;   /* enum csl_aerr */
+    uint8_t  slot;   /* the device's entry in the anchor table (no address in logs) */
+    int32_t  err_us; /* in [-CSL_PERIOD_US / 2, CSL_PERIOD_US / 2) */
+    uint32_t age_ms; /* from the old anchor's refresh to this ACK's end */
+};
+
 struct csl_report {
     uint16_t         id;
     uint8_t          dst[MAC_EUI_LEN];
@@ -306,6 +325,12 @@ struct csl_report {
     uint8_t          attempt;     /* 1.. */
     uint16_t         wake_frames; /* sent in this attempt */
     uint8_t          seq;
+    /* Airtime of this attempt's frames that the port sent (wake-up frames
+     * and the frame), AIRTIME_FRAME_US each, as the driver charges them
+     * (S2-2, #69). 0 for a report of a job that did not run (busy listen,
+     * no key, abandoned, no airtime). */
+    uint32_t              air_us;
+    struct csl_anchor_err anchor; /* CSL_AERR_NONE unless delivered with an ACK */
 };
 /* Every attempt and every dropped job is reported, after the fact. */
 void csl_port_report(const struct csl_report *r);
