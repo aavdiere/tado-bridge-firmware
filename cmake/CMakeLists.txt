@@ -136,6 +136,33 @@ else()
 endif()
 
 ################################################################################
+# Radio access mode (stage S4, #80; docs/polite-access-plan.md, src/psa.h):
+# OFF (default) keeps the 1 % duty cycle, 30 s per hour; ON builds polite
+# spectrum access, 90 s per hour with Toff 100 ms, Ton 1 s, trains charged by
+# span and a listen before the Enhanced ACK. Owner decision 2026-12-15: ON
+# only by the owner's own choice while the plan's gates G2, G6 and G8 are
+# open. Not for a channel-26 build (CLAUDE.md hard rules; checked again in
+# src/psa.h). Passed to every application source as RADIO_PSA=0 or 1. From
+# the top-level Makefile: `make RADIO_PSA=1`.
+option(RADIO_PSA "Polite spectrum access (90 s/h, Toff, Ton, ACK listen) instead of the 1 % duty cycle" OFF)
+string(TOUPPER "${RADIO_PSA}" psa_on)
+if(psa_on MATCHES "^(1|ON|TRUE|YES)$")
+    set(RADIO_PSA_DEF 1)
+elseif(psa_on MATCHES "^(0|OFF|FALSE|NO)$")
+    set(RADIO_PSA_DEF 0)
+else()
+    message(FATAL_ERROR "RADIO_PSA '${RADIO_PSA}' must be ON or OFF (1 or 0)")
+endif()
+if(RADIO_PSA_DEF AND RADIO_NET_CHANNEL EQUAL 26)
+    message(FATAL_ERROR "RADIO_PSA=ON is not for a channel-26 build: the protected channel's rules do not change (CLAUDE.md hard rules)")
+endif()
+if(RADIO_PSA_DEF)
+    message("Radio: POLITE SPECTRUM ACCESS (RADIO_PSA=ON): 90 s per hour, Toff 100 ms, Ton 1 s, listen before the Enhanced ACK")
+else()
+    message("Radio: 1 % duty cycle, 30 s per hour (RADIO_PSA=OFF)")
+endif()
+
+################################################################################
 # Provisioning (#15): the trust anchor for the server certificate and the
 # pairing target. Device values must not enter git (CLAUDE.md), so they
 # come from config/local.cmake, which is gitignored; template:
@@ -475,6 +502,7 @@ target_compile_definitions(${BINARY} PRIVATE
     RADIO_TX_ALLOWED=${RADIO_TX_ALLOWED_DEF}
     RADIO_NET_CHANNEL=${RADIO_NET_CHANNEL}
     RADIO_ALLOW_CH26=${RADIO_ALLOW_CH26_DEF}
+    RADIO_PSA=${RADIO_PSA_DEF}
     FW_VERSION=${FW_VERSION}u
     MBEDTLS_CONFIG_FILE="tado_mbedtls_config.h"
 )

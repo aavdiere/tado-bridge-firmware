@@ -57,9 +57,9 @@ static void test_frame_cost(void) {
 static void test_budget(void) {
     struct airtime a = {0};
     uint32_t       t = 12345u;
-    /* 30 s exactly, as 1000 charges of 30 ms. */
+    /* The budget exactly (30 s, 90 s in a PSA build), as 1000 charges. */
     for (unsigned i = 0; i < 1000; i++) {
-        CHECK(airtime_charge(&a, t, 30000u));
+        CHECK(airtime_charge(&a, t, AIRTIME_BUDGET_US / 1000u));
         t += 1000u;
     }
     CHECK_EQ(airtime_used_us(&a, t), AIRTIME_BUDGET_US);
@@ -87,17 +87,24 @@ static void test_budget(void) {
 static void test_rolling(void) {
     struct airtime a = {0};
     uint32_t       t = 0;
+    /* The budget over its first 30 minutes (1 s per minute; 3 s in a PSA
+     * build). */
+    uint32_t per = AIRTIME_BUDGET_US / 30u;
     for (unsigned m = 0; m < 30; m++) {
-        CHECK(airtime_charge(&a, t, 1000000u)); /* 1 s per minute */
+        CHECK(airtime_charge(&a, t, per));
         t += (uint32_t)MIN_US;
     }
-    CHECK_EQ(airtime_used_us(&a, t), 30000000u);
+    CHECK_EQ(airtime_used_us(&a, t), AIRTIME_BUDGET_US);
     CHECK(!airtime_charge(&a, t, 1u));
-    /* The first second leaves 60-61 minutes after it was charged. */
+    /* The first minute's charge leaves 60-61 minutes after it was charged. */
     t += (uint32_t)(31u * MIN_US);
-    CHECK_EQ(airtime_used_us(&a, t), 29000000u);
-    CHECK(airtime_charge(&a, t, 1000000u));
+    CHECK_EQ(airtime_used_us(&a, t), AIRTIME_BUDGET_US - per);
+    CHECK(airtime_charge(&a, t, per));
     CHECK(!airtime_charge(&a, t, 1u));
+    /* The budget by mode (src/airtime.h, #80). */
+    CHECK_EQ(AIRTIME_BUDGET_US, RADIO_PSA ? 90000000u : 30000000u);
+    CHECK_EQ(AIRTIME_ADMIT_HIGH_US, RADIO_PSA ? 84000000u : 27000000u);
+    CHECK_EQ(AIRTIME_ADMIT_LOW_US, RADIO_PSA ? 75000000u : 24000000u);
 }
 
 /* A gap longer than the 32-bit clock's 71.6 minutes: the limiter sees the

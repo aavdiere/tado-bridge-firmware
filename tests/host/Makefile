@@ -6,7 +6,12 @@ CC      ?= gcc
 ROOT    := ../..
 SRC     := $(ROOT)/src
 MBEDTLS := $(ROOT)/vendor/mbedtls
-OUT     := $(ROOT)/build/host-tests
+# The radio access mode (cmake option RADIO_PSA, src/psa.h): every program
+# is compiled with RADIO_PSA from the command line (default 0, the 1 % duty
+# cycle; `make test RADIO_PSA=1` from the repository root runs them all as
+# a polite spectrum access build), in its own output directory.
+RADIO_PSA ?= 0
+OUT     := $(ROOT)/build/host-tests$(if $(filter 1,$(RADIO_PSA)),-psa)
 
 CFLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror -Wundef -Wshadow -Wconversion \
           -Wno-sign-conversion -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -25,7 +30,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
          test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
          test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt test_anchor_err test_txkind \
-         test_icmp6
+         test_icmp6 test_airtime_psa
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -158,6 +163,11 @@ test_relay_ch26_CH := 26
 # request and no zone relay there; step 1's zone answer as before.
 test_link_ch26_SRCS := $(test_link_SRCS)
 test_link_ch26_CH := 26
+# The rolling budget as a polite spectrum access build compiles it
+# (RADIO_PSA=1, src/psa.h, #80; test_<name>_PSA).
+test_airtime_psa_MAIN := test_airtime.c
+test_airtime_psa_SRCS := $(test_airtime_SRCS)
+test_airtime_psa_PSA := 1
 # S2-1 (#68): the anchor error's minute summary and its lines.
 test_anchor_err_SRCS := anchor_err.c
 # S2-2 (#69): transmissions by kind and their lines.
@@ -207,6 +217,7 @@ $(OUT)/test_%: $$(or $$(test_$$*_MAIN),test_$$*.c) test.h vectors_freedo.h Makef
 	    -DRADIO_NET_CHANNEL=$(or $(test_$*_CH),16) \
 	    -DRADIO_ALLOW_CH26=$(if $(filter 26,$(test_$*_CH)),1,0) \
 	    -DSERVER_MODE_TADO=$(or $(test_$*_MODE),0) \
+	    -DRADIO_PSA=$(if $(filter 26,$(test_$*_CH)),0,$(or $(test_$*_PSA),$(RADIO_PSA))) \
 	    $(if $(filter 26,$(test_$*_CH)),-I$(CH26_PROVISION)) \
 	    -DTEST_NAME='"test_$*"' \
 	    $< $(addprefix $(SRC)/,$(test_$*_SRCS)) $(AES_OBJS) -o $@

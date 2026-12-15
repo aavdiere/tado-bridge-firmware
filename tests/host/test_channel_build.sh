@@ -64,12 +64,26 @@ cc fail "at least 5 channels" txgate.c -DRADIO_NET_CHANNEL=25 -DRADIO_ALLOW_CH26
 cc fail "at least 5 channels" txgate.c -DRADIO_NET_CHANNEL=22 -DRADIO_ALLOW_CH26=0
 cc pass "" txgate.c -DRADIO_NET_CHANNEL=21 -DRADIO_ALLOW_CH26=0
 
+# Polite spectrum access (RADIO_PSA, src/psa.h, #80): never in a channel-26
+# build; a source that includes it needs the definition.
+cc pass "" airtime.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=0
+cc pass "" airtime.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=1
+cc pass "" airtime.c -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=1 -DRADIO_PSA=0 -I"$ROOT/tests/host/provision/peer"
+cc fail "not for a channel-26 build" airtime.c -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=1 -DRADIO_PSA=1 \
+    -I"$ROOT/tests/host/provision/peer"
+cc fail "RADIO_PSA comes from the build" airtime.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0
+cc fail "RADIO_PSA must be 0 or 1" airtime.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=2
+
 # The Makefile: refused at parse time, before anything runs.
 mk() {
     local want="$1" pat="$2"
     shift 2
     local rc=0
-    make -n --no-print-directory -C "$ROOT" clean BUILD_DIR="$T/build" "$@" >"$T/mk.txt" 2>&1 || rc=$?
+    # Without the caller's make variables (`make test RADIO_PSA=1` passes
+    # its own down, in MAKEFLAGS and the environment): each check names
+    # what it builds.
+    env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u RADIO_PSA -u RADIO_NET_CHANNEL -u RADIO_ALLOW_CH26 \
+        make -n --no-print-directory -C "$ROOT" clean BUILD_DIR="$T/build" "$@" >"$T/mk.txt" 2>&1 || rc=$?
     if [[ $want == pass && $rc == 0 ]] || [[ $want == fail && $rc != 0 ]]; then
         if [[ -n $pat ]] && ! grep -q -- "$pat" "$T/mk.txt"; then
             bad "make $*: no '$pat' in: $(head -c 400 "$T/mk.txt")"
@@ -86,6 +100,9 @@ mk fail "protected channel" RADIO_NET_CHANNEL=26
 mk fail "protected channel" RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=0
 mk fail "RADIO_NET_CHANNEL=26 only" RADIO_ALLOW_CH26=1
 mk fail "must be 0 or 1" RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=yes
+mk pass "" RADIO_PSA=1
+mk fail "not for a channel-26 build" RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1 RADIO_PSA=1
+mk fail "RADIO_PSA must be 0 or 1" RADIO_PSA=on
 
 # CMake: a refused value stops the configure before project(), so no
 # toolchain is needed and nothing is built.
@@ -110,6 +127,8 @@ cm "0-49" -DRADIO_NET_CHANNEL=50
 cm "0-49" -DRADIO_NET_CHANNEL=016
 cm "0-49" -DRADIO_NET_CHANNEL=x
 cm "must be ON or OFF" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=maybe
+cm "not for a channel-26 build" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON -DRADIO_PSA=ON
+cm "RADIO_PSA 'maybe' must be ON or OFF" -DRADIO_PSA=maybe
 # Channel 26 with its opt-in but no pairing target (rule 6). config/local.cmake,
 # if present, may name one, so this check runs only without it.
 if [[ ! -e $ROOT/config/local.cmake ]]; then

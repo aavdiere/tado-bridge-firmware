@@ -1,6 +1,7 @@
 /* Startup delay, clock, RTT, LEDs and buttons, SPI1 for radio and flash,
  * FreeRTOS tasks, independent watchdog (#6, #7, #8, #9, #10). SPI2, the
  * ENC28J60 and lwIP are set up by the net task (#12, #13). */
+#include "airtime.h"
 #include "app.h"
 #include "board.h"
 #include "build_id.h"
@@ -9,6 +10,7 @@
 #include "faults.h"
 #include "image_desc.h"
 #include "log.h"
+#include "psa.h"
 #include "radio.h"
 #include "server_mode.h"
 #include "spi1.h"
@@ -62,6 +64,19 @@ int main(void) {
 #if TXGATE_NET_ON_PROTECTED
     LOG("tado-bridge: CHANNEL 26 IMAGE (RADIO_NET_CHANNEL 26, RADIO_ALLOW_CH26 1): the protected "
         "channel, next to the stock network (stage P7.1)");
+#endif
+    /* The radio access mode (RADIO_PSA, src/psa.h, #80). */
+#if RADIO_PSA
+    LOG("tado-bridge: radio access POLITE SPECTRUM ACCESS (RADIO_PSA 1): %lu s per hour, Toff "
+        "%lu ms, Ton %lu ms, listen %d dBm, listen before the Enhanced ACK",
+        (unsigned long)(AIRTIME_BUDGET_US / 1000000u),
+        (unsigned long)(PSA_TOFF_US / 1000u),
+        (unsigned long)(PSA_TON_US / 1000u),
+        PSA_CCA_BUSY_DBM);
+#else
+    LOG("tado-bridge: radio access 1 %% duty cycle (RADIO_PSA 0): %lu s per hour, listen %d dBm",
+        (unsigned long)(AIRTIME_BUDGET_US / 1000000u),
+        PSA_CCA_BUSY_DBM);
 #endif
     LOG("tado-bridge: pairing %s%s",
         !RADIO_TX_ALLOWED ? "off (receive-only image): the pair button opens no window"

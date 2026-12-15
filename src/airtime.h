@@ -2,6 +2,7 @@
 #define AIRTIME_H
 
 #include "phy.h"
+#include "psa.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -21,9 +22,9 @@
  * the one that applies.
  *
  * The limit here is AIRTIME_BUDGET_US = 30 s per rolling hour, 6 s below
- * the 1 %. Every frame the driver sends is charged before it is keyed:
- * Enhanced ACKs, wake-up trains, Router Advertisements, Data frames. A
- * frame that does not fit is refused, not delayed.
+ * the 1 % (90 s in a polite spectrum access build, RADIO_PSA=1, below). Every frame the driver
+ * sends is charged before it is keyed: Enhanced ACKs, wake-up trains, Router Advertisements, Data
+ * frames. A frame that does not fit is refused, not delayed.
  *
  * Below that hard limit, the coordinator admits a transaction only if its
  * whole cost (every wake-up frame and the frame) fits under an admission
@@ -56,9 +57,21 @@
  * Enhanced ACK is charged when the task prepares it, not in the interrupt
  * that sends it). */
 
+#if RADIO_PSA
+/* Polite spectrum access (src/psa.h, docs/polite-access-plan.md, #80): the
+ * cap is 100 s of cumulative on-time per hour per 200 kHz (EN 300 220-2
+ * V3.3.1 Table 18; EN 300 220-1 V3.1.1 Table 48). 90 s hard, 10 s under it
+ * as 30 s is 6 s under the 1 %; admission 84 s and 75 s, the last 6 s kept
+ * for the Enhanced ACKs as in 1 % mode. Trains are charged by their span
+ * (src/cc110l.c, G7). */
+#define AIRTIME_BUDGET_US     90000000u /* 90 s; PSA allows 100 s */
+#define AIRTIME_ADMIT_HIGH_US 84000000u /* short anchored trains, pairing */
+#define AIRTIME_ADMIT_LOW_US  75000000u /* RAs outside pairing, unicast full trains */
+#else
 #define AIRTIME_BUDGET_US     30000000u /* 30 s; 1 % of an hour would be 36 s */
 #define AIRTIME_ADMIT_HIGH_US 27000000u /* short anchored trains, pairing */
 #define AIRTIME_ADMIT_LOW_US  24000000u /* RAs outside pairing, unicast full trains */
+#endif
 _Static_assert(AIRTIME_ADMIT_LOW_US < AIRTIME_ADMIT_HIGH_US
                    && AIRTIME_ADMIT_HIGH_US < AIRTIME_BUDGET_US,
                "the Enhanced ACKs keep the last of the budget");

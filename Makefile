@@ -28,6 +28,16 @@ endif
 else ifeq ($(RADIO_ALLOW_CH26),1)
 $(error RADIO_ALLOW_CH26=1 is for RADIO_NET_CHANNEL=26 only, not '$(RADIO_NET_CHANNEL)')
 endif
+# Radio access mode (stage S4, #80; src/psa.h, cmake/CMakeLists.txt): 0
+# (default) the 1 % duty cycle, 1 polite spectrum access. Owner decision
+# 2026-12-15: 1 only by the owner's own choice. Not with channel 26.
+RADIO_PSA		?= 0
+ifeq ($(filter 0 1,$(RADIO_PSA)),)
+$(error RADIO_PSA must be 0 or 1, not '$(RADIO_PSA)')
+endif
+ifeq ($(RADIO_PSA)-$(RADIO_NET_CHANNEL),1-26)
+$(error RADIO_PSA=1 is not for a channel-26 build: the protected channel's rules do not change (CLAUDE.md hard rules))
+endif
 # The image descriptor's fw_version (#24, cmake/CMakeLists.txt FW_VERSION).
 FW_VERSION		?= 0
 # Server mode (P8.1 stage 1, #45; cmake/CMakeLists.txt SERVER_MODE): tanoclo
@@ -49,7 +59,7 @@ DEVICE_LC		:= $(shell echo $(DEVICE) | tr '[:upper:]' '[:lower:]')
 FAMILY			:= $(shell echo $(DEVICE_LC) | cut -c1-7)
 FAMILY_CMAKE	:= cmake/$(FAMILY).cmake
 LINKER_SCRIPT	:= cmake/$(DEVICE_LC).ld
-DEVICE_STAMP	:= $(BUILD_DIR)/.device-$(DEVICE_LC)-$(BUILD_TYPE)-tx$(RADIO_TX_ALLOWED)-ch$(RADIO_NET_CHANNEL)-v$(FW_VERSION)-$(SERVER_MODE)$(CA_TAG)
+DEVICE_STAMP	:= $(BUILD_DIR)/.device-$(DEVICE_LC)-$(BUILD_TYPE)-tx$(RADIO_TX_ALLOWED)-ch$(RADIO_NET_CHANNEL)-psa$(RADIO_PSA)-v$(FW_VERSION)-$(SERVER_MODE)$(CA_TAG)
 OPENCM3_LIB		:= vendor/libopencm3/lib/libopencm3_$(FAMILY).a
 
 .PHONY: all format build cmake clean flash rtt size test identity-tool
@@ -78,11 +88,12 @@ $(BUILD_DIR)/Makefile: cmake/CMakeLists.txt $(FAMILY_CMAKE) $(LINKER_SCRIPT) cma
 		-DDEVICE=$(DEVICE) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
 		-DRADIO_TX_ALLOWED=$(RADIO_TX_ALLOWED) -DFW_VERSION=$(FW_VERSION) \
 		-DRADIO_NET_CHANNEL=$(RADIO_NET_CHANNEL) -DRADIO_ALLOW_CH26=$(RADIO_ALLOW_CH26) \
+		-DRADIO_PSA=$(RADIO_PSA) \
 		-DSERVER_MODE=$(SERVER_MODE) \
 		$(if $(CA_PATH),-DSERVER_CA_PEM=$(CA_PATH),-USERVER_CA_PEM) cmake/
 
 # Start from a clean build directory whenever DEVICE, BUILD_TYPE,
-# RADIO_TX_ALLOWED, RADIO_NET_CHANNEL, FW_VERSION, SERVER_MODE or
+# RADIO_TX_ALLOWED, RADIO_NET_CHANNEL, RADIO_PSA, FW_VERSION, SERVER_MODE or
 # SERVER_CA_PEM changes, so a cached value can never pick the variant
 # (RADIO_ALLOW_CH26 follows from the channel, above)
 $(DEVICE_STAMP):
@@ -97,8 +108,10 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 # Host-side unit tests of the protocol modules (tests/host, plain gcc).
+# RADIO_PSA=1 runs them as a polite spectrum access build compiles the
+# sources (own output directory).
 test:
-	$(MAKE) -C tests/host --no-print-directory
+	$(MAKE) -C tests/host --no-print-directory RADIO_PSA=$(RADIO_PSA)
 
 # Host tool that builds the identity record (#21): tools/identity/provision.sh.
 identity-tool:
