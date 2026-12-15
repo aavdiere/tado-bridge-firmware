@@ -135,8 +135,9 @@ static bool              ra_armed, ra_sent_once, heard, ra_went;
  * of our network that solicits, and whose anchor we hold, gets the
  * advertisement on a short train to it (RFC 4861 6.2.6) instead of the 1 s
  * broadcast train; a device without an anchor, one that is no member, a
- * solicitation from the unspecified address, or a second device soliciting
- * within RA_UNI_CROWD_MS get the broadcast, as before. Whether a tado
+ * solicitation from the unspecified address, a second device soliciting
+ * within RA_UNI_CROWD_MS or while another's unicast one is queued or
+ * watched get the broadcast, as before. Whether a tado
  * device takes a unicast advertisement is not known (stock always
  * broadcasts, freedo docs/PROTOCOL.md:1625-1637), so each one is checked:
  * delivered (its Enhanced ACK), then RA_UNI_VERIFY_MS without another
@@ -716,10 +717,13 @@ static void member_solicits(const uint8_t  src[MAC_EUI_LEN],
 #if TXGATE_NET_ON_PROTECTED
     member = member && txgate_unicast_allowed(src);
 #endif
-    if (stats.ra_uni_off || crowd || ra_uni.queued || !member || !anchor
+    /* Another device's unicast still queued or watched: this one gets the
+     * broadcast, so that the first one's check is not lost. */
+    bool busy = ra_uni.queued || ra_uni.watching;
+    if (stats.ra_uni_off || crowd || busy || !member || !anchor
         || !icmp6_rs_unicast_ok(pkt, len, src, l2_dst)) {
         if (!stats.ra_uni_off && member) {
-            stats.ra_uni_crowd += crowd || ra_uni.queued;
+            stats.ra_uni_crowd += crowd || busy;
             stats.ra_uni_no_anchor += !anchor;
         }
         solicit(now_ms);
