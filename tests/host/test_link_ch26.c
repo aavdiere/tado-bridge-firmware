@@ -202,5 +202,27 @@ int main(void) {
         while (link_note_next(t, sizeof t)) {
         }
     }
+    /* #73: a unicast advertisement for the named spare only; the other
+     * member, anchor or not, gets the broadcast. */
+    for (unsigned k = 0; k < 2u; k++) {
+        const uint8_t *src = k ? spare : other;
+        csl_anchor_store(src, 100, now_us);
+        uint8_t s16[16] = {0xFE, 0x80}, all_r[16] = {0xFF, 0x02};
+        all_r[15] = 2;
+        lowpan_iid_from_wire(src, s16 + 8);
+        uint8_t  rs[12] = {0x7B, 0x3B, 58, 0x02, 133};
+        uint16_t c      = lowpan_icmp6_checksum(s16, all_r, rs + 4, 8);
+        rs[6]           = (uint8_t)(c >> 8);
+        rs[7]           = (uint8_t)c;
+        run_ms(&now_ms, 12000);
+        n = mac_build_broadcast(&key, f, sizeof f, false, (uint8_t)(0x20 + k), src, 950u + k, rs,
+                                sizeof rs);
+        CHECK_EQ(link_on_frame(f, n, true, now_us, now_ms), LINK_RX_BROADCAST);
+        CHECK_EQ(link_stats()->ra_uni_queued, k);
+        char t[LINK_NOTE_MAX];
+        while (link_note_next(t, sizeof t)) {
+        }
+    }
+    run_ms(&now_ms, 15000);
     return TEST_REPORT("test_link_ch26");
 }

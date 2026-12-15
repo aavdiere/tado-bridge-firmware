@@ -23,7 +23,8 @@
  *   d/pair     the network key to a joiner (#19)
  *   icmp       the bridge's Neighbor Advertisements and Echo Replies (#88)
  *   RA periodic, solicited (an RS came since the last), pair (a pairing
- *              window's two copies, each counted)
+ *              window's two copies, each counted), unicast (to one member
+ *              that solicited, on its anchor, #73)
  *
  * Hardware independent; radio task only. Tests: tests/host/test_txkind.c. */
 
@@ -40,6 +41,7 @@ enum txkind {
     TXK_RA_PERIODIC,
     TXK_RA_SOLICITED,
     TXK_RA_PAIR,
+    TXK_RA_UNICAST,
     TXK_OTHER,
     TXK_COUNT
 };

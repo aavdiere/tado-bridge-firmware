@@ -2145,6 +2145,183 @@ static void test_ra_before_dpair_link(uint32_t *now_ms) {
     }
 }
 
+/* A Router Solicitation of src from its fe80:: address to ff02::2 with a
+ * correct checksum (the link tests' others carry none). */
+static size_t rs_pkt(uint8_t p[12], const uint8_t *src) {
+    static const uint8_t rs0[12] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t              s16[16], all_r[16] = {0xFF, 0x02};
+    all_r[15] = 2;
+    ip_of(src, false, s16);
+    memcpy(p, rs0, 12);
+    uint16_t c = lowpan_icmp6_checksum(s16, all_r, p + 4, 8);
+    p[6]       = (uint8_t)(c >> 8);
+    p[7]       = (uint8_t)c;
+    return 12;
+}
+
+/* #73 (C2): a member with an anchor that solicits gets the advertisement
+ * on a short train to it, not the 1 s broadcast; it is watched: no second
+ * solicitation within 60 s is VERIFIED, one sooner brings the broadcast;
+ * no anchor, not a member, a second solicitor within 10 s, a failed one:
+ * the broadcast; three not taken in a row turn unicast off. */
+static void test_ra_unicast(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX], p[16];
+    static const uint8_t coap[] = {0x40, 0x01, 0x22, 0x33, 0xB1, 's'};
+    static const uint8_t devb[8] = {0xA1, 0xA2, 0xA3, 0xA4, 0xA6, 0xC5, 0x1B, 0x00};
+    static const uint8_t gw[4]   = {192, 168, 1, 1};
+    char                 last[LINK_NOTE_MAX] = "";
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 99000, UINT32_MAX);
+    link_set_router(0x0101A8C0u, 0x0101A8C0u);
+    CHECK(!link_stats()->ra_uni_off);
+    /* dev is a member (its uplink), with an anchor; devb a member too. */
+    size_t n = uplink_frame(f, 0x41, own, coap, sizeof coap);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED);
+    link_uplink_pop();
+    uint8_t ll[16];
+    relay_ipv6_from_wire(devb, ll);
+    link_member_add(ll + 8, *now_ms);
+    run_ms(now_ms, 15000); /* the first advertisement after the key */
+    csl_anchor_store(dev, 100, now_us);
+    csl_anchor_store(devb, 300, now_us);
+    drain_notes(last, sizeof last);
+    auto_ack = dev;
+
+    /* Its solicitation: a unicast advertisement on its short train, no
+     * broadcast. */
+    struct link_stats st = *link_stats();
+    unsigned          b0 = n_bcast;
+    n_data_log           = 0;
+    n_rep                = 0;
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x42, dev, 0xB001, p, rs_pkt(p, dev));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    CHECK_EQ(link_stats()->ra_uni_queued, st.ra_uni_queued + 1u);
+    CHECK_EQ(drain_notes(last, sizeof last), 1);
+    CHECK(strstr(last, "unicast advertisement queued") != NULL);
+    /* Asked again while it is on its way: nothing more. */
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x43, dev, 0xB002, p, rs_pkt(p, dev));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 12000);
+    CHECK_EQ(n_bcast, b0);
+    CHECK_EQ(n_data_log, 1);
+    static uint8_t  body[MAC_FRAME_MAX];
+    struct mac_data d;
+    CHECK_EQ(mac_open_data(&key, data_log[0], data_log_len[0], body, sizeof body, &d), MAC_OPEN_OK);
+    CHECK_MEM(d.dst, dev, 8);
+    uint8_t want[LOWPAN_RA_UNICAST_LEN];
+    CHECK_EQ(lowpan_build_ra_to(want, sizeof want, own, dev, gw, gw), LOWPAN_RA_UNICAST_LEN);
+    CHECK_EQ(d.dgram_len, LOWPAN_RA_UNICAST_LEN);
+    CHECK_MEM(d.dgram, want, LOWPAN_RA_UNICAST_LEN);
+    CHECK(n_rep >= 1);
+    CHECK(rep_log[0].anchored && rep_log[0].wake_frames < 40);
+    CHECK_EQ(rep_kind[0], TXK_RA_UNICAST);
+    CHECK_EQ(link_stats()->ra_uni_delivered, st.ra_uni_delivered + 1u);
+    CHECK_EQ(link_stats()->ra_queued, st.ra_queued); /* no broadcast queued */
+    /* 60 s without another solicitation of it: VERIFIED. */
+    run_ms(now_ms, 50000);
+    CHECK_EQ(link_stats()->ra_uni_verified, st.ra_uni_verified + 1u);
+    drain_notes(last, sizeof last);
+    CHECK(strstr(last, "VERIFIED") != NULL);
+
+    /* Again, and it solicits again 5 s after the delivery: not taken, the
+     * broadcast goes. */
+    st = *link_stats();
+    b0 = n_bcast;
+    n  = mac_build_broadcast(&key, f, sizeof f, false, 0x44, dev, 0xB003, p, rs_pkt(p, dev));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 5000);
+    CHECK_EQ(link_stats()->ra_uni_delivered, st.ra_uni_delivered + 1u);
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x45, dev, 0xB004, p, rs_pkt(p, dev));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    CHECK_EQ(link_stats()->ra_uni_again, st.ra_uni_again + 1u);
+    run_ms(now_ms, 12000);
+    CHECK_EQ(n_bcast, b0 + 1u);
+    CHECK_EQ(link_stats()->ra_queued, st.ra_queued + 1u);
+    drain_notes(last, sizeof last);
+
+    /* No anchor: the broadcast. Not a member (a stranger with an anchor):
+     * the broadcast. */
+    st = *link_stats();
+    b0 = n_bcast;
+    csl_anchor_forget(dev);
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x46, dev, 0xB005, p, rs_pkt(p, dev));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 12000);
+    CHECK_EQ(link_stats()->ra_uni_queued, st.ra_uni_queued);
+    CHECK_EQ(link_stats()->ra_uni_no_anchor, st.ra_uni_no_anchor + 1u);
+    CHECK_EQ(n_bcast, b0 + 1u);
+    csl_anchor_store(stranger, 200, now_us);
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x47, stranger, 0xB006, p,
+                            rs_pkt(p, stranger));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 12000);
+    CHECK_EQ(link_stats()->ra_uni_queued, st.ra_uni_queued);
+    CHECK_EQ(n_bcast, b0 + 2u);
+    /* Without a correct checksum (the other tests' solicitations): the
+     * broadcast. */
+    csl_anchor_store(dev, 100, now_us);
+    static const uint8_t rs0[] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x48, dev, 0xB007, rs0, sizeof rs0);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 12000);
+    CHECK_EQ(link_stats()->ra_uni_queued, st.ra_uni_queued);
+    CHECK_EQ(n_bcast, b0 + 3u);
+
+    /* Two members within 10 s: the first gets its unicast, the second the
+     * broadcast. */
+    run_ms(now_ms, 12000);
+    st = *link_stats();
+    b0 = n_bcast;
+    n  = mac_build_broadcast(&key, f, sizeof f, false, 0x49, dev, 0xB008, p, rs_pkt(p, dev));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 3000);
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x4A, devb, 0xB009, p, rs_pkt(p, devb));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 12000);
+    CHECK_EQ(link_stats()->ra_uni_queued, st.ra_uni_queued + 1u);
+    CHECK_EQ(link_stats()->ra_uni_crowd, st.ra_uni_crowd + 1u);
+    CHECK_EQ(n_bcast, b0 + 1u);
+    run_ms(now_ms, 60000);
+
+    /* A failed one (no ACK): the broadcast follows. */
+    auto_ack = NULL;
+    st       = *link_stats();
+    b0       = n_bcast;
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x4B, dev, 0xB00A, p, rs_pkt(p, dev));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 20000);
+    CHECK_EQ(link_stats()->ra_uni_failed, st.ra_uni_failed + 1u);
+    CHECK_EQ(n_bcast, b0 + 1u);
+    drain_notes(last, sizeof last);
+
+    /* Not taken three times in a row: off until reboot; then every
+     * solicitation gets the broadcast. */
+    auto_ack = dev;
+    for (unsigned k = 0; k < 3u; k++) {
+        csl_anchor_store(dev, 100, now_us);
+        run_ms(now_ms, 12000);
+        n = mac_build_broadcast(&key, f, sizeof f, false, (uint8_t)(0x50 + 2 * k), dev,
+                                0xB010u + 2u * k, p, rs_pkt(p, dev));
+        CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+        run_ms(now_ms, 4000);
+        n = mac_build_broadcast(&key, f, sizeof f, false, (uint8_t)(0x51 + 2 * k), dev,
+                                0xB011u + 2u * k, p, rs_pkt(p, dev));
+        CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+        drain_notes(last, sizeof last); /* as the radio task does after each frame */
+    }
+    CHECK(link_stats()->ra_uni_off);
+    CHECK(strstr(last, "OFF until reboot") != NULL);
+    st = *link_stats();
+    run_ms(now_ms, 12000);
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x60, dev, 0xB020, p, rs_pkt(p, dev));
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    CHECK_EQ(link_stats()->ra_uni_queued, st.ra_uni_queued);
+    run_ms(now_ms, 12000);
+    auto_ack = NULL;
+    drain_notes(last, sizeof last);
+}
+
 static void test_from_network(void) {
     static const bool want[LINK_RX_COUNT] = {
         [LINK_RX_BAD_CRC]       = false,
@@ -2338,5 +2515,6 @@ int main(void) {
     test_pair_jobs_end_with_window(&now_ms);
     test_icmp_link(&now_ms);
     test_ra_before_dpair_link(&now_ms);
+    test_ra_unicast(&now_ms); /* last: turns unicast advertisements off */
     return TEST_REPORT("test_link");
 }

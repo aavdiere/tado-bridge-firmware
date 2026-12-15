@@ -125,6 +125,15 @@ struct link_stats {
     uint32_t ns_own, ns_invalid, echo_own, na_queued, echo_queued;
     uint32_t icmp_copy, icmp_full, icmp_delivered, icmp_failed;
     uint32_t notes_lost; /* log notes dropped, the ring full (link_note_next()) */
+    /* Unicast Router Advertisements to a soliciting member (#73): queued,
+     * delivered, failed (a broadcast followed), taken (no solicitation of
+     * its device within 60 s), not taken (it solicited again: a broadcast
+     * followed); a member's solicitation answered by broadcast instead:
+     * another device solicited within 10 s or one was still queued, no
+     * anchor. */
+    uint32_t ra_uni_queued, ra_uni_delivered, ra_uni_failed, ra_uni_verified, ra_uni_again;
+    uint32_t ra_uni_crowd, ra_uni_no_anchor;
+    bool     ra_uni_off; /* unicast advertisements off until reboot (RA_UNI_OFF_AFTER) */
 };
 const struct link_stats *link_stats(void);
 

@@ -417,6 +417,17 @@ static void minute_step(unsigned step) {
             (unsigned long)ls->icmp_copy,
             (unsigned long)ls->icmp_full,
             (unsigned long)ls->notes_lost);
+        /* Unicast advertisements (#73): whether the devices take them. */
+        LOG("link: unicast RA totals: queued %lu, delivered %lu failed %lu, taken (no RS in 60 s) "
+            "%lu, NOT taken %lu; broadcast instead: crowd %lu, no anchor %lu%s",
+            (unsigned long)ls->ra_uni_queued,
+            (unsigned long)ls->ra_uni_delivered,
+            (unsigned long)ls->ra_uni_failed,
+            (unsigned long)ls->ra_uni_verified,
+            (unsigned long)ls->ra_uni_again,
+            (unsigned long)ls->ra_uni_crowd,
+            (unsigned long)ls->ra_uni_no_anchor,
+            ls->ra_uni_off ? "; OFF until reboot" : "");
     }
 }
 

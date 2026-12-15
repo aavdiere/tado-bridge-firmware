@@ -116,6 +116,35 @@ static uint8_t down_msg[RELAY_MSG_MAX];
 static volatile uint32_t router_gw, router_dns; /* written by the net task */
 static uint32_t          ra_due_ms, ra_last_ms, heard_ms, ra_went_ms;
 static bool              ra_armed, ra_sent_once, heard, ra_went;
+/* Unicast advertisements (#73, C2 of docs/polite-access-plan.md): a member
+ * of our network that solicits, and whose anchor we hold, gets the
+ * advertisement on a short train to it (RFC 4861 6.2.6) instead of the 1 s
+ * broadcast train; a device without an anchor, one that is no member, a
+ * solicitation from the unspecified address, or a second device soliciting
+ * within RA_UNI_CROWD_MS get the broadcast, as before. Whether a tado
+ * device takes a unicast advertisement is not known (stock always
+ * broadcasts, freedo docs/PROTOCOL.md:1625-1637), so each one is checked:
+ * delivered (its Enhanced ACK), then RA_UNI_VERIFY_MS without another
+ * solicitation from that device counts as taken (VERIFIED in RTT); one
+ * that comes sooner, or a failed one, gets the broadcast at once; after
+ * RA_UNI_OFF_AFTER of those in a row without a taken one in between,
+ * unicast advertisements stay off until the next boot. One at a time; the
+ * slot also ends RA_UNI_PEND_MS after queueing, should no report come. */
+#define RA_UNI_VERIFY_MS 60000u
+#define RA_UNI_CROWD_MS  10000u
+#define RA_UNI_OFF_AFTER 3u
+#define RA_UNI_PEND_MS   ICMP_PEND_MS
+static struct {
+    bool     queued, watching;
+    uint8_t  dst[MAC_EUI_LEN];
+    uint16_t id;
+    uint32_t queued_ms, delivered_ms;
+    unsigned again_row;
+} ra_uni;
+/* The last device that solicited under the network key, and when. */
+static uint8_t  rs_last_src[MAC_EUI_LEN];
+static uint32_t rs_last_ms;
+static bool     rs_last_set;
 /* A pairing window's advertisement pair is queued: the exchange's d/pair
  * waits until it has gone (#88), so that the joiner has our link-layer
  * address before it answers d/pair. */
@@ -219,6 +248,10 @@ enum note_kind {
     NOTE_NS_INVALID, /* - */
     NOTE_ICMP_DONE,  /* a: 1 delivered */
     NOTE_RA_FIRST,   /* the advertisement pair before the d/pair (#88) */
+    NOTE_RA_UNI,     /* #73: a unicast advertisement queued as datagram id */
+    NOTE_RA_UNI_END, /* a: 1 delivered (now watched), 0 failed (a broadcast follows) */
+    NOTE_RA_UNI_OK,  /* no solicitation of its device within RA_UNI_VERIFY_MS */
+    NOTE_RA_UNI_RE,  /* a: its device solicited again: a broadcast; a 2: unicast off */
     NOTE_KINDS,
 };
 struct link_note {
@@ -290,9 +323,11 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
     memset(answer_kind, TXK_ZONE_ANS, sizeof answer_kind);
     memset(icmp_pend, 0, sizeof icmp_pend);
     notes_n = 0;
-    ra_kind = TXK_RA_PERIODIC;
-    ra_rs   = false;
-    ra_went = false;
+    memset(&ra_uni, 0, sizeof ra_uni);
+    rs_last_set = false;
+    ra_kind     = TXK_RA_PERIODIC;
+    ra_rs       = false;
+    ra_went     = false;
     link_clear_key();
 }
 
@@ -339,8 +374,10 @@ void link_set_key(uint16_t      pan,
     extui_init(own);       /* its queued requests went with the coordinator's queue */
     zone_hops_init(&hops); /* and the hops */
     memset(icmp_pend, 0, sizeof icmp_pend); /* and the ICMPv6 answers, unreported */
-    ra_armed = false;
-    ra_went  = false; /* a new network has had none of ours */
+    ra_uni.queued   = false;                /* and a unicast advertisement */
+    ra_uni.watching = false;
+    ra_armed        = false;
+    ra_went         = false; /* a new network has had none of ours */
 }
 
 void link_set_counter_limit(uint32_t counter_limit) {
@@ -356,8 +393,10 @@ void link_clear_key(void) {
     extui_init(own);
     zone_hops_init(&hops);
     memset(icmp_pend, 0, sizeof icmp_pend);
-    ra_armed = false;
-    ra_went  = false;
+    ra_uni.queued   = false;
+    ra_uni.watching = false;
+    ra_armed        = false;
+    ra_went         = false;
 }
 
 uint32_t link_counter(void) {
@@ -451,6 +490,35 @@ bool link_note_next(char *out, size_t cap) {
                      cap,
                      "pair: d/pair due, no Router Solicitation from the joiner: advertisement "
                      "pair queued first, d/pair after it");
+            break;
+        case NOTE_RA_UNI:
+            snprintf(out,
+                     cap,
+                     "RA: a member with an anchor solicited: unicast advertisement queued as "
+                     "datagram %u",
+                     (unsigned)n.id);
+            break;
+        case NOTE_RA_UNI_END:
+            snprintf(out,
+                     cap,
+                     n.a ? "RA: unicast %u delivered; watching its device for another solicitation "
+                           "for 60 s"
+                         : "RA: unicast %u FAILED (no ack): broadcast advertisement instead",
+                     (unsigned)n.id);
+            break;
+        case NOTE_RA_UNI_OK:
+            snprintf(out,
+                     cap,
+                     "RA: unicast %u VERIFIED: its device sent no solicitation within 60 s",
+                     (unsigned)n.id);
+            break;
+        case NOTE_RA_UNI_RE:
+            snprintf(out,
+                     cap,
+                     "RA: unicast %u NOT TAKEN: its device solicited again within 60 s; broadcast "
+                     "instead%s",
+                     (unsigned)n.id,
+                     n.a == 2u ? "; unicast RA OFF until reboot" : "");
             break;
         default:
             snprintf(out, cap, "link: note %u", (unsigned)n.kind);
@@ -594,6 +662,87 @@ static void solicit(uint32_t now_ms) {
     if (!ra_armed || (int32_t)(due - ra_due_ms) < 0) {
         ra_due_ms = due;
         ra_armed  = true;
+    }
+}
+
+/* A Router Solicitation (pkt, len bytes) of src under the network key, in
+ * a broadcast (l2_dst NULL) or a Data frame to us (#73, above ra_uni).
+ * Runs in frame_done(), after the frame's Enhanced ACK. */
+static void member_solicits(const uint8_t  src[MAC_EUI_LEN],
+                            const uint8_t *pkt,
+                            size_t         len,
+                            const uint8_t *l2_dst,
+                            uint32_t       now_ms) {
+    bool crowd = rs_last_set && memcmp(rs_last_src, src, MAC_EUI_LEN) != 0
+                 && (uint32_t)(now_ms - rs_last_ms) < RA_UNI_CROWD_MS;
+    memcpy(rs_last_src, src, MAC_EUI_LEN);
+    rs_last_ms  = now_ms;
+    rs_last_set = true;
+    bool same   = memcmp(ra_uni.dst, src, MAC_EUI_LEN) == 0;
+    if (ra_uni.queued && same) {
+        stats.rs_seen++; /* its advertisement is on its way; a failed one brings the broadcast */
+        return;
+    }
+    if (ra_uni.watching && same) {
+        /* Solicited again within RA_UNI_VERIFY_MS of a delivered one: it
+         * did not take it (or asked before it came). */
+        ra_uni.watching = false;
+        stats.ra_uni_again++;
+        if (++ra_uni.again_row >= RA_UNI_OFF_AFTER) {
+            stats.ra_uni_off = true;
+        }
+        note(NOTE_RA_UNI_RE, stats.ra_uni_off ? 2u : 1u, ra_uni.id);
+        solicit(now_ms);
+        return;
+    }
+    uint8_t ll[16];
+    relay_ipv6_from_wire(src, ll);
+    bool member = members_has(&members, ll), anchor = csl_anchor_known(src);
+#if TXGATE_NET_ON_PROTECTED
+    member = member && txgate_unicast_allowed(src);
+#endif
+    if (stats.ra_uni_off || crowd || ra_uni.queued || !member || !anchor
+        || !icmp6_rs_unicast_ok(pkt, len, src, l2_dst)) {
+        if (!stats.ra_uni_off && member) {
+            stats.ra_uni_crowd += crowd || ra_uni.queued;
+            stats.ra_uni_no_anchor += !anchor;
+        }
+        solicit(now_ms);
+        return;
+    }
+    uint8_t  ra[LOWPAN_RA_UNICAST_LEN];
+    uint32_t gw = router_gw, dns = router_dns;
+    uint16_t id = answer_next_id;
+    if (lowpan_build_ra_to(ra, sizeof ra, own, src, (const uint8_t *)&gw, (const uint8_t *)&dns)
+            != LOWPAN_RA_UNICAST_LEN
+        || !csl_enqueue_data(src, ra, sizeof ra, id, CSL_JOB_HIGH, CSL_KEY_NETWORK)) {
+        solicit(now_ms); /* no job free: the broadcast, as before */
+        return;
+    }
+    stats.rs_seen++;
+    stats.ra_uni_queued++;
+    answer_kind[id - ID_ANSWER_FIRST] = TXK_RA_UNICAST;
+    answer_id_used();
+    ra_uni.queued    = true;
+    ra_uni.watching  = false;
+    ra_uni.id        = id;
+    ra_uni.queued_ms = now_ms;
+    memcpy(ra_uni.dst, src, MAC_EUI_LEN);
+    note(NOTE_RA_UNI, 0, id);
+}
+
+/* The unicast advertisement's slot, from link_poll(): it ends if its
+ * report never came, and a delivered one is VERIFIED once its device has
+ * not solicited for RA_UNI_VERIFY_MS. */
+static void ra_uni_poll(uint32_t now_ms) {
+    if (ra_uni.queued && (uint32_t)(now_ms - ra_uni.queued_ms) >= RA_UNI_PEND_MS) {
+        ra_uni.queued = false;
+    }
+    if (ra_uni.watching && (uint32_t)(now_ms - ra_uni.delivered_ms) >= RA_UNI_VERIFY_MS) {
+        ra_uni.watching  = false;
+        ra_uni.again_row = 0;
+        stats.ra_uni_verified++;
+        note(NOTE_RA_UNI_OK, 0, ra_uni.id);
     }
 }
 
@@ -870,7 +1019,7 @@ static enum link_rx on_data(const uint8_t *frame, size_t len, uint32_t now_ms) {
             return LINK_RX_DUPLICATE;
         case RELAY_UP_NOT_UDP:
             if (is_router_solicitation(up.dgram, up.dgram_len)) {
-                solicit(now_ms);
+                member_solicits(d.src, up.dgram, up.dgram_len, own, now_ms);
             }
             icmp_in(d.src, own, up.dgram, up.dgram_len, CSL_KEY_NETWORK, now_ms);
             zone_datagram(&d, &up);
@@ -902,7 +1051,7 @@ static enum link_rx on_broadcast(const uint8_t *frame, size_t len, uint32_t now_
     heard    = true;
     heard_ms = now_ms;
     if (is_router_solicitation(plain + 2, n - 2u)) {
-        solicit(now_ms);
+        member_solicits(frame + 5, plain + 2, n - 2u, NULL, now_ms); /* src in the clear */
     }
     if (len >= MAC_HDR_LEN) {
         icmp_in(frame + 5, NULL, plain + 2, n - 2u, CSL_KEY_NETWORK, now_ms); /* src in the clear */
@@ -1277,6 +1426,7 @@ advertise:
         if (dpair_waits_ra && csl_broadcasts_queued() == 0) {
             dpair_waits_ra = false;
         }
+        ra_uni_poll(now_ms);
         router_advertisement(now_ms, rnd);
         pair_downlink(now_ms, rnd);
         extui_poll(now_ms, rnd);
@@ -1329,6 +1479,19 @@ void link_on_report(const struct csl_report *r) {
     extui_report(r->id, r->dst, r->final, r->outcome == CSL_DELIVERED, link_ms); /* its ids only */
     if (r->final && r->id >= ID_ANSWER_FIRST && r->id <= ID_ANSWER_LAST) {
         icmp_done(r->id, r->dst, r->outcome == CSL_DELIVERED); /* its ids only */
+        if (ra_uni.queued && r->id == ra_uni.id && memcmp(r->dst, ra_uni.dst, MAC_EUI_LEN) == 0) {
+            ra_uni.queued = false;
+            if (r->outcome == CSL_DELIVERED) {
+                ra_uni.watching     = true;
+                ra_uni.delivered_ms = link_ms;
+                stats.ra_uni_delivered++;
+                note(NOTE_RA_UNI_END, 1u, r->id);
+            } else {
+                stats.ra_uni_failed++;
+                note(NOTE_RA_UNI_END, 0u, r->id);
+                solicit(link_ms); /* the broadcast, as before #73 */
+            }
+        }
     }
     if (r->id >= ID_HOP_FIRST && r->id <= ID_HOP_LAST && r->final) {
         zone_hop_release(&hops, r->id - ID_HOP_FIRST);
