@@ -215,11 +215,11 @@ static void minute_step(unsigned step) {
     }
     if (step == 1) {
         const struct mx25r_stats *fs = mx25r_stats();
-        LOG("flash: 60 s: radio served %lu times during flash work, frames %lu, acks %lu; totals: "
-            "cycles %lu (longest %lu us), held %lu (longest %lu us, gave up %lu)",
+        LOG("flash: 60 s: radio served %lu times during flash work, frames %lu, acks %lu",
             (unsigned long)snap.flash_serve,
             (unsigned long)snap.flash_frames,
-            (unsigned long)snap.flash_acks,
+            (unsigned long)snap.flash_acks);
+        LOG("flash: totals: cycles %lu (longest %lu us), held %lu (longest %lu us, gave up %lu)",
             (unsigned long)fs->cycles,
             (unsigned long)fs->cycle_max,
             (unsigned long)fs->held,
@@ -298,8 +298,8 @@ static void minute_step(unsigned step) {
         if (ls->zone_fwd_queued || ls->zone_fwd_collapsed || ls->zone_fwd_dropped
             || ls->zone_fwd_refused || ls->zone_fwd_airtime) {
             LOG("link: zone relay totals: forwarded %lu (delivered %lu, failed %lu), copies not "
-                "queued "
-                "again %lu, dropped (hops or jobs full) %lu, over airtime %lu, not forwarded %lu",
+                "queued again %lu, dropped (hops or jobs full) %lu, over airtime %lu, not "
+                "forwarded %lu",
                 (unsigned long)ls->zone_fwd_queued,
                 (unsigned long)ls->zone_fwd_delivered,
                 (unsigned long)ls->zone_fwd_failed,
@@ -312,9 +312,8 @@ static void minute_step(unsigned step) {
     if (step == 5) {
         const struct extui_stats *xs = extui_stats();
         if (xs->reads || xs->full || xs->forgotten) {
-            LOG("extui: totals: reads %lu (ours already %lu, no write %lu), writes %lu (written "
-                "%lu), "
-                "refused %lu, failed tries %lu, gave up %lu, late answers %lu",
+            LOG("extui: totals: reads %lu (ours already %lu, no write %lu), writes %lu "
+                "(written %lu), refused %lu, failed tries %lu, gave up %lu, late answers %lu",
                 (unsigned long)xs->reads,
                 (unsigned long)xs->same,
                 (unsigned long)xs->no_write,
@@ -338,18 +337,15 @@ static void minute_step(unsigned step) {
         const struct pair_stats *ps = pair_stats();
         if (ps->windows) {
             LOG("pair: 60 s: beacons sent %lu, not sent: end not live %lu, busy %lu, late %lu, "
-                "window "
-                "closed %lu, failed %lu; totals: requests answered %lu, not answered: another "
-                "exchange "
-                "on %lu, device list full %lu, beacons of the exchange used %lu, not the named "
-                "device "
-                "%lu",
+                "window closed %lu, failed %lu",
                 (unsigned long)snap.beacon_sent,
                 (unsigned long)snap.beacon_no_stamp,
                 (unsigned long)snap.beacon_busy,
                 (unsigned long)snap.beacon_late,
                 (unsigned long)snap.beacon_closed,
-                (unsigned long)snap.beacon_fail,
+                (unsigned long)snap.beacon_fail);
+            LOG("pair: 60 s: totals: requests answered %lu, not answered: another exchange on %lu, "
+                "device list full %lu, beacons of the exchange used %lu, not the named device %lu",
                 (unsigned long)ps->req[PAIR_REQ_OK],
                 (unsigned long)ps->req[PAIR_REQ_BUSY],
                 (unsigned long)ps->req[PAIR_REQ_FULL],
