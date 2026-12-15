@@ -24,7 +24,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
          test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
-         test_uplink_hold test_link_ch26 test_minute_slots
+         test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c

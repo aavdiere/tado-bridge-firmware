@@ -2,6 +2,7 @@
 
 #include "board.h"
 #include "fault_led.h"
+#include "log_fmt.h"
 #include "rtt.h"
 #include "timebase.h"
 #include "watchdog.h"
@@ -37,13 +38,10 @@ void log_printf(const char *fmt, ...) {
     }
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(line, sizeof line, fmt, ap);
+    size_t n = log_format(line, sizeof line, fmt, ap);
     va_end(ap);
-    if (n > (int)sizeof line - 1) {
-        n = sizeof line - 1;
-    }
     if (n > 0) {
-        rtt_write(line, (size_t)n);
+        rtt_write(line, n);
     }
     if (use_lock) {
         xSemaphoreGive(lock);
