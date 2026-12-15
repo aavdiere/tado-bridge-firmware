@@ -579,7 +579,7 @@ static void test_pairing(uint32_t *now_ms) {
     link_pair_close();
 
     /* No pair at the window's opening (#75), nor between exchanges. The
-     * periodic advertisement is due 200-600 s after the last one (the
+     * periodic advertisement is due 600-900 s after the last one (the
      * solicited one here), so a 120 s window (#62) closes before it; a
      * network device's solicitation between exchanges is answered as
      * outside a window (above). During an exchange the joiner's
@@ -1673,7 +1673,7 @@ static void test_review65_link(uint32_t *now_ms) {
 /* #67 M1 (review of 6c58bde): with the hour at 25.5 s, between the 24 s and
  * the 27 s admission, an advertisement outside pairing goes in the 27 s
  * class when none has gone yet, when it answers a Router Solicitation, and
- * once 15 minutes have passed since the last one went; a periodic one
+ * once 16 minutes (#74) have passed since the last one went; a periodic one
  * before that waits, is dropped for airtime after 92-104 s, and is queued
  * again a second later, so it goes as soon as it is overdue. */
 static void test_ra_admission(uint32_t *now_ms) {
@@ -1694,9 +1694,9 @@ static void test_ra_admission(uint32_t *now_ms) {
     CHECK_EQ(n_bcast, b0 + 1u);
     uint32_t went = *now_ms;
 
-    /* The next periodic one (200-600 s later) waits in the 24 s class until
-     * 15 minutes after the last went; then it goes. */
-    while (*now_ms - went < 899000u) {
+    /* The next periodic one (600-900 s later, #74) waits in the 24 s class
+     * until 16 minutes after the last went; then it goes. */
+    while (*now_ms - went < 959000u) {
         run_ms(now_ms, 1000);
         if (n_bcast != b0 + 1u) {
             break;
@@ -1704,12 +1704,12 @@ static void test_ra_admission(uint32_t *now_ms) {
     }
     CHECK_EQ(n_bcast, b0 + 1u);
     CHECK(link_stats()->ra_queued >= 3u); /* queued, dropped for airtime, queued again */
-    run_ms(now_ms, 120000); /* past 900 s, plus a 10 s look and its train */
+    run_ms(now_ms, 120000); /* past 960 s, plus a drop, a 10 s look and its train */
     CHECK_EQ(n_bcast, b0 + 2u);
     went = *now_ms;
 
     /* A solicitation: answered in the 27 s class at once (after the 10 s
-     * hold-off), well before 15 minutes. */
+     * hold-off), well before 16 minutes. */
     run_ms(now_ms, 30000);
     n = mac_build_broadcast(&key, f, sizeof f, false, 0x72, dev, 0x7201, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
@@ -2490,9 +2490,13 @@ int main(void) {
     static const uint8_t gw[4] = {192, 168, 1, 1};
     CHECK_EQ(lowpan_build_ra(want, sizeof want, own, gw, gw), LOWPAN_RA_LEN);
     CHECK_MEM(body + 2, want, LOWPAN_RA_LEN);
-    /* The periodic ones follow 200-600 s apart while a device is around. */
-    run_ms(&now_ms, 700000);
-    CHECK(n_bcast >= 2 && n_bcast <= 4);
+    /* The periodic ones follow 600-900 s apart (#74) while a device is
+     * around: the solicited one, then one 612 s later (rnd 12345), none
+     * before 600 s. */
+    run_ms(&now_ms, 597000);
+    CHECK_EQ(n_bcast, 1);
+    run_ms(&now_ms, 103000);
+    CHECK_EQ(n_bcast, 2);
     /* With no device heard for 30 minutes they stop. */
     run_ms(&now_ms, 1800000);
     unsigned before = n_bcast;

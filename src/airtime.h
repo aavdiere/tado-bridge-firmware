@@ -34,8 +34,9 @@
  *   - AIRTIME_ADMIT_HIGH_US, 27 s: short trains on a known anchor (server
  *     downlinks, zone answers, z/extui, relay hops), and pairing (the
  *     window's Router Advertisement pairs, d/pair, the Enhanced Beacon),
- *     and a Router Advertisement that answers a solicitation or comes 15
- *     minutes or more after the last one went (CSL_JOB_HIGH, src/link.c
+ *     and a Router Advertisement that answers a solicitation or comes 16
+ *     minutes or more after the last one went (#74: 960 s, past the
+ *     longest interval of 900 s) (CSL_JOB_HIGH, src/link.c
  *     RA_OVERDUE_MS; #67); the link's z/extui and zone relay gates
  *     (src/link.c) use it too.
  *   - AIRTIME_ADMIT_LOW_US, 24 s: other Router Advertisements outside

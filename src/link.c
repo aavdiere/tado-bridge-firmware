@@ -93,13 +93,17 @@ bool link_net_key(uint8_t out[CCM_KEY_LEN]) {
 static uint8_t plain[MAC_FRAME_MAX];
 static uint8_t down_msg[RELAY_MSG_MAX];
 
-/* Router Advertisements: every 200-600 s (freedo docs/PROTOCOL.md:
- * 1378-1383; a device stops reporting after about 20 minutes without one),
- * and soon after a Router Solicitation. Only while a device has been heard
- * in the last 30 minutes: with nobody listening the 1 s train is wasted
- * airtime [I]. */
-#define RA_MIN_MS       200000u
-#define RA_SPAN_MS      400000u
+/* Router Advertisements: every 600-900 s (#74, C3 of
+ * docs/polite-access-plan.md; stock and Contiki: 200-600 s, freedo
+ * docs/PROTOCOL.md:1618-1620), and soon after a Router Solicitation. A
+ * device stops reporting after about 20 minutes without one (:1620-1622):
+ * 900 s leaves 300 s; a device that misses one solicits and gets one
+ * (#73). The router lifetime stays 1800 s (src/lowpan.c). About 4 s of
+ * airtime per hour less than at 200-600 s. Only while a device has been
+ * heard in the last 30 minutes: with nobody listening the 1 s train is
+ * wasted airtime [I]. */
+#define RA_MIN_MS       600000u
+#define RA_SPAN_MS      300000u
 #define RA_SOLICITED_MS 1000u
 #define RA_HOLDOFF_MS   10000u
 #define RA_LISTENER_MS  1800000u
@@ -112,7 +116,18 @@ static uint8_t down_msg[RELAY_MSG_MAX];
  * on the air (or none has since the link started); and one dropped for
  * airtime is queued again RA_SOLICITED_MS later, keeping its reason, so
  * the one after it can be admitted in the higher class once due. */
-#define RA_OVERDUE_MS 900000u
+#define RA_OVERDUE_MS 960000u
+/* Overdue only after the longest interval (#74): a periodic one on time
+ * goes in the 24 s class; one held for airtime past RA_OVERDUE_MS is
+ * dropped within CSL_AIRTIME_LIFETIME_US plus a look (104 s), queued again
+ * RA_SOLICITED_MS later in the 27 s class, so it is queued in that class
+ * by 960 + 105 s, under the 20 minutes after which the devices stop
+ * reporting. */
+_Static_assert(RA_OVERDUE_MS > RA_MIN_MS + RA_SPAN_MS, "overdue only past the longest interval");
+_Static_assert(RA_OVERDUE_MS + CSL_AIRTIME_LIFETIME_US / 1000u + CSL_AIRTIME_RECHECK_US / 1000u
+                       + 2u * RA_SOLICITED_MS
+                   < 1200000u,
+               "an overdue advertisement is queued in the 27 s class within 20 minutes");
 static volatile uint32_t router_gw, router_dns; /* written by the net task */
 static uint32_t          ra_due_ms, ra_last_ms, heard_ms, ra_went_ms;
 static bool              ra_armed, ra_sent_once, heard, ra_went;
@@ -1222,7 +1237,7 @@ static bool ra_pair_queue(uint32_t now_ms) {
 
 static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
     if (!ra_armed) {
-        /* First one soon after the key is set, then every 200-600 s. */
+        /* First one soon after the key is set, then every 600-900 s. */
         ra_due_ms = now_ms + RA_SOLICITED_MS;
         ra_armed  = true;
     }
