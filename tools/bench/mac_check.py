@@ -8,7 +8,8 @@ yes/no answers. The MAC is never printed, so the output may go into docs.
 The placeholder MAC of #12 (02:7a:d0:b1:00:01, public in src/net.c) is named
 when it is seen.
 
-  mac_check.py neigh [dev]      ip neigh entries on dev (default enp196s0f0):
+  mac_check.py neigh [dev]      ip neigh entries on dev (default: the device
+                                of the NetworkManager connection "bench"):
                                 IP, state, and whether the lladdr is the file's
                                 MAC, the placeholder or other
   mac_check.py lease [since]    dnsmasq-dhcp journal lines since `since`
@@ -27,6 +28,15 @@ import subprocess
 import sys
 
 PLACEHOLDER = "027ad0b10001"
+
+
+def bench_dev():
+    """The interface the NetworkManager connection "bench" is bound to."""
+    dev = subprocess.run(["nmcli", "-g", "connection.interface-name", "con", "show", "bench"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    if not dev:
+        sys.exit("mac_check.py: the connection \"bench\" names no interface; pass dev")
+    return dev
 
 
 def load_mac(path):
@@ -72,7 +82,7 @@ def main(argv):
     mac = load_mac(mac_file)
     cmd, args = argv[0], argv[1:]
     if cmd == "neigh":
-        dev = args[0] if args else "enp196s0f0"
+        dev = args[0] if args else bench_dev()
         out = subprocess.run(["ip", "neigh", "show", "dev", dev], capture_output=True, text=True, check=True).stdout
         for line in out.splitlines():
             f = line.split()

@@ -10,7 +10,7 @@ Owner decisions, 2026-11-11, unless noted. Status tags: **[V]** measured, **[D]*
 | :--- | :--- |
 | SWD | ST-Link V2 on the test points: 3V3, GND, SWDIO, SWCLK (`hardware.md`) |
 | Power | **USB, owner-changed supply (2026-11-14)**; the ST-Link 3V3 wire is disconnected, the ST-Link carries only GND, SWDIO and SWCLK. Never feed the board from two sources at once (`tanoclo/patch_ib_firmware/README.md:211`). Until 2026-11-14: ST-Link 3V3 only, which sagged (below) |
-| Ethernet | Bridge straight to the laptop's wired port `enp196s0f0`, on a private subnet of its own |
+| Ethernet | Bridge straight to a USB Ethernet adapter on the laptop, `enp0s13f0u2u2`, on a private subnet of its own |
 | RF | RTL-SDR dongle on the laptop, receiving 863-873 MHz |
 | Server | tanoclo in Docker on the laptop, reachable only on the private Ethernet link |
 
@@ -77,7 +77,7 @@ The backup shows the bench IB01 is configured for **channel 26**, the same chann
 - `tools/sdr/hs18place.py`: for the temporary #18 test image, places each bridge ACK inside a TLS handshake step, between steps or outside, from the RTT `rx: t` and `hs18:` ticks, and checks the tick against the air time. Usage and result: "ACK during a TLS handshake (#18)".
 - `tools/sdr/burstzoom.py`: per-pulse close look at one stretch of a capture (edges, carrier, tone/sweep/FSK, -10 dB width, optional PNG), for bursts `burstscan.py` cannot explain.
 - `tools/bench/flash22_force.py`: forces counter-log sector erases on the running bridge for #22, through the telnet port of the OpenOCD that `tools/rtt.sh` started: `mdw` reads and two `mww` writes (`ctr.next`, then `limit`), never a halt, reset or flash command. It forces only when a frame counter has been used since the last reservation and the previous lowering has been taken, checks the counter log's RAM state after every append, and stops on anything unexpected. Usage and the aim modes: its docstring and "Flash work during traffic (#22) result". With `--put-log` it aims at a downlink just queued (from the PUT driver's response lines), and with `--csl-state` it logs the coordinator's state and hold at each write (used in "Flash work during traffic (#22) rerun").
-- `tools/bench/mac_check.py`: compares the bridge's Ethernet MAC (#39) with the owner's file `~/ib01-backups/original-bridge-mac.txt` without printing it. `neigh` lists `ip neigh` entries on `enp196s0f0` (IP, state, and "the MAC file's MAC", "the placeholder" or "another MAC"). `lease` lists the dnsmasq-dhcp journal lines for either MAC (time, message, IP). `log FILE...` says whether a file holds the MAC in any common spelling. Read-only.
+- `tools/bench/mac_check.py`: compares the bridge's Ethernet MAC (#39) with the owner's file `~/ib01-backups/original-bridge-mac.txt` without printing it. `neigh` lists `ip neigh` entries on the interface of the NetworkManager connection `bench` (via `nmcli`) (IP, state, and "the MAC file's MAC", "the placeholder" or "another MAC"). `lease` lists the dnsmasq-dhcp journal lines for either MAC (time, message, IP). `log FILE...` says whether a file holds the MAC in any common spelling. Read-only.
 - `tools/sdr/flash22place.py`: places each uplink and the bridge's ACK inside or outside the forced flash windows of `flash22_force.py`'s log, from a `demod.py --csv` file and `timedcap.py`'s host times.
 - `tools/sdr/flash22down.py`: checks each bridge downlink against the forces of `flash22_force.py`'s log: on air (wake-up frames in its train, the device's ACK) and in the RTT (`tx:` attempt, result, wake-up frames; `no ack` lines), per force and in total. No address is printed.
 
@@ -663,7 +663,7 @@ Run on 2026-11-19 (steps 0-5; step 6 run on 2026-11-20, see "Power cut during an
 
    Stop if either fails.
 
-2. **Interrupted update (session cut).** Upload B. Once RTT shows `block 64`, end the session with **`docker restart tanoclo-ws`** ("TLS and WebSocket"). This is the main way. Fallback only if the container cannot be restarted: take the link down from the laptop side with `nmcli device disconnect enp196s0f0`, wait 30 s, then `nmcli device connect enp196s0f0`. The connection runs in NetworkManager's shared mode ("Bench network"), and whether `nmcli` needs root here is untested **[I]**. Expected:
+2. **Interrupted update (session cut).** Upload B. Once RTT shows `block 64`, end the session with **`docker restart tanoclo-ws`** ("TLS and WebSocket"). This is the main way. Fallback only if the container cannot be restarted: take the link down from the laptop side with `nmcli device disconnect enp0s13f0u2u2`, wait 30 s, then `nmcli device connect enp0s13f0u2u2`. The connection (NetworkManager profile `bench`) runs in shared mode, and whether `nmcli` needs root here is untested **[I]**. Expected:
    - `update: transfer dropped at block N: the server session ended`, and the uploader stops (send-raw: not connected);
    - the session ready again after the restart (or after the link returns);
    - no restart and no install: boot state still none at the next boot.
@@ -974,7 +974,7 @@ Tested 2026-11-11 without changing anything.
 
 | Piece | Root? | Notes |
 | :--- | :--- | :--- |
-| Network | No | Wired connection `enp196s0f0` in NetworkManager **shared** mode. Verified with the bridge connected (2026-11-11) **[V]**: link up at **10 Mb/s half duplex**, laptop at `10.42.0.1/24`, NAT to Wi-Fi |
+| Network | No | NetworkManager profile `bench`, **shared** mode, on `enp0s13f0u2u2` (USB adapter) since 2026-12-15, before that `enp196s0f0`. Verified with the bridge connected (2026-11-11) **[V]**: link up at **10 Mb/s half duplex**, laptop at `10.42.0.1/24`, NAT to Wi-Fi |
 | Server address | No | Firmware connects to `10.42.0.1` directly, with that IP in tanoclo's TLS certificate. A DNS name would need root: `/etc/NetworkManager/dnsmasq-shared.d` is root-only **[V]** |
 | Docker | **Once, done** | Owner ran `sudo systemctl enable --now docker` (2026-11-11). Daemon active and enabled, server 29.9.3, usable without sudo **[V]** |
 | tanoclo port 988 | No | Ports below 1024 are privileged **[V]**, but Docker publishes them |
@@ -982,7 +982,9 @@ Tested 2026-11-11 without changing anything.
 | ST-Link | No | udev rules with `uaccess` for 0483:3748 and 0483:374b are installed **[V]** |
 | RTL-SDR | No | RTL2832U with R820T tuner found and opened by `rtl_test` as a normal user **[V]**; DVB driver blacklisted in `/usr/lib/modprobe.d/rtlsdr.conf` **[V]** |
 
-**DHCP and DNS on the link (#13, 2026-11-14) [V]:** NetworkManager's dnsmasq serves the link: range `10.42.0.10-10.42.0.254`, lease 1 h, DNS and gateway `10.42.0.1` (its command line in `pgrep -a dnsmasq`; the lease the bridge got). Started with `--no-hosts`, it forwards other names to the laptop's upstream resolvers and answers DHCP clients' host names: `tado-bridge` resolves to the bridge's lease. The lease file `/var/lib/NetworkManager/dnsmasq-enp196s0f0.leases` is root-only, but `journalctl` shows `dnsmasq-dhcp` DISCOVER/OFFER/REQUEST/ACK lines without root. `nmcli device disconnect enp196s0f0` removes only the laptop's address and keeps the PHY carrier up, so it does not simulate a cable pull. No `dig` on the laptop; a 30-line Python query does the cross-check.
+**DHCP and DNS on the link (#13, 2026-11-14) [V]:** NetworkManager's dnsmasq serves the link: range `10.42.0.10-10.42.0.254`, lease 1 h, DNS and gateway `10.42.0.1` (its command line in `pgrep -a dnsmasq`; the lease the bridge got). Started with `--no-hosts`, it forwards other names to the laptop's upstream resolvers and answers DHCP clients' host names: `tado-bridge` resolves to the bridge's lease. The lease file (`dnsmasq-enp196s0f0.leases` then, `dnsmasq-enp0s13f0u2u2.leases` now **[I]**, in `/var/lib/NetworkManager/`) is root-only, but `journalctl` shows `dnsmasq-dhcp` DISCOVER/OFFER/REQUEST/ACK lines without root. `nmcli device disconnect enp196s0f0` removes only the laptop's address and keeps the PHY carrier up, so it does not simulate a cable pull. No `dig` on the laptop; a 30-line Python query does the cross-check.
+
+**Interface change, 2026-12-15 [V].** The profile `bench` now uses a USB Ethernet adapter, `enp0s13f0u2u2` (details: `README.md`, "Project decisions"). Older records name `enp196s0f0`.
 
 **Duplex [V]/[I]:** the ENC28J60 is 10BASE-T only and does not auto-negotiate, so the laptop falls back to half duplex. The link comes up even with the MCU halted, because the PHY starts on its own. The P3 driver must run the ENC28J60 in half duplex to match, or both sides must be forced to full duplex; a mismatch works but drops packets.
 

@@ -123,7 +123,7 @@ Each task is delegated to a subagent with its own model and effort, defined in `
 
 - SPI2 (PB12 CS, PB13-15), INT PB2, RESET PC14.
 - ENC28J60 driver: revision ID, link status.
-- Bench network: static address on `enp196s0f0`, `dnsmasq`, tanoclo in Docker (`test-bench.md`).
+- Bench network: shared-mode wired port (`enp196s0f0` in P3, `enp0s13f0u2u2` since 2026-12-15), `dnsmasq`, tanoclo in Docker (`test-bench.md`).
 - lwIP with DHCP, DNS and ping.
 - **Done when:** the bridge gets an address, answers ping and resolves the server name. The router LED shows link and DHCP.
 - **Status 2026-11-14 [V]:** ENC28J60 driver (#12), done: half duplex, link status, frame TX and RX against the laptop (ARP probe answered, 1514-byte frames both ways, 125 of 125 received pings intact), cable pull and full power cycle passed (`hardware.md`, "Result: half duplex, link, frame RX and TX"). lwIP (#13): result below. tanoclo in Docker on the link (#27): done 2026-11-14 (`test-bench.md`). **P3 is done.**
