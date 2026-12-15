@@ -43,7 +43,13 @@
  *   instead of being cut off by the driver part way, and expires after
  *   CSL_AIRTIME_LIFETIME_US. freedo's host has no such budget.
  * - After one missed ACK the retry goes on the anchor with twice the guard,
- *   and only after two on the full train (freedo: full train after one). */
+ *   and only after two on the full train (freedo: full train after one).
+ * - Polite access (docs/polite-access-plan.md stage S4): a busy listen is
+ *   deferred at random (csl.h CSL_DEFER_*), the first frame follows the
+ *   listen's verdict in the same step with the listen's last sample
+ *   (CSL_SEND_CCA); in a RADIO_PSA build (src/psa.h) no listen starts
+ *   within PSA_TOFF_US of our last transmission (csl_port_tx_free_at())
+ *   and a train is cut to CSL_PSA_SPAN_MAX_US. */
 #include "csl.h"
 
 #include "airtime.h"
@@ -144,7 +150,13 @@ static struct {
     uint64_t listen_us, start_us, wake_end_us, window_end_us, deadline_us, data_sent_us;
     uint8_t  frame[MAC_FRAME_MAX];
     uint8_t  frame_len;
+
+    struct csl_stats stats;
 } g;
+
+const struct csl_stats *csl_stats(void) {
+    return &g.stats;
+}
 
 /* --- Anchors (freedo :1033-1122) ------------------------------------------- */
 /* dev's entry, with or without an anchor. */
@@ -815,11 +827,18 @@ static void finish(enum csl_outcome outcome) {
         return;
     }
     if (outcome == CSL_BUSY && ++j->busy < CSL_LBT_BUSY_MAX) {
-        /* Nothing went out: the counter is free again, and this was no attempt. */
+        /* Nothing went out: the counter is free again, and this was no
+         * attempt. The next listen comes after a random deferral (csl.h
+         * CSL_DEFER_*): on an anchor one of the device's next samples, else
+         * a multiple of CSL_LBT_RETRY_US. */
         g.counter = g.counter_before;
         j->attempts--;
         report(n, j, outcome, false);
-        n->not_before = now + CSL_LBT_RETRY_US;
+        uint32_t r    = csl_port_random();
+        n->not_before = now + CSL_LBT_RETRY_US
+                        + (g.anchored ? (uint64_t)(r % CSL_DEFER_PERIODS) * CSL_PERIOD_US
+                                      : (uint64_t)(r % CSL_DEFER_SLOTS) * CSL_LBT_RETRY_US);
+        g.stats.deferrals++;
         return;
     }
     j->busy = 0;
@@ -873,8 +892,9 @@ static bool build_frame(struct neighbor *n, struct job *j) {
     return len != 0;
 }
 
-/* Set up the timing of the head job of neighbour i (freedo cslStart). */
-static void start(unsigned i, uint64_t now) {
+/* Set up the timing of the head job of neighbour i (freedo cslStart). No
+ * listen before from (now, or later in a PSA build: csl_port_tx_free_at()). */
+static void start(unsigned i, uint64_t now, uint64_t from) {
     struct neighbor *n = &g.nb[i];
     struct job      *j = &g.jobs[n->head];
 
@@ -898,19 +918,35 @@ static void start(unsigned i, uint64_t now) {
         return;
     }
 
-    uint32_t       lead = csl_port_random() % CSL_LBT_SLOTS * CSL_LBT_SLOT_US + CSL_LBT_LISTEN_US;
-    bool           wide = false;
-    struct anchor *a    = j->kind == KIND_DATA ? anchor_for(n, &wide) : NULL;
+    uint32_t       lead   = csl_port_random() % CSL_LBT_SLOTS * CSL_LBT_SLOT_US + CSL_LBT_LISTEN_US;
+    bool           wide   = false;
+    struct anchor *a      = j->kind == KIND_DATA ? anchor_for(n, &wide) : NULL;
+    uint64_t       sample = 0;
     if (a) {
-        uint32_t guard  = 0;
-        uint64_t sample = anchor_next_sample(a, now + lead, wide, &guard);
-        g.start_us      = sample - guard;
-        g.wake_end_us   = sample + guard;
-        g.anchored      = true;
+        uint32_t guard = 0;
+        sample         = anchor_next_sample(a, from + lead, wide, &guard);
+        g.start_us     = sample - guard;
+        g.wake_end_us  = sample + guard;
+        g.anchored     = true;
     } else {
-        g.start_us    = now + lead;
+        g.start_us    = from + lead;
         g.wake_end_us = g.start_us + (j->kind == KIND_DATA ? CSL_BOOTSTRAP_US : CSL_PERIOD_US);
     }
+#if RADIO_PSA
+    /* Ton (csl.h CSL_PSA_SPAN_MAX_US, G5): a full train keeps its start,
+     * an anchored one stays centred on the sample. */
+    uint32_t cap = CSL_PSA_SPAN_MAX_US(g.frame_len);
+    if (g.wake_end_us - g.start_us > cap) {
+        if (a) {
+            g.start_us = sample - cap / 2u;
+        }
+        g.wake_end_us = g.start_us + cap;
+        g.stats.capped++;
+    }
+#else
+    (void)sample;
+#endif
+    (void)now;
     g.listen_us   = g.start_us - CSL_LBT_LISTEN_US;
     g.deadline_us = g.wake_end_us + CSL_ACK_WINDOW_US + CSL_TXN_MARGIN_US;
     g.state       = ST_WAIT;
@@ -925,7 +961,21 @@ static uint32_t train_cost(uint32_t span_us) {
     if (frames > CSL_WAKE_CAP + 1u) {
         frames = CSL_WAKE_CAP + 1u;
     }
+#if RADIO_PSA
+    /* Charged by span (src/cc110l.c psa_check(), G7): from the first wake-up
+     * frame's start to the frame's end, at most the span plus what can
+     * follow it (csl.h CSL_PSA_SPAN_MAX_US) and at most PSA_TON_PLAN_US for
+     * a train start() cut, plus PSA_SETUP_US for every frame after the
+     * first. */
+    uint32_t held = span_us + 2u * AIRTIME_FRAME_US(MAC_WAKE_LEN) + AIRTIME_FRAME_US(MAC_FRAME_MAX)
+                    + CSL_PSA_SLACK_US;
+    if (held > PSA_TON_PLAN_US) {
+        held = PSA_TON_PLAN_US;
+    }
+    return held + frames * PSA_SETUP_US;
+#else
     return frames * AIRTIME_FRAME_US(MAC_WAKE_LEN) + AIRTIME_FRAME_US(MAC_FRAME_MAX);
+#endif
 }
 _Static_assert((uint64_t)(CSL_WAKE_CAP + 1u) * AIRTIME_FRAME_US(MAC_WAKE_LEN) * 2u
                        + 2u * AIRTIME_FRAME_US(MAC_FRAME_MAX)
@@ -1009,6 +1059,15 @@ static uint32_t schedule(uint64_t now) {
     int      best       = -1;
     uint64_t best_start = 0, soonest = UINT64_MAX;
     uint32_t used = UINT32_MAX;
+    /* No listen before from: PSA_TOFF_US after our last transmission in a
+     * PSA build (G4); start() gets the same value. */
+    uint64_t from = now;
+#if RADIO_PSA
+    uint64_t free_at = csl_port_tx_free_at();
+    if (free_at > from) {
+        from = free_at;
+    }
+#endif
     for (unsigned step = 0; step < CSL_NEIGHBORS; step++) {
         unsigned         i = (g.cursor + step) % CSL_NEIGHBORS;
         struct neighbor *n = &g.nb[i];
@@ -1020,7 +1079,7 @@ static uint32_t schedule(uint64_t now) {
             continue;
         }
         const struct job *j    = &g.jobs[n->head];
-        uint64_t          st   = now;
+        uint64_t          st   = from;
         bool              wide = false;
         struct anchor    *a    = j->kind == KIND_DATA ? anchor_for(n, &wide) : NULL;
         uint32_t          span = j->kind == KIND_DATA ? CSL_BOOTSTRAP_US : CSL_PERIOD_US;
@@ -1029,7 +1088,7 @@ static uint32_t schedule(uint64_t now) {
              * this one or earlier, so its guard and its cost are at most
              * these. */
             uint32_t guard = 0;
-            st             = anchor_next_sample(a, now + CSL_LBT_MAX_US, wide, &guard) - guard;
+            st             = anchor_next_sample(a, from + CSL_LBT_MAX_US, wide, &guard) - guard;
             span           = 2u * guard;
         }
         if (!admitted(j, span, a != NULL, &used)) {
@@ -1054,7 +1113,7 @@ static uint32_t schedule(uint64_t now) {
                 return left < CSL_SEQ_SEED_RETRY_US ? (uint32_t)left : CSL_SEQ_SEED_RETRY_US;
             }
         }
-        start((unsigned)best, now);
+        start((unsigned)best, now, from);
         return 0;
     }
     if (soonest == UINT64_MAX) {
@@ -1084,8 +1143,25 @@ static bool send_wake(const struct neighbor *n, const struct job *j, uint16_t re
      * tado/net.go:57-64, cslParseTx :1696); ff ff wakes every device. */
     uint8_t dst_short[2] = {n->dst[1], n->dst[0]};
     mac_build_wakeup(w, g.cfg.pan, j->seq, dst_short, rendezvous);
-    return port_send(w, sizeof w, tx_flags(j));
+    /* The first frame of the train carries the listen's last sample. */
+    return port_send(w, sizeof w, tx_flags(j) | (g.sent == 0 ? CSL_SEND_CCA : 0u));
 }
+
+#if RADIO_PSA
+/* Our last transmission (an Enhanced ACK, a beacon) ended less than
+ * PSA_TOFF_US ago: the transaction set up does not start; it waits until
+ * free_at, with no attempt counted and nothing reported (G4). */
+static void toff_wait(struct neighbor *n, struct job *j, uint64_t free_at) {
+    g.state   = ST_IDLE;
+    g.counter = g.counter_before;
+    j->attempts--;
+    if (j->flags & CSL_JOB_PAIRING) {
+        mbedtls_platform_zeroize(g.frame, sizeof g.frame);
+    }
+    n->not_before = free_at;
+    g.stats.toff_waits++;
+}
+#endif
 
 /* The last wake-up frame, then the Data frame at once (freedo cslSendData). */
 static void send_data(void) {
@@ -1135,6 +1211,15 @@ uint32_t csl_step(void) {
             if (now < g.listen_us) {
                 return until(g.listen_us, now);
             }
+#if RADIO_PSA
+            {
+                uint64_t free_at = csl_port_tx_free_at();
+                if (free_at > now) {
+                    toff_wait(n, j, free_at);
+                    return 0;
+                }
+            }
+#endif
             csl_port_listen_begin();
             g.state = ST_LISTEN;
             return until(g.start_us, now);
@@ -1147,8 +1232,20 @@ uint32_t csl_step(void) {
                 finish(CSL_BUSY);
                 return 0;
             }
+#if RADIO_PSA
+            {
+                uint64_t free_at = csl_port_tx_free_at();
+                if (free_at > now) {
+                    toff_wait(n, j, free_at);
+                    return 0;
+                }
+            }
+#endif
+            /* The first wake-up frame now, in this step, with the listen's
+             * last sample (CSL_SEND_CCA): nothing of the task runs between
+             * the verdict and its STX (polite access G9). */
             g.state = ST_WAKE;
-            return 0;
+            /* fall through */
 
         case ST_WAKE: {
             /* The wake window closes on time: the Data frame has to land on
@@ -1170,7 +1267,9 @@ uint32_t csl_step(void) {
                 }
             }
             if (!send_wake(n, j, (uint16_t)rendezvous)) {
-                finish(CSL_TX_FAILED);
+                /* The first frame refused at the listen's last sample: a
+                 * busy listen, not a failed attempt. */
+                finish(g.sent == 0 && csl_port_send_cca_busy() ? CSL_BUSY : CSL_TX_FAILED);
                 return 0;
             }
             g.sent++;

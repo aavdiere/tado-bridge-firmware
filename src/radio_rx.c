@@ -101,6 +101,7 @@ static volatile uint32_t gdo0_fall_us;
  * the chip had been made IDLE. */
 static volatile uint32_t acks_fired;
 volatile uint32_t        acks_failed;
+volatile uint32_t        acks_cca_busy, acks_cca_late; /* PSA builds (#83) */
 
 void exti0_isr(void) {
     exti_reset_request(EXTI0);
@@ -136,6 +137,15 @@ void exti1_isr(void) {
             break;
         case CC_ACK_NONE:
             break;
+#if RADIO_PSA
+        case CC_ACK_BUSY: /* the listen before it: nothing strobed, still receiving */
+            acks_cca_busy++;
+            break;
+        case CC_ACK_LATE:
+            acks_cca_busy++;
+            acks_cca_late++;
+            break;
+#endif
     }
     gdo_edge_from_isr(note);
 }
@@ -422,6 +432,14 @@ static void ack_consider(const uint8_t *hdr, uint32_t edges, bool arriving) {
         || !cc110l_tx_verify_channel()) {
         return;
     }
+#if !RADIO_PSA
+    /* G4 data (src/psa.h): an ACK less than PSA_TOFF_US after our last
+     * transmission, which a PSA build would refuse. Counted here, outside
+     * the critical section below, so that the ACK's path is unchanged. */
+    if (cc110l_toff_left_us() > 0u) {
+        COUNT(ack_toff);
+    }
+#endif
     taskENTER_CRITICAL();
     bool                  same = gdo0_edges == edges && gpio_get(GPIOA, BOARD_GDO0_PIN);
     enum cc110l_tx_result r    = same ? cc110l_ack_prepare(ack, hdr) : CC_TX_REFUSED;
@@ -432,6 +450,8 @@ static void ack_consider(const uint8_t *hdr, uint32_t edges, bool arriving) {
         COUNT(ack_late);
     } else if (r == CC_TX_DUTY) {
         COUNT(ack_duty); /* no ACK: the device sends the frame again */
+    } else if (r == CC_TX_TOFF) {
+        COUNT(ack_toff); /* PSA: within Toff of our last transmission (G4) */
     }
 }
 

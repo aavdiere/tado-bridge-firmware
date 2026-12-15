@@ -136,6 +136,27 @@ bool csl_port_listen_busy(void) {
     return channel_busy;
 }
 
+/* The listen's last sample before the first frame (CSL_SEND_CCA, #78):
+ * busy while final_busy is set. */
+static bool     final_busy, cca_refused;
+static unsigned cca_sends; /* frames sent with CSL_SEND_CCA */
+
+bool csl_port_send_cca_busy(void) {
+    return cca_refused;
+}
+
+/* Toff (PSA builds, #81): the end of the last frame sent plus PSA_TOFF_US,
+ * as the driver keeps it; frames of ours outside the coordinator (an
+ * Enhanced ACK, a beacon) are set with own_tx_end. */
+static uint64_t own_tx_end, air_end_bound;
+static bool     own_tx_any;
+static unsigned free_at_asks;
+
+uint64_t csl_port_tx_free_at(void) {
+    free_at_asks++;
+    return own_tx_any ? own_tx_end + PSA_TOFF_US : 0u;
+}
+
 void csl_port_report(const struct csl_report *r) {
     if (n_reports < 256) {
         reports[n_reports++] = *r;
@@ -149,6 +170,15 @@ static int      train_seq = -1;
 static void deliver_ack(struct device *d, const uint8_t *data, size_t len, uint64_t data_end);
 
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
+    cca_refused = false;
+    if (flags & CSL_SEND_CCA) {
+        cca_sends++;
+        if (final_busy) {
+            cca_refused = true;
+            return false;
+        }
+    }
+    flags &= ~CSL_SEND_CCA;
     if (tx_fail) {
         return false;
     }
@@ -158,6 +188,15 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
 
     if (air_track) {
         air_used += AIRTIME_FRAME_US(len);
+#if RADIO_PSA
+        /* Span charging, as the driver does it (src/cc110l.c psa_check()):
+         * a frame less than PSA_TDISREGARD_US after the last one's charged
+         * end also pays the gap and PSA_SETUP_US. */
+        if (own_tx_any && now_us >= air_end_bound && now_us - air_end_bound < PSA_TDISREGARD_US) {
+            air_used += (uint32_t)(now_us - air_end_bound) + PSA_SETUP_US;
+        }
+        air_end_bound = now_us + TX_SETUP_US + AIRTIME_FRAME_US(len);
+#endif
     }
     struct sent *s = &sent[n_sent < 4096 ? n_sent++ : 4095];
     s->start_us    = now_us + TX_SETUP_US;
@@ -166,6 +205,8 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     memcpy(s->frame, frame, len);
     now_us   = s->start_us + (4u + 4u + 1u + len + 2u) * BYTE_US;
     s->end_us = now_us;
+    own_tx_end = now_us;
+    own_tx_any = true;
 
     enum mac_class c = mac_classify(frame, len);
     if (c == MAC_WAKEUP) {
@@ -274,7 +315,14 @@ static void reset(void) {
     train_seq    = -1;
     air_used     = 0;
     air_track    = false;
+    air_end_bound = 0;
     ack_no_stamp = false;
+    final_busy   = false;
+    cca_refused  = false;
+    cca_sends    = 0;
+    own_tx_end   = 0;
+    own_tx_any   = false;
+    free_at_asks = 0;
 }
 
 static struct device *add_device(struct device *d, uint8_t tag, uint64_t first_sample, int ppm) {
@@ -348,8 +396,15 @@ static void test_bootstrap_then_anchored(void) {
         CHECK(left - said > -400 && left - said < 9000);
     }
     CHECK_EQ(prev, 0);
+#if RADIO_PSA
+    /* Cut to Ton (#82): the frame ends within PSA_TON_PLAN_US of the first
+     * wake-up frame's start. */
+    CHECK(sent[0].start_us + CSL_PSA_SPAN_MAX_US(data->len) <= data->start_us);
+    CHECK(data->end_us - sent[0].start_us <= PSA_TON_PLAN_US);
+#else
     CHECK(sent[0].start_us + CSL_BOOTSTRAP_US <= data->start_us);
     CHECK(data->start_us - sent[0].start_us < CSL_BOOTSTRAP_US + 10000);
+#endif
 
     CHECK_EQ(d.heard, 1);
     CHECK_EQ(d.last_seq, 0x40);
@@ -1151,7 +1206,9 @@ static void test_quiet_for(void) {
     CHECK(csl_quiet_for(UINT32_MAX));
     CHECK(!csl_busy());
 
-    /* A broadcast listens within the backoff, at most 3.84 ms away. */
+    /* A broadcast listens within the backoff, at most 3.84 ms away (once
+     * Toff has passed in a PSA build). */
+    now_us += PSA_TOFF_US;
     next_random = 6;
     uint8_t pkt[20] = {0x7B, 0x3B, 58, 1, 134};
     CHECK(csl_enqueue_broadcast(pkt, sizeof pkt, 9, 0, CSL_KEY_NETWORK));
@@ -2073,8 +2130,20 @@ static void test_seq_many_devices(void) {
 /* --- Airtime admission (row 46, src/csl.h "Airtime admission") --------------- */
 #define COST_WAKE   AIRTIME_FRAME_US(MAC_WAKE_LEN)
 #define COST_FRAME  AIRTIME_FRAME_US(MAC_FRAME_MAX)
+#if RADIO_PSA
+/* Charged by span (src/csl.c train_cost(), #80): what the train can hold,
+ * at most PSA_TON_PLAN_US, plus PSA_SETUP_US per frame. */
+static uint32_t cost_of(uint32_t span) {
+    uint32_t held = span + 2u * COST_WAKE + COST_FRAME + CSL_PSA_SLACK_US;
+    return (held > PSA_TON_PLAN_US ? PSA_TON_PLAN_US : held)
+           + (span / CSL_WAKE_AIR_US + 2u) * PSA_SETUP_US;
+}
+#define COST_FULL  cost_of(1000000u)
+#define COST_SHORT cost_of(80000u)
+#else
 #define COST_FULL   ((1000000u / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
 #define COST_SHORT  ((80000u / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
+#endif
 /* A short train on an anchor up to a minute old: 30 ppm of drift adds up
  * to 1.8 ms each side, one or two wake-up frames more. */
 #define SHORT_SLACK (2u * COST_WAKE)
@@ -2089,7 +2158,12 @@ static void anchor_device(struct device *d, uint16_t id) {
 /* The estimate is an upper bound of what a train charges: a full train, a
  * short one and a wide one, against the charges of the frames sent. */
 static void test_airtime_cost_bound(void) {
+#if RADIO_PSA
+    CHECK_EQ(COST_FULL, PSA_TON_PLAN_US + 273u * PSA_SETUP_US);
+    CHECK_EQ(COST_SHORT, 80000u + 2u * 3803u + 22318u + CSL_PSA_SLACK_US + 23u * PSA_SETUP_US);
+#else
     CHECK_EQ(COST_FULL, 273u * 3803u + 22318u);
+#endif
     reset();
     struct device d;
     add_device(&d, 0xA0, 250000, 0);
@@ -2360,6 +2434,219 @@ static void test_wide_retry(void) {
     CHECK(reports[r0 + 2].wake_frames >= 19 && reports[r0 + 2].wake_frames <= 24);
 }
 
+
+/* --- Polite access (stage S4, #78-#82; src/psa.h) ----------------------------- */
+/* The first frame of every train is sent with CSL_SEND_CCA, in the step of
+ * the listen's verdict; a busy last sample is a busy listen: nothing sent,
+ * no attempt, no counter used (#78, G9). */
+static void test_first_frame_cca(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    final_busy = true;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 100000);
+    CHECK_EQ(n_sent, 0);
+    CHECK(cca_sends >= 1);
+    CHECK(n_reports >= 1);
+    CHECK_EQ(reports[0].outcome, CSL_BUSY);
+    CHECK(!reports[0].final);
+    CHECK_EQ(reports[0].wake_frames, 0);
+    CHECK_EQ(csl_counter(), 1000);
+    final_busy = false;
+    unsigned c0 = cca_sends;
+    run_until(now_us + 1500000);
+    CHECK_EQ(d.heard, 1);
+    CHECK_EQ(d.last_counter, 1000);
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[n_reports - 1].attempt, 1);
+    CHECK_EQ(cca_sends, c0 + 1u); /* one per train: its first frame */
+    /* The verdict and the first frame in one step: the first wake-up frame
+     * starts right after the listen ends (the simulation's 250 us of
+     * setup). */
+    CHECK_EQ(sent[0].start_us - TX_SETUP_US, listen_at + CSL_LBT_LISTEN_US);
+    /* A 1 % build never asks for Toff. */
+    if (!RADIO_PSA) {
+        CHECK_EQ(free_at_asks, 0);
+    }
+}
+
+/* After a busy listen the next one comes after a random deferral (#79,
+ * G3): on an anchor one of the device's next CSL_DEFER_PERIODS samples,
+ * else 1 to CSL_DEFER_SLOTS times 20 ms; the backoff before the listen
+ * stays; no attempt is counted. Every value is reached. */
+static void test_deferral(void) {
+    unsigned seen_p[CSL_DEFER_PERIODS] = {0}, seen_s[CSL_DEFER_SLOTS] = {0};
+    for (uint32_t r = 0; r < 16u; r++) {
+        for (int anchored = 0; anchored < 2; anchored++) {
+            reset();
+            struct device d;
+            add_device(&d, 0xA0, 250000, 0);
+            if (anchored) {
+                anchor_device(&d, 1);
+            }
+            unsigned r0 = n_reports, l0 = listens;
+            uint32_t s0 = csl_stats()->deferrals;
+            next_random  = r;
+            channel_busy = true;
+            CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+            for (unsigned guard = 0; guard < 100000 && n_reports == r0; guard++) {
+                run_until(now_us + 100);
+            }
+            CHECK_EQ(n_reports, r0 + 1);
+            CHECK_EQ(reports[r0].outcome, CSL_BUSY);
+            CHECK_EQ(reports[r0].attempt, 0);
+            CHECK_EQ(csl_stats()->deferrals, s0 + 1u);
+            uint64_t busy_at = now_us;
+            CHECK_EQ(listens, l0 + 1u);
+            for (unsigned guard = 0; guard < 100000 && listens == l0 + 1u; guard++) {
+                run_until(now_us + 100);
+            }
+            CHECK_EQ(listens, l0 + 2u);
+            uint64_t gap = listen_at - busy_at;
+            if (anchored) {
+                /* The busy listen ended at the train's start, sample - guard;
+                 * the next one is (1 + r % 4) samples later. */
+                uint64_t want = (1u + r % CSL_DEFER_PERIODS) * (uint64_t)CSL_PERIOD_US - CSL_LBT_LISTEN_US;
+                CHECK(gap + 2000u >= want && gap <= want + 2000u);
+                seen_p[r % CSL_DEFER_PERIODS]++;
+            } else {
+                uint64_t want = (1u + r % CSL_DEFER_SLOTS) * (uint64_t)CSL_LBT_RETRY_US
+                                + (r % CSL_LBT_SLOTS) * CSL_LBT_SLOT_US;
+                CHECK(gap + 100u >= want && gap <= want); /* busy_at: up to 100 us late */
+                seen_s[r % CSL_DEFER_SLOTS]++;
+            }
+            channel_busy = false;
+            run_until(now_us + 6000000);
+            CHECK_EQ(reports[n_reports - 1].outcome, CSL_DELIVERED);
+            CHECK_EQ(reports[n_reports - 1].attempt, 1);
+        }
+    }
+    for (unsigned i = 0; i < CSL_DEFER_PERIODS; i++) {
+        CHECK(seen_p[i] > 0);
+    }
+    for (unsigned i = 0; i < CSL_DEFER_SLOTS; i++) {
+        CHECK(seen_s[i] > 0);
+    }
+}
+
+#if RADIO_PSA
+/* Toff (#81, G4): no listen within PSA_TOFF_US of our last transmission:
+ * the two copies of a pairing window's advertisement are at least that
+ * far apart, and a transaction set up before an Enhanced ACK of ours (the
+ * driver's stamp, here own_tx_end) waits for it, with no attempt. */
+static void test_toff(void) {
+    reset();
+    static struct ccm_key pair;
+    ccm_set_key(&pair, v_key2.p);
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, &pair}, .counter = 70, .counter_limit = UINT32_MAX};
+    memcpy(cfg.own, own, 8);
+    csl_init(&cfg);
+    uint8_t pkt[84] = {0x7B, 0x3B, 58, 1, 134};
+    CHECK(csl_enqueue_broadcast(
+        pkt, sizeof pkt, 0xFFFF, CSL_JOB_PAIRING | CSL_JOB_PENDING, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_broadcast(pkt, sizeof pkt, 0xFFFF, CSL_JOB_PAIRING, CSL_KEY_PAIRING));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, 2);
+    unsigned first2 = n_sent;
+    for (unsigned i = 1; i < n_sent; i++) {
+        if (mac_classify(sent[i - 1].frame, sent[i - 1].len) == MAC_BROADCAST) {
+            first2 = i;
+            break;
+        }
+    }
+    CHECK(first2 < n_sent);
+    if (first2 < n_sent) {
+        CHECK(sent[first2].start_us - sent[first2 - 1].end_us >= PSA_TOFF_US);
+        CHECK(listen_at >= sent[first2 - 1].end_us + PSA_TOFF_US);
+    }
+
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    now_us += PSA_TOFF_US;
+    unsigned r0 = n_reports;
+    uint32_t w0 = csl_stats()->toff_waits;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    (void)csl_step();           /* set up */
+    uint32_t wait = csl_step(); /* the time to its listen */
+    CHECK(wait > 1000u && !csl_idle());
+    own_tx_end       = now_us + wait - 500u; /* an ACK of ours ends 0.5 ms before the listen */
+    uint64_t ack_end = own_tx_end;
+    unsigned l0      = listens;
+    run_until(now_us + 3000000);
+    CHECK_EQ(csl_stats()->toff_waits, w0 + 1u);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0].attempt, 1);
+    CHECK_EQ(listens, l0 + 1u);
+    CHECK(listen_at >= ack_end + PSA_TOFF_US);
+}
+
+/* Ton (#82, G5): from the first wake-up frame's start to the frame's end at
+ * most PSA_TON_PLAN_US, for full trains and broadcasts of every length up
+ * to MAC_FRAME_MAX, and for an anchored train whose guard reached half a
+ * period (an anchor hours old), which stays centred on the sample and is
+ * still taken. */
+static void test_ton_cap(void) {
+    uint8_t  big[MAC_BCAST_MAX_PKT] = {0x7B, 0x3B, 58, 1, 134};
+    unsigned lens = 0;
+    for (size_t len = 1; len <= MAC_DATA_MAX_DGRAM; len += 8) {
+        for (int bcast = 0; bcast < 2; bcast++) {
+            reset();
+            struct device d;
+            add_device(&d, 0xA0, 250000, 0);
+            uint32_t c0 = csl_stats()->capped;
+            if (bcast) {
+                size_t bl = len + 8u < MAC_BCAST_MAX_PKT ? len + 8u : MAC_BCAST_MAX_PKT;
+                CHECK(csl_enqueue_broadcast(big, bl, 3, 0, CSL_KEY_NETWORK));
+            } else {
+                CHECK(csl_enqueue_data(d.eui, big, len, 3, 0, CSL_KEY_NETWORK));
+            }
+            run_until(now_us + 2500000);
+            CHECK(n_sent > 200);
+            if (n_sent == 0) {
+                continue;
+            }
+            const struct sent *last = &sent[n_sent - 1];
+            CHECK(last->len >= 20);
+            CHECK(last->end_us - sent[0].start_us <= PSA_TON_PLAN_US);
+            CHECK(last->start_us - sent[0].start_us >= CSL_PSA_SPAN_MAX_US(last->len));
+            CHECK_EQ(csl_stats()->capped, c0 + 1u);
+            CHECK_EQ(reports[n_reports - 1].outcome, CSL_DELIVERED);
+            lens++;
+        }
+    }
+    CHECK(lens > 20);
+    /* The longest frame there is. */
+    CHECK(CSL_PSA_SPAN_MAX_US(MAC_FRAME_MAX) + 2u * AIRTIME_FRAME_US(MAC_WAKE_LEN)
+              + AIRTIME_FRAME_US(MAC_FRAME_MAX) + CSL_PSA_SLACK_US
+          == PSA_TON_PLAN_US);
+
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    now_us += 5ull * 3600u * 1000000u; /* 30 ppm of 5 h: the guard is at its cap */
+    unsigned r0 = n_reports, s0 = n_sent;
+    uint32_t c0 = csl_stats()->capped;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK(reports[r0].anchored);
+    CHECK_EQ(csl_stats()->capped, c0 + 1u);
+    const struct sent *last = &sent[n_sent - 1];
+    CHECK(last->end_us - sent[s0].start_us <= PSA_TON_PLAN_US);
+    /* Centred: the sample lies half the cut span after the train's start. */
+    uint64_t sample = dev_last_sample(&d, last->start_us);
+    long long off   = (long long)(sample - sent[s0].start_us)
+                    - (long long)(CSL_PSA_SPAN_MAX_US(last->len) / 2u);
+    CHECK(off > -(long long)TX_SETUP_US - 1000 && off < 1000);
+}
+#endif
+
 int main(void) {
     ccm_set_key(&key, v_key.p);
     test_bootstrap_then_anchored();
@@ -2399,5 +2686,11 @@ int main(void) {
     test_airtime_expiry();
     test_airtime_ceiling();
     test_wide_retry();
-    return TEST_REPORT("test_csl");
+    test_first_frame_cca();
+    test_deferral();
+#if RADIO_PSA
+    test_toff();
+    test_ton_cap();
+#endif
+    return TEST_REPORT(TEST_NAME);
 }

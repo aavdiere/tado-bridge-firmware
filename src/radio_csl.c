@@ -5,6 +5,7 @@
 #include "radio_internal.h"
 
 #include "cc110l.h"
+#include "cca.h"
 #include "csl.h"
 #include "link.h"
 #include "log.h"
@@ -82,6 +83,12 @@ static void tx_wait_tick(void) {
  * for a frame that answers a received one. mark: the pairing LED goes on
  * right after the STX strobe (#19, the beacon's scope marker), and *stx_us
  * (if not NULL) is the time just after it. */
+/* csl_port_send() of the first frame after a listen (CSL_SEND_CCA): the
+ * driver takes the listen's last sample (cca_next), and a refusal for it
+ * (CC_TX_CCA) is told by csl_port_send_cca_busy() (cca_refused). Kept out
+ * of send_frame()'s path for a beacon, whose timing does not change. */
+static bool cca_next, cca_refused;
+
 bool send_frame(const uint8_t *frame,
                 size_t         len,
                 const uint8_t *answered,
@@ -101,8 +108,10 @@ bool send_frame(const uint8_t *frame,
     for (unsigned i = 0; i < 16 && cc110l_tx_expected(); i++) {
         tx_wait_tick();
     }
-    enum cc110l_tx_result r = answered ? cc110l_tx_answer(frame, len, answered, flags)
-                                       : cc110l_tx_start(frame, len, flags);
+    enum cc110l_tx_result r = answered   ? cc110l_tx_answer(frame, len, answered, flags)
+                              : cca_next ? cc110l_tx_start_cca(frame, len, flags)
+                                         : cc110l_tx_start(frame, len, flags);
+    cca_next                = false;
     if (r == CC_TX_OK) {
         if (mark) {
             board_led(LED_PAIRING, true);
@@ -111,8 +120,15 @@ bool send_frame(const uint8_t *frame,
             *stx_us = timebase_us();
         }
     }
+    if (r == CC_TX_CCA) {
+        /* The listen's last sample found the channel busy: not a refusal,
+         * the transaction ends as a busy listen (csl.h CSL_SEND_CCA). */
+        COUNT(lbt_final_busy);
+        cca_refused = true;
+        return false;
+    }
     if (r == CC_TX_DISABLED || r == CC_TX_REFUSED || r == CC_TX_BUSY || r == CC_TX_NO_LOCK
-        || r == CC_TX_DUTY || r == CC_TX_NO_PA) {
+        || r == CC_TX_DUTY || r == CC_TX_NO_PA || r == CC_TX_TOFF || r == CC_TX_TON) {
         /* The chip was not touched: still receiving. A frame refused for
          * airtime fails its transaction, which the coordinator's admission
          * (src/csl.h "Airtime admission") keeps from happening: it starts a
@@ -124,6 +140,10 @@ bool send_frame(const uint8_t *frame,
             COUNT(tx_no_lock);
         } else if (r == CC_TX_DUTY) {
             COUNT(tx_duty);
+        } else if (r == CC_TX_TOFF) {
+            COUNT(tx_toff);
+        } else if (r == CC_TX_TON) {
+            COUNT(tx_ton);
         }
         return false;
     }
@@ -177,74 +197,114 @@ bool send_frame(const uint8_t *frame,
 }
 
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
-    return send_frame(frame, len, NULL, flags, false, NULL);
+    cca_refused = false;
+    cca_next    = (flags & CSL_SEND_CCA) != 0;
+    return send_frame(frame, len, NULL, flags & ~CSL_SEND_CCA, false, NULL);
+}
+
+bool csl_port_send_cca_busy(void) {
+    return cca_refused;
+}
+
+uint64_t csl_port_tx_free_at(void) {
+    return now64() + cc110l_toff_left_us();
 }
 
 uint32_t csl_port_airtime_used_us(void) {
     return cc110l_airtime_used_us();
 }
 
-/* Listen before transmit: "a packet on the air" is a sync word seen at any
- * time during the listen (GDO0 edges), a frame still being read, a frame
- * of our own (an Enhanced ACK) on the air, or energy in the channel: the
- * RSSI at or above LBT_RSSI_BUSY_DBM at the start of the listen, at its
- * end, or at any loop pass in between (about one, 2-3 ms in; the task
- * waits for the rest of the 3.968 ms). Sync words show tado frames; the
- * RSSI also shows other users of the band, which the sync words miss
- * (bench-radio.md: LoRaWAN-like bursts on neighbouring channels). In RX the
- * RSSI register updates continuously until a sync word freezes it
- * (cc110l.txt:2113-2115). The chip's frequency registers are read back
- * here as well: if they are not what was written, the transaction ends as
- * "busy" before its first frame, which the driver would refuse anyway (it
- * reads them back again for every frame). A failed RSSI read counts as busy;
- * threshold and statistics: below, and the minute log (src/radio.c). */
-static uint32_t lbt_edges;
-static bool     lbt_busy, lbt_rssi_hit;
+/* Listen before transmit (owner decision 2026-11-11; dense since stage S4,
+ * #78, docs/polite-access-plan.md G1, G9). Busy if:
+ *   - a packet was on the air at any time during the listen: a sync word
+ *     (GDO0 edges), a frame still being read, or a frame of our own (an
+ *     Enhanced ACK) on the air;
+ *   - the chip's frequency registers do not read back as written (the
+ *     driver would refuse every frame anyway; it reads them again for each);
+ *   - the RSSI (src/cca.h) was at or above LBT_RSSI_BUSY_DBM at any
+ *     sample, or the samples left a gap of more than CCA_GAP_MAX_US, or a
+ *     read failed. The radio task samples the whole listen: the loop spins
+ *     in lbt_listen_spin(), at most LBT_SAMPLE_US apart, from the listen's
+ *     start to its verdict, and the first frame follows the verdict in the
+ *     same csl_step() with one more sample in the driver right before its
+ *     STX (cc110l_tx_start_cca(), about 50 us before it [I]).
+ * Sync words show tado frames; the RSSI also shows other users of the band,
+ * which the sync words miss (bench-radio.md: LoRaWAN-like bursts on
+ * neighbouring channels). In RX the RSSI register updates continuously, about
+ * every 59 us, until a sync word freezes it (cc110l.txt:2113-2115, :2123-2127).
+ * Threshold (PSA_CCA_BUSY_DBM, src/psa.h): -85 dBm, -88 dBm in a PSA build.
+ * Statistics: the minute log (src/radio.c). */
+#define LBT_SAMPLE_US 40u
+_Static_assert(LBT_SAMPLE_US + 30u < CCA_GAP_MAX_US, "a stable RSSI read fits between samples");
+
+static uint32_t   lbt_edges;
+static bool       lbt_busy;
+static struct cca lbt_cca;
 
 static bool on_air_now(void) {
     return packet_arriving() || cc110l_tx_expected();
 }
 
 void lbt_sample_rssi(void) {
-    uint8_t raw;
-    if (!cc110l_read_status_stable(CC_RSSI, &raw)) {
+    uint8_t raw = 0;
+    bool    ok  = cc110l_read_status_stable(CC_RSSI, &raw);
+    if (!ok) {
         COUNT(spi_err);
-        lbt_rssi_hit = true;
-        return;
     }
-    int x2 = rssi_x2(raw);
-    if (!lbt_rssi_seen || x2 > lbt_rssi_max_x2) {
-        lbt_rssi_max_x2 = x2;
-        lbt_rssi_seen   = true;
-    }
-    if (x2 >= 2 * LBT_RSSI_BUSY_DBM) {
-        lbt_rssi_hit = true;
+    cca_sample(&lbt_cca, timebase_us(), ok, cca_rssi_x2(raw));
+    if (ok) {
+        int x2 = rssi_x2(raw);
+        if (!lbt_rssi_seen || x2 > lbt_rssi_max_x2) {
+            lbt_rssi_max_x2 = x2;
+            lbt_rssi_seen   = true;
+        }
     }
 }
 
 void csl_port_listen_begin(void) {
+    COUNT(lbt_listens);
     lbt_edges     = gdo0_edges;
-    lbt_rssi_hit  = false;
     lbt_listening = true;
     lbt_busy      = on_air_now() || !cc110l_tx_verify_channel();
+    cca_begin(&lbt_cca, timebase_us(), LBT_RSSI_BUSY_DBM);
     lbt_sample_rssi();
+}
+
+bool lbt_listen_spin(uint32_t us) {
+    uint32_t t0 = timebase_us();
+    if (us > CSL_LBT_LISTEN_US + 1000u) {
+        us = CSL_LBT_LISTEN_US + 1000u; /* never longer than a listen */
+    }
+    for (;;) {
+        if (lbt_busy || lbt_cca.hit || lbt_cca.read_failed || gdo0_edges != lbt_edges
+            || on_air_now()) {
+            return false; /* busy already: the loop serves the receiver */
+        }
+        uint32_t el = timebase_us() - t0;
+        if (el >= us) {
+            return true;
+        }
+        uint32_t left = us - el;
+        delay_us(left < LBT_SAMPLE_US ? left : LBT_SAMPLE_US);
+        lbt_sample_rssi();
+    }
 }
 
 bool csl_port_listen_busy(void) {
     lbt_sample_rssi();
-    lbt_listening = false;
-    if (lbt_rssi_hit) {
+    lbt_listening        = false;
+    enum cca_verdict v   = cca_verdict(&lbt_cca, timebase_us());
+    bool             pkt = lbt_busy || gdo0_edges != lbt_edges || on_air_now();
+    if (v == CCA_BUSY_RSSI) {
         COUNT(lbt_rssi_busy);
+    } else if (v != CCA_CLEAR) {
+        COUNT(lbt_gap_busy);
+    } else if (pkt) {
+        COUNT(lbt_sync_busy);
     }
-    return lbt_busy || lbt_rssi_hit || gdo0_edges != lbt_edges || on_air_now();
+    return pkt || v != CCA_CLEAR;
 }
 
-/* Listen before transmit by RSSI (see csl_port_listen_begin()). Threshold
- * [I]: -85 dBm, about 19 dB above the sensitivity at 868 MHz and 38.4
- * kBaud, -104 dBm (cc110l.txt:600-603; 50 kBaud here), and well below the
- * -41 to -72 dBm of the tado frames seen on the bench (radio-runtime.md,
- * P2). The highest RSSI of the minute's listens is logged, to set it from
- * bench data. LBT_RSSI_BUSY_DBM: src/radio_internal.h. */
 bool lbt_listening;
 bool lbt_rssi_seen; /* lbt_rssi_max_x2 holds a value this minute */
 int  lbt_rssi_max_x2;

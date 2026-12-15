@@ -110,6 +110,12 @@ void csl_port_listen_begin(void) {}
 bool csl_port_listen_busy(void) {
     return false;
 }
+bool csl_port_send_cca_busy(void) {
+    return false;
+}
+uint64_t csl_port_tx_free_at(void) {
+    return 0; /* Toff (PSA builds): tests/host/test_csl.c */
+}
 /* Data frames, for the z/extui requests (#65 step 2), and the Enhanced ACK
  * of the device auto_ack names (none: nobody answers, as before). */
 static uint8_t        data_log[16][MAC_FRAME_MAX];
@@ -1686,7 +1692,7 @@ static void test_ra_admission(uint32_t *now_ms) {
     size_t n = uplink_frame(f, 0x31, own, coap, sizeof coap);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED); /* a device heard */
     link_uplink_pop();
-    sim_csl_airtime_us = 25500000u;
+    sim_csl_airtime_us = (AIRTIME_ADMIT_LOW_US + AIRTIME_ADMIT_HIGH_US) / 2u; /* 25.5 s */
 
     /* None has gone since the key: the first is overdue. */
     unsigned b0 = n_bcast;
@@ -1718,7 +1724,7 @@ static void test_ra_admission(uint32_t *now_ms) {
     CHECK(*now_ms - went < 60000u);
 
     /* Above 27 s nothing outside pairing goes, solicited or not. */
-    sim_csl_airtime_us = 26500000u;
+    sim_csl_airtime_us = AIRTIME_ADMIT_HIGH_US - 500000u; /* 26.5 s */
     run_ms(now_ms, 12000);
     n = mac_build_broadcast(&key, f, sizeof f, false, 0x73, dev, 0x7301, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
@@ -1751,7 +1757,7 @@ static void test_pair_jobs_end_with_window(uint32_t *now_ms) {
     CHECK_EQ(link_stats()->dpair_queued, dq + 1u);
     CHECK(link_pair_frames_queued()); /* the d/pair, no ACK: in its retry gap */
     /* An advertisement pair held for airtime as well. */
-    sim_csl_airtime_us = 29000000u;
+    sim_csl_airtime_us = AIRTIME_BUDGET_US - 1000000u; /* 29 s */
     n = mac_build_broadcast(&pk, f, sizeof f, false, 42, joiner, 62, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
     unsigned nd = n_data, nb = n_bcast, held = 0;

@@ -22,6 +22,8 @@
  *     lock (:2756-2759); a test sets how many calibrations fail;
  *   - PATABLE[0], reset 0xC6, single-byte read and write; every STX logs
  *     it. A PATABLE burst (entry 1) counts as forbidden.
+ *   - the RSSI status register: a level the test sets, constant or as a
+ *     function of time.
  * Not modelled: timing of the air interface (the test moves bytes out of
  * the TX FIFO itself), the duration of a calibration, RX. */
 #ifndef CC110L_MODEL_H
@@ -47,6 +49,7 @@ enum model_state { M_IDLE, M_RX, M_TX, M_UNDERFLOW };
 #define MODEL_MAX_STX       64u
 
 struct model_stx {
+    uint64_t at_us;              /* model time of the strobe */
     int64_t  carrier_hz;         /* from the chip's registers at the strobe */
     uint8_t  pa;                 /* PATABLE[0] at the strobe */
     uint8_t  air[257]; /* length byte and frame, as they left the FIFO */
@@ -67,6 +70,8 @@ static struct {
     uint64_t strobes_dropped_until; /* after SIDLE */
     bool     dropping;
     bool     lie_once; /* the next status byte reports TX, whatever the state */
+    bool     lie_sidle; /* the same, for the next SIDLE header's status byte only */
+    unsigned selects;   /* chip selects so far, task and interrupt */
 
     /* Failures to inject: after so_skip more selects, SO stays high (chip
      * not ready) for the next so_high selects; after isr_skip more
@@ -87,6 +92,14 @@ static struct {
     unsigned         pa_writes;     /* PATABLE[0] writes */
     unsigned         cal_fail_left; /* this many calibrations end without lock */
     bool             locked;
+
+    /* The RSSI status register (polite access, #78, #83): rssi, or what
+     * rssi_at() gives at the model's time if set. model_init() sets a quiet
+     * channel, -100 dBm (cc110l.txt:2130-2144: raw = (dBm + 74) x 2). */
+    uint8_t rssi;
+    uint8_t (*rssi_at)(uint64_t now_us);
+    unsigned rssi_reads;
+    uint64_t rssi_last_us; /* model time of the last RSSI read */
 } chip;
 
 /* Microseconds, 64 bits so that a test can look at hours of airtime; the
@@ -114,6 +127,7 @@ static void model_chip_reset(void) {
 static void model_init(void) {
     memset(&chip, 0, sizeof chip);
     model_chip_reset();
+    chip.rssi = 0xCC; /* -100 dBm */
 }
 
 static int64_t model_carrier_hz(void) {
@@ -202,6 +216,7 @@ static void model_strobe(uint8_t s) {
                 chip.st = M_TX;
                 if (chip.stx_count < MODEL_MAX_STX) {
                     struct model_stx *x = &chip.stx[chip.stx_count];
+                    x->at_us            = model_now_us;
                     x->carrier_hz       = model_carrier_hz();
                     x->pa               = chip.patable;
                     x->air_n            = 0;
@@ -254,6 +269,10 @@ static uint8_t model_status_reg(uint8_t addr) {
             return (uint8_t)chip.rxn;
         case CC_VERSION:
             return 0x17;
+        case CC_RSSI:
+            chip.rssi_reads++;
+            chip.rssi_last_us = model_now_us;
+            return chip.rssi_at ? chip.rssi_at(model_now_us) : chip.rssi;
         default:
             return 0;
     }
@@ -284,6 +303,7 @@ static void model_select(void) {
     }
     chip.cs_low  = true;
     chip.in_data = false;
+    chip.selects++;
     model_now_us += 1u;
 }
 
@@ -336,6 +356,10 @@ uint8_t spi1_xfer(uint8_t out) {
     }
     if (!chip.in_data) {
         uint8_t status = model_status_byte();
+        if (chip.lie_sidle && out == CC_SIDLE) {
+            chip.lie_sidle = false;
+            status         = (uint8_t)(2u << 4); /* TX */
+        }
         chip.addr      = out & 0x3Fu;
         chip.read      = (out & 0x80u) != 0;
         chip.burst     = (out & 0x40u) != 0;

@@ -65,6 +65,12 @@ void csl_port_listen_begin(void) {}
 bool csl_port_listen_busy(void) {
     return false;
 }
+bool csl_port_send_cca_busy(void) {
+    return false;
+}
+uint64_t csl_port_tx_free_at(void) {
+    return 0; /* never asked: no PSA in a channel-26 build */
+}
 void csl_port_report(const struct csl_report *r) {
     link_on_report(r);
 }

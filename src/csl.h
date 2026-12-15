@@ -13,6 +13,7 @@
 #ifndef CSL_H
 #define CSL_H
 
+#include "airtime.h"
 #include "mac.h"
 #include "phy.h"
 
@@ -40,8 +41,22 @@
 #define CSL_LBT_SLOTS     7u /* 0..6 */
 #define CSL_LBT_LISTEN_US 3968u
 #define CSL_LBT_MAX_US    ((CSL_LBT_SLOTS - 1u) * CSL_LBT_SLOT_US + CSL_LBT_LISTEN_US)
-#define CSL_LBT_RETRY_US  20000u /* next try after a busy channel */
+#define CSL_LBT_RETRY_US  20000u /* next try after a busy channel, at least */
 #define CSL_LBT_BUSY_MAX  10u    /* busy this often in a row counts as a failed attempt */
+
+/* Random deferral after a busy listen (polite access G3, #79; both modes):
+ * EN 300 220-2 V3.3.1 4.6.1.0 wants a random interval before the next
+ * listen, "consistent with the duration of transmissions" (NOTE). Before,
+ * an anchored transaction snapped its retry to the device's next sample, so
+ * its retry was deterministic. Now:
+ *   - on an anchor: CSL_LBT_RETRY_US plus 0 to CSL_DEFER_PERIODS - 1 whole
+ *     sample periods, so the retry lands on one of the device's next
+ *     CSL_DEFER_PERIODS samples, uniformly;
+ *   - full train or broadcast: 1 to CSL_DEFER_SLOTS times CSL_LBT_RETRY_US.
+ * The backoff of 0-6 x CSL_LBT_SLOT_US before each listen stays. A busy
+ * listen is still no attempt (CSL_LBT_BUSY_MAX). */
+#define CSL_DEFER_PERIODS 4u
+#define CSL_DEFER_SLOTS   8u
 
 /* MAC retries: same seq, next frame counter (docs/radio.md "Retry gap",
  * provisional: 2-3 s, three attempts). */
@@ -70,7 +85,29 @@
  * every datagram we queue (the server, a device's push, a z/extui
  * exchange) has given up on it; a Router Advertisement is due again
  * anyway. */
-#define CSL_WAKE_AIR_US         ((PHY_FRAME_EXTRA_BYTES + MAC_WAKE_LEN) * PHY_BYTE_US)
+#define CSL_WAKE_AIR_US ((PHY_FRAME_EXTRA_BYTES + MAC_WAKE_LEN) * PHY_BYTE_US)
+
+/* Polite spectrum access (RADIO_PSA builds, src/psa.h; #80, #82). A train
+ * with its frame is one transmission (Tdisregard covers the gaps between
+ * its frames) and must stay within Ton_max: the coordinator plans it to
+ * PSA_TON_PLAN_US (0.99 s) from the first wake-up frame's start to the
+ * frame's end. The wake window of a train is at most
+ * CSL_PSA_SPAN_MAX_US(len): PSA_TON_PLAN_US less the two wake-up frames
+ * that can follow its end (one started just before it, the last with
+ * rendezvous 0), the frame of len bytes, all at their airtime charge, and
+ * CSL_PSA_SLACK_US for the task's turnarounds between them (at most one
+ * tick, 1 ms, each [I]). A longer one is cut: a full train keeps its start,
+ * an anchored one stays centred on the sample. For len = MAC_FRAME_MAX
+ * that is 955 ms, about 236 wake-up frames instead of 248; a device whose
+ * sample falls in the 45 ms not covered misses that train (about 4.5 % of
+ * full trains) and gets the retry [I] (docs/polite-access-plan.md G5).
+ * Admission then charges a train by its span (the driver does, G7): the
+ * span, those frames, the slack, and PSA_SETUP_US (src/cc110l.c) per
+ * frame. */
+#define CSL_PSA_SLACK_US 5000u
+#define CSL_PSA_SPAN_MAX_US(len)                                                   \
+    (PSA_TON_PLAN_US - 2u * AIRTIME_FRAME_US(MAC_WAKE_LEN) - AIRTIME_FRAME_US(len) \
+     - CSL_PSA_SLACK_US)
 #define CSL_AIRTIME_RECHECK_US  10000000u
 #define CSL_AIRTIME_LIFETIME_US 93000000u
 
@@ -285,14 +322,29 @@ void csl_anchor_forget(const uint8_t dev[MAC_EUI_LEN]);
 uint64_t csl_port_now(void);
 
 /* Send one frame and return when it has left the chip. flags: the
- * TXGATE_* flags for the transmit gate. False if the frame was refused or
- * the transmission failed. The receiver is on again afterwards. */
+ * TXGATE_* flags for the transmit gate, and CSL_SEND_CCA. False if the
+ * frame was refused or the transmission failed. The receiver is on again
+ * afterwards. */
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags);
+/* The first frame after a clear listen, sent in the same csl_step() as the
+ * verdict: the port takes the listen's last RSSI sample right before it is
+ * keyed (src/cc110l.h cc110l_tx_start_cca(); polite access G1, G9), and
+ * refuses it if the channel is busy then; csl_port_send_cca_busy() then
+ * says so, and the transaction ends as a busy listen. Not a TXGATE_ flag. */
+#define CSL_SEND_CCA 0x100u
+bool csl_port_send_cca_busy(void);
 
 /* Listen before transmit: begin marks the start of the listen; busy says
- * whether a packet was on the air at any time since. */
+ * whether a packet was on the air at any time since, or the channel was
+ * not seen clear all the way (src/cca.h). */
 void csl_port_listen_begin(void);
 bool csl_port_listen_busy(void);
+
+/* Polite spectrum access (RADIO_PSA builds, src/psa.h; #81): the earliest
+ * time on csl_port_now() at which a new transmission of ours may start,
+ * PSA_TOFF_US after our last one ended (Enhanced ACKs and beacons
+ * included). No listen starts before it. Not called in 1 % builds. */
+uint64_t csl_port_tx_free_at(void);
 
 /* Airtime charged in the last hour (src/airtime.h), for the admission of
  * a transaction. */
@@ -354,5 +406,14 @@ struct csl_report {
 };
 /* Every attempt and every dropped job is reported, after the fact. */
 void csl_port_report(const struct csl_report *r);
+
+/* Polite access counts since csl_init() (the minute log takes the change):
+ *   deferrals: busy listens deferred at random (G3, both modes);
+ *   toff_waits: listens moved later for PSA_TOFF_US (G4, PSA builds);
+ *   capped: trains shortened to keep within PSA_TON_PLAN_US (G5, PSA). */
+struct csl_stats {
+    uint32_t deferrals, toff_waits, capped;
+};
+const struct csl_stats *csl_stats(void);
 
 #endif

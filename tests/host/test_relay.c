@@ -57,6 +57,12 @@ void csl_port_listen_begin(void) {
 bool csl_port_listen_busy(void) {
     return false;
 }
+bool csl_port_send_cca_busy(void) {
+    return false;
+}
+uint64_t csl_port_tx_free_at(void) {
+    return 0; /* Toff (PSA builds): tests/host/test_csl.c */
+}
 void csl_port_report(const struct csl_report *r) {
     n_reports++;
     n_delivered += r->outcome == CSL_DELIVERED;

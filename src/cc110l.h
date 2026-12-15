@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "mac.h"
+#include "psa.h"
 #include "txgate.h"
 
 /* TI CC110L register-level access over SPI1 (docs/datasheets/cc110l.txt,
@@ -246,6 +247,14 @@ enum cc110l_tx_result {
     CC_TX_NO_PA,    /* no output power set and read back since the last reset; not touched */
     CC_TX_STATE,    /* the chip was found in a transmit state; abort and re-arm */
     CC_TX_SPI,      /* the chip did not answer; abort and re-arm */
+    /* Polite access (src/psa.h; RADIO_PSA builds only, never returned in
+     * 1 % mode); the chip was not touched: */
+    CC_TX_TOFF, /* less than PSA_TOFF_US after our last transmission ended (G4) */
+    CC_TX_TON,  /* the transmission would pass PSA_TON_US (G5) */
+    /* cc110l_tx_start_cca() only, both modes: the channel's RSSI was at or
+     * above the listen threshold at the last sample before the STX (G1, G9).
+     * The chip was not touched. */
+    CC_TX_CCA,
 };
 enum txgate_verdict cc110l_tx_verdict(void);
 
@@ -261,6 +270,30 @@ uint32_t cc110l_airtime_used_us(void);
  * The chip returns to RX by itself after the frame (MCSM1). flags:
  * TXGATE_*. */
 enum cc110l_tx_result cc110l_tx_start(const uint8_t *frame, size_t len, unsigned flags);
+
+/* The same for the first frame after a listen (src/cca.h, #78): one more
+ * RSSI reading after the gate's checks and before the airtime charge, the
+ * listen's last sample, about 50 us before the STX [I]; at or above the
+ * threshold (PSA_CCA_BUSY_DBM) the frame is refused, CC_TX_CCA, and nothing
+ * is charged. */
+enum cc110l_tx_result cc110l_tx_start_cca(const uint8_t *frame, size_t len, unsigned flags);
+
+/* Our transmissions and the gaps between them (src/psa.h, #80-#82). A
+ * transmission is a frame, or frames of ours less than PSA_TDISREGARD_US
+ * apart (a wake-up train with its frame); an Enhanced ACK is one of its
+ * own. Task context.
+ *   cc110l_toff_left_us(): how long until PSA_TOFF_US has passed since the
+ *     end of our last transmission (0: it has, or nothing was sent). Ends
+ *     are taken as the frame's STX plus its airtime charge
+ *     (AIRTIME_FRAME_US), an upper bound. Called by the radio task on
+ *     every loop pass, so that a 32-bit clock wrap (71.6 minutes without a
+ *     frame) never shows an old end as recent.
+ *   cc110l_close_starts(): since boot, frames that started a new
+ *     transmission less than PSA_TOFF_US after the end of the one before
+ *     (G4 data, 1 % mode; a PSA build refuses them, CC_TX_TOFF). In a PSA
+ *     build cc110l_ack_prepare() also refuses an ACK then (CC_TX_TOFF). */
+uint32_t cc110l_toff_left_us(void);
+uint32_t cc110l_close_starts(void);
 
 /* The same for a frame that answers a received one, which the transmit
  * gate needs to see: the Enhanced Beacon answering a Beacon Request
@@ -316,6 +349,12 @@ enum cc110l_ack_fire {
     CC_ACK_SENT,   /* STX strobed */
     CC_ACK_FAILED, /* STX could not be sent; SRX strobed again: the task confirms RX */
     CC_ACK_REARM,  /* the chip may be IDLE: the radio task must abort and re-arm at once */
+#if RADIO_PSA
+    /* The listen before the ACK (G6, #83) did not let it go; the chip was
+     * left receiving and nothing was sent: */
+    CC_ACK_BUSY, /* RSSI at or above PSA_CCA_BUSY_DBM, a gap or a failed read */
+    CC_ACK_LATE, /* the STX would have come later than ACK_CCA_DEADLINE_US */
+#endif
 };
 enum cc110l_ack_fire cc110l_ack_fire_from_isr(void);
 

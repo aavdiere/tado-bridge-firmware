@@ -180,6 +180,7 @@ static unsigned                 snap_aerr_pos;
 static struct txkind_minute     snap_tx; /* S2-2 (#69) */
 static struct freqoff_report    snap_fr;
 static bool                     snap_rssi_seen;
+static uint32_t                 snap_deferrals; /* csl_stats() at the last line (#79) */
 static int                      snap_rssi_x2;
 static struct minute_slots      slots;
 
@@ -288,12 +289,39 @@ static void minute_step(unsigned step) {
             (unsigned long)snap.ack_rearm);
         {
             char r[12];
-            LOG("link: 60 s: listens busy by rssi %lu (threshold %d dBm), highest listen rssi %s%s",
+            LOG("link: 60 s: listens %lu, busy by rssi %lu (threshold %d dBm), by packet %lu, by "
+                "gap %lu, at the last sample %lu; deferred %lu; highest listen rssi %s%s",
+                (unsigned long)snap.lbt_listens,
                 (unsigned long)snap.lbt_rssi_busy,
                 LBT_RSSI_BUSY_DBM,
+                (unsigned long)snap.lbt_sync_busy,
+                (unsigned long)snap.lbt_gap_busy,
+                (unsigned long)snap.lbt_final_busy,
+                (unsigned long)(csl_stats()->deferrals - snap_deferrals),
                 snap_rssi_seen ? half_db(r, sizeof r, snap_rssi_x2) : "none",
                 snap_rssi_seen ? " dBm" : "");
+            snap_deferrals = csl_stats()->deferrals;
         }
+        /* Polite access (src/psa.h): what Toff, Ton and the ACK's listen
+         * cost (PSA builds), and how often a transmission came within
+         * 100 ms of the one before (both modes, G4 data). */
+#if RADIO_PSA
+        LOG("link: 60 s: polite access: acks refused for toff %lu, frames refused toff %lu ton "
+            "%lu; totals: acks not sent after their listen %lu (late %lu), listens moved for "
+            "toff %lu, trains capped %lu",
+            (unsigned long)snap.ack_toff,
+            (unsigned long)snap.tx_toff,
+            (unsigned long)snap.tx_ton,
+            (unsigned long)acks_cca_busy,
+            (unsigned long)acks_cca_late,
+            (unsigned long)csl_stats()->toff_waits,
+            (unsigned long)csl_stats()->capped);
+#else
+        LOG("link: 60 s: within 100 ms of our last transmission: acks %lu; totals: frames that "
+            "started a transmission %lu",
+            (unsigned long)snap.ack_toff,
+            (unsigned long)cc110l_close_starts());
+#endif
     }
     if (step == 4) {
         LOG("link: totals: to server %lu, dup %lu, mic fail %lu, dropped %lu, downlinks %lu "
@@ -557,7 +585,14 @@ void radio_task_run(void) {
         (void)now64();
         link_poll((uint32_t)xTaskGetTickCount(), csl_port_random());
         radio_extui_log();
-        uint32_t   hint = csl_step();
+        uint32_t hint = csl_step();
+        /* A listen runs (#78): sample it densely up to its verdict, then let
+         * the coordinator decide and send its first frame at once. A packet
+         * starting or ending cuts the spin short (the listen is busy then)
+         * so that the receiver below is served. */
+        while (lbt_listening && hint != 0 && hint != UINT32_MAX && lbt_listen_spin(hint)) {
+            hint = csl_step();
+        }
         TickType_t wait = pdMS_TO_TICKS(100);
         if (hint == 0) {
             wait = 0;
@@ -739,8 +774,10 @@ void radio_task_run(void) {
         }
 
         /* Retire a frame of ours that is over, so its airtime never looks
-         * current again after the 32-bit clock wraps (src/cc110l.c). */
+         * current again after the 32-bit clock wraps (src/cc110l.c); the
+         * same for the end of our last transmission (src/psa.h Toff). */
         (void)cc110l_tx_expected();
+        (void)cc110l_toff_left_us();
 
         /* Last radio access of every pass: a TX state that is not ours,
          * caused by any access above, is stopped now, not one pass later. */

@@ -8,6 +8,7 @@
 
 #include "anchor_err.h"
 #include "freqoff.h"
+#include "psa.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -54,6 +55,15 @@ struct counters {
     uint32_t air_expired;       /* coordinator jobs dropped after waiting for airtime */
     uint32_t ack_rearm;         /* the ACK interrupt failed and the task re-armed RX */
     uint32_t lbt_rssi_busy;     /* listens found busy by RSSI */
+    /* Polite access (stage S4, src/psa.h): listens; found busy by a packet
+     * (sync word, a frame arriving or ours on the air), by a gap in the
+     * samples or a failed read (src/cca.h), or at the last sample before
+     * the first frame (CC_TX_CCA); frames the driver refused for Toff or
+     * Ton (PSA builds); Enhanced ACKs not prepared because our last
+     * transmission ended less than PSA_TOFF_US before (PSA: refused; 1 %
+     * mode: counted only, G4 data). */
+    uint32_t lbt_listens, lbt_sync_busy, lbt_gap_busy, lbt_final_busy;
+    uint32_t tx_toff, tx_ton, ack_toff;
     /* Enhanced Beacons (#19): sent, and not sent because the request's end
      * was not seen live, the channel was busy, it was too late, the window
      * had closed since the beacon was built (#62 review N1), or the driver
@@ -101,6 +111,9 @@ extern volatile uint32_t gdo0_edges;
 /* Enhanced ACK attempts of the interrupt that failed after the chip had
  * been made IDLE. */
 extern volatile uint32_t acks_failed;
+/* PSA builds: Enhanced ACKs the interrupt did not send after its listen
+ * (src/cc110l.c ack_listen_from_isr(); busy, or past the deadline). */
+extern volatile uint32_t acks_cca_busy, acks_cca_late;
 
 void gdo_irq_setup(void);
 void gdo_irq_enable(bool on);
@@ -173,9 +186,9 @@ void radio_recalibrate(void);
 void health_check(void);
 
 /* --- The coordinator's radio (src/csl.h "Port"): src/radio_csl.c --------------- */
-/* Listen before transmit by RSSI: the busy threshold (with its source at
- * csl_port_listen_begin()). */
-#define LBT_RSSI_BUSY_DBM (-85)
+/* Listen before transmit by RSSI: the busy threshold, by access mode
+ * (src/psa.h PSA_CCA_BUSY_DBM: -85 dBm, -88 dBm in a PSA build). */
+#define LBT_RSSI_BUSY_DBM PSA_CCA_BUSY_DBM
 /* A listen is running; this minute's highest listen RSSI, if any. */
 extern bool lbt_listening, lbt_rssi_seen;
 extern int  lbt_rssi_max_x2;
@@ -185,6 +198,11 @@ extern bool     lbt_seeded;
 
 /* One RSSI sample of the listen in progress. */
 void lbt_sample_rssi(void);
+/* The dense listen (src/cca.h, #78): sample the RSSI for us microseconds,
+ * at most LBT_SAMPLE_US apart. True if it ran to its end; false, at once,
+ * when a packet starts or ends (a GDO0 edge) or the listen is already
+ * busy, so that the task loop can serve the receiver. */
+bool lbt_listen_spin(uint32_t us);
 /* One frame through the driver (cc110l_tx_start(), or cc110l_tx_answer()
  * for a frame that answers answered); mark: the pairing LED goes on right
  * after the STX strobe, and *stx_us (if not NULL) is the time just after

@@ -7,6 +7,7 @@
 #include "radio_internal.h"
 
 #include "cc110l.h"
+#include "cca.h"
 #include "ccm.h"
 #include "csl.h"
 #include "link.h"
@@ -73,7 +74,19 @@
  * the STX strobe, whatever the LED showed before (a flash phase, or lit
  * during an exchange): about 3.3 ms dark, too short to see. A beacon not
  * sent leaves it off until the end of this task loop pass, which sets it
- * as the window says. */
+ * as the window says.
+ * In a polite spectrum access build (RADIO_PSA, src/psa.h, #78, #81) the
+ * spin is a dense listen as well: no beacon less than PSA_TOFF_US after our
+ * last transmission, and from BEACON_CCA_SETTLE_US after the request's end
+ * (its RSSI frozen until then: cc110l.txt:2485-2488, src/cc110l.c "Listen
+ * before the Enhanced ACK") the RSSI is sampled at most BEACON_SAMPLE_US
+ * apart up to the last sample (src/cca.h), so about 3.2 ms of the channel
+ * are seen. The 1 % build keeps the spin as it was (its beacon timing is
+ * unchanged). */
+#if RADIO_PSA
+#define BEACON_CCA_SETTLE_US 500u
+#define BEACON_SAMPLE_US     40u
+#endif
 void beacon_answer(uint32_t fall_us, bool own_end) {
     size_t         len      = 0;
     const uint8_t *answered = NULL;
@@ -85,22 +98,62 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
     uint32_t edges = gdo0_edges;
     uint32_t el    = timebase_us() - fall_us;
     bool     busy  = false;
+#if RADIO_PSA
+    struct cca cca;
+    bool       cca_on = false;
+    if (cc110l_toff_left_us() > 0u) {
+        busy = true; /* within Toff of our last transmission (G4) */
+    }
+#endif
     while (own_end && el < PAIR_BEACON_TX_AT_US) {
+#if RADIO_PSA
+        if (busy) {
+            break;
+        }
+#endif
         if (gdo0_edges != edges || gpio_get(GPIOA, BOARD_GDO0_PIN) || cc110l_tx_expected()
             || !csl_quiet_for(PAIR_BEACON_QUIET_US)) {
             busy = true;
             break;
         }
         uint32_t left = PAIR_BEACON_TX_AT_US - el;
+#if RADIO_PSA
+        if (el >= BEACON_CCA_SETTLE_US) {
+            uint8_t raw = 0;
+            bool    ok  = cc110l_read_status_stable(CC_RSSI, &raw);
+            if (!cca_on) {
+                cca_begin(&cca, timebase_us(), LBT_RSSI_BUSY_DBM);
+                cca_on = true;
+            }
+            cca_sample(&cca, timebase_us(), ok, cca_rssi_x2(raw));
+            if (!ok || cca.hit) {
+                busy = true;
+                break;
+            }
+        }
+        delay_us(left > BEACON_SAMPLE_US ? BEACON_SAMPLE_US : left);
+#else
         delay_us(left > 100u ? 100u : left);
+#endif
         el = timebase_us() - fall_us;
     }
     if (own_end && !busy) {
         uint8_t raw = 0;
+#if RADIO_PSA
+        bool ok = cc110l_read_status_stable(CC_RSSI, &raw);
+        if (cca_on) {
+            cca_sample(&cca, timebase_us(), ok, cca_rssi_x2(raw));
+        }
+        busy = gdo0_edges != edges || gpio_get(GPIOA, BOARD_GDO0_PIN)
+               || !csl_quiet_for(PAIR_BEACON_QUIET_US) || !ok
+               || rssi_x2(raw) >= 2 * LBT_RSSI_BUSY_DBM || !cca_on
+               || cca_verdict(&cca, timebase_us()) != CCA_CLEAR;
+#else
         busy = gdo0_edges != edges || gpio_get(GPIOA, BOARD_GDO0_PIN)
                || !csl_quiet_for(PAIR_BEACON_QUIET_US) || !cc110l_read_status_stable(CC_RSSI, &raw)
                || rssi_x2(raw) >= 2 * LBT_RSSI_BUSY_DBM;
-        el   = timebase_us() - fall_us;
+#endif
+        el = timebase_us() - fall_us;
     }
     uint32_t stx = 0;
     bool     ok  = false;

@@ -416,6 +416,7 @@ add_executable(${BINARY}
     ../src/spi1.c
     ../src/cc110l.c
     ../src/airtime.c
+    ../src/cca.c
     ../src/mx25r.c
     ../src/store.c
     ../src/store_port.c
