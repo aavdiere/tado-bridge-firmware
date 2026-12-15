@@ -317,6 +317,10 @@ enum pair_reply pair_reply(const uint8_t src[MAC_EUI_LEN], const uint8_t *coap, 
 /* --- Counters ----------------------------------------------------------------- */
 struct pair_stats {
     uint32_t windows, paired; /* paired: exchanges that ended in a 2.04, all devices */
+    /* Beacon Requests by verdict. PAIR_REQ_OK: accepted by the window; the
+     * beacon may still not go (airtime, the counter, the moment), so the
+     * minute log counts the requests answered from the link's beacons sent
+     * (#67 L2). */
     uint32_t req[PAIR_REQ_COUNT];
     uint32_t joiner_frames, ra_pairs, dpair_sent, dpair_delivered, dpair_failed;
     /* Exchanges started, and those that ended failed or without progress

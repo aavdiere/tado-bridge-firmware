@@ -359,7 +359,7 @@ static void minute_step(unsigned step) {
                 (unsigned long)snap.beacon_fail);
             LOG("pair: totals: requests answered %lu, not answered: another exchange on %lu, "
                 "device list full %lu, beacons of the exchange used %lu, not the named device %lu",
-                (unsigned long)ps->req[PAIR_REQ_OK],
+                (unsigned long)ls->beacons_sent, /* answered: beacon on the air (#67 L2) */
                 (unsigned long)ps->req[PAIR_REQ_BUSY],
                 (unsigned long)ps->req[PAIR_REQ_FULL],
                 (unsigned long)ps->req[PAIR_REQ_LIMIT],
