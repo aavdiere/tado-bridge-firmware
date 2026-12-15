@@ -101,9 +101,19 @@ static uint8_t down_msg[RELAY_MSG_MAX];
 #define RA_SOLICITED_MS 1000u
 #define RA_HOLDOFF_MS   10000u
 #define RA_LISTENER_MS  1800000u
+/* An advertisement outside pairing waits for airtime in the 24 s class
+ * (src/airtime.h), behind the 27 s class of the downlinks; with the hour
+ * held at 23-27 s it could wait until the devices stop reporting, about
+ * 20 minutes without one (fw-reviewer M1 of 6c58bde, #67). So it is
+ * admitted in the 27 s class (CSL_JOB_HIGH) when it answers a Router
+ * Solicitation, or when RA_OVERDUE_MS have passed since the last one went
+ * on the air (or none has since the link started); and one dropped for
+ * airtime is queued again RA_SOLICITED_MS later, keeping its reason, so
+ * the one after it can be admitted in the higher class once due. */
+#define RA_OVERDUE_MS 900000u
 static volatile uint32_t router_gw, router_dns; /* written by the net task */
-static uint32_t          ra_due_ms, ra_last_ms, heard_ms;
-static bool              ra_armed, ra_sent_once, heard;
+static uint32_t          ra_due_ms, ra_last_ms, heard_ms, ra_went_ms;
+static bool              ra_armed, ra_sent_once, heard, ra_went;
 
 /* Datagram ids of the link's own frames, above the relay's (relay.h). The
  * link's answers, a zone push's empty 2.04 (#65) and the empty ACK to a
@@ -157,6 +167,8 @@ _Static_assert(EXTUI_JOBS_SPARE + EXTUI_FRAMES_MAX < CSL_JOB_POOL, "room for a z
 /* The millisecond clock of the last link_poll() or link_on_frame(), for the
  * coordinator's reports, which carry no time (link_on_report()). */
 static uint32_t link_ms;
+/* A pairing window was open since pairing jobs were last found gone. */
+static bool pair_jobs_left;
 
 /* The devices of our network, as the radio task knows them (#65): the same
  * evidence as the net task's set (src/members.h), fed here at the same
@@ -225,6 +237,7 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
     tx_minute  = (struct txkind_minute){0};
     ra_kind    = TXK_RA_PERIODIC;
     ra_rs      = false;
+    ra_went    = false;
     link_clear_key();
 }
 
@@ -271,6 +284,7 @@ void link_set_key(uint16_t      pan,
     extui_init(own);       /* its queued requests went with the coordinator's queue */
     zone_hops_init(&hops); /* and the hops */
     ra_armed = false;
+    ra_went  = false; /* a new network has had none of ours */
 }
 
 void link_set_counter_limit(uint32_t counter_limit) {
@@ -286,6 +300,7 @@ void link_clear_key(void) {
     extui_init(own);
     zone_hops_init(&hops);
     ra_armed = false;
+    ra_went  = false;
 }
 
 uint32_t link_counter(void) {
@@ -780,6 +795,13 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
     if (!pairing && (!heard || (uint32_t)(now_ms - heard_ms) > RA_LISTENER_MS)) {
         return; /* nobody to hear it; a pair is for the joiner */
     }
+    if (pairing && csl_broadcasts_queued() != 0) {
+        /* An advertisement outside pairing still waiting (for airtime) does
+         * not hold the pair back: the pair's first copy, under the network
+         * key, serves the members as well (#67, review of 6c58bde). One
+         * already on the air finishes. */
+        (void)csl_drop_plain_broadcasts();
+    }
     if (pairing && (csl_broadcasts_queued() != 0 || !csl_room_for_broadcasts(2))) {
         ra_due_ms = now_ms + RA_SOLICITED_MS; /* the one before is still queued: try again */
         return;
@@ -808,7 +830,10 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
             stats.ra_pairs_queued++;
         }
     } else {
-        ok = ok && csl_enqueue_broadcast(pkt, sizeof pkt, ID_RA, 0, CSL_KEY_NETWORK);
+        bool high = ra_rs || !ra_went || (uint32_t)(now_ms - ra_went_ms) >= RA_OVERDUE_MS;
+        ok        = ok
+                    && csl_enqueue_broadcast(
+                        pkt, sizeof pkt, ID_RA, high ? CSL_JOB_HIGH : 0u, CSL_KEY_NETWORK);
     }
     if (ok) {
         stats.ra_queued++;
@@ -946,6 +971,17 @@ void link_poll(uint32_t now_ms, uint32_t rnd) {
         msgq_pop(&down_q);
     }
 advertise:
+    /* The window has closed (its time is up, or link_pair_close()): its
+     * d/pair and advertisement copies still queued go too, so none goes on
+     * the air after it and none holds back the next window's
+     * link_pair_open() (#67 L3, review of 6c58bde). One on the air
+     * finishes; its retry goes at the next pass. */
+    if (pair_active(now_ms)) {
+        pair_jobs_left = true;
+    } else if (pair_jobs_left) {
+        (void)csl_drop_pairing();
+        pair_jobs_left = csl_pairing_jobs() != 0;
+    }
     if (link_ready()) {
         router_advertisement(now_ms, rnd);
         pair_downlink(now_ms);
@@ -982,6 +1018,15 @@ void link_tx_minute(struct txkind_minute *out) {
 
 void link_on_report(const struct csl_report *r) {
     txkind_add(&tx_minute, link_tx_kind(r->id), r->attempt, r->air_us);
+    if (r->id == ID_RA && r->outcome == CSL_DELIVERED) {
+        ra_went    = true; /* on the air (a broadcast is "delivered" when sent) */
+        ra_went_ms = link_ms;
+    } else if (r->id == ID_RA && r->outcome == CSL_NO_AIRTIME && ra_kind != TXK_RA_PAIR) {
+        /* Not sent for airtime: the next one soon, for the same reason (M1). */
+        ra_rs     = ra_rs || ra_kind == TXK_RA_SOLICITED;
+        ra_due_ms = link_ms + RA_SOLICITED_MS;
+        ra_armed  = true;
+    }
     /* The window's datagram in flight, whichever exchange it belongs to
      * (pair_dpair_done() checks its destination). */
     if (r->id == ID_DPAIR && r->final) {
@@ -1016,6 +1061,7 @@ bool link_pair_open(const uint8_t *only,
 
 void link_pair_close(void) {
     pair_close();
+    (void)csl_drop_pairing(); /* #67 L3: nothing of the window goes after it */
 }
 
 bool link_pair_active(uint32_t now_ms) {

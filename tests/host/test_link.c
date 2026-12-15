@@ -245,6 +245,8 @@ static unsigned count_pending_bcasts(unsigned from) {
     return n;
 }
 
+static unsigned reports_of(uint16_t id, unsigned from, struct csl_report *out, unsigned max);
+
 static void test_pairing(uint32_t *now_ms) {
     static uint8_t       f[MAC_FRAME_MAX], out[RELAY_MSG_MAX], body[MAC_FRAME_MAX];
     static const uint8_t rs[] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
@@ -510,36 +512,44 @@ static void test_pairing(uint32_t *now_ms) {
     n = beacon_request(f, joiner, 0x7d);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BEACON_REQ);
 
-    /* While the window has a pair left, an advertisement that finds another
-     * broadcast queued waits for it and then goes as a pair, never alone.
-     * The counter reservation holds the other broadcast in the queue. */
+    /* While the window has a pair left, an advertisement outside pairing
+     * that still waits (here held by the counter reservation, as one held
+     * for airtime) gives way to the pair (#67, review of 6c58bde: before,
+     * the pair waited behind it for up to 104 s): it is dropped, and the
+     * pair goes, never alone, its first copy under the network key. */
     static const uint8_t other[] = {0x7B, 0x3B, 58, 0x02, 134, 0, 0, 0, 0, 0, 0, 0};
     unsigned             pairs   = link_stats()->ra_pairs_queued;
     uint32_t             ras     = link_stats()->ra_queued;
     link_set_key(sim_pan, v_key.p, link_counter(), link_counter());
     CHECK(csl_enqueue_broadcast(other, sizeof other, 7, 0, CSL_KEY_NETWORK));
     CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
-    from = n_bcast_log;
+    from            = n_bcast_log;
+    unsigned rep0   = 0;
+    n_rep           = 0; /* the log holds 256 */
     run_ms(now_ms, 3000);
     CHECK_EQ(n_bcast_log - from, 0);
-    CHECK_EQ(csl_broadcasts_queued(), 1);
-    CHECK_EQ(link_stats()->ra_queued, ras);
+    CHECK_EQ(csl_broadcasts_queued(), 2); /* the pair, in place of the other */
+    CHECK_EQ(link_stats()->ra_queued, ras + 1u);
+    struct csl_report dropped;
+    CHECK_EQ(reports_of(7, rep0, &dropped, 1), 1);
+    CHECK_EQ(dropped.outcome, CSL_ABANDONED);
+    CHECK(dropped.final);
+    CHECK_EQ(dropped.air_us, 0);
     link_set_counter_limit(UINT32_MAX);
     run_ms(now_ms, 4000);
-    CHECK_EQ(n_bcast_log - from, 3);
-    CHECK_EQ(bcast_log[from][0], 0x49);
-    CHECK_EQ(bcast_log[from + 1][0], 0x59);
-    CHECK_EQ(bcast_log[from + 2][0], 0x49);
-    CHECK_EQ(mac_open(&pk, bcast_log[from + 2], bcast_log_len[from + 2], body, sizeof body, &b0),
+    CHECK_EQ(n_bcast_log - from, 2);
+    CHECK_EQ(bcast_log[from][0], 0x59);
+    CHECK_EQ(bcast_log[from + 1][0], 0x49);
+    CHECK_EQ(mac_open(&pk, bcast_log[from + 1], bcast_log_len[from + 1], body, sizeof body, &b0),
              MAC_OPEN_OK);
     CHECK_EQ(link_stats()->ra_pairs_queued, pairs + 1);
     link_pair_close();
     run_ms(now_ms, 4000);
 
-    /* A window closes while its d/pair waits for a retry: no new window
-     * opens until that job is gone, so the old d/pair never goes out under
-     * a new window's pairing key (#19 review L3). Without the pairing key
-     * its next attempt fails and drops it, sending nothing. */
+    /* A window closes while its d/pair waits for a retry: the job goes with
+     * the window (#67 L3), so it never goes out after it, and never under a
+     * new window's pairing key (#19 review L3); the next window opens at
+     * once. */
     CHECK(!link_pair_frames_queued());
     CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     run_ms(now_ms, 1500);
@@ -552,12 +562,10 @@ static void test_pairing(uint32_t *now_ms) {
     CHECK(link_pair_frames_queued()); /* in its retry gap */
     link_pair_close();
     unsigned nd = n_data;
-    CHECK(!link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
-    CHECK(!link_pair_active(*now_ms));
-    run_ms(now_ms, 3000);
     CHECK(!link_pair_frames_queued());
-    CHECK_EQ(n_data, nd);
     CHECK_EQ(pair_stats()->dpair_failed, failed + 1);
+    run_ms(now_ms, 3000);
+    CHECK_EQ(n_data, nd);
     CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     link_pair_close();
 
@@ -1653,6 +1661,106 @@ static void test_review65_link(uint32_t *now_ms) {
     sim_airtime_us = 0;
 }
 
+/* #67 M1 (review of 6c58bde): with the hour at 25.5 s, between the 24 s and
+ * the 27 s admission, an advertisement outside pairing goes in the 27 s
+ * class when none has gone yet, when it answers a Router Solicitation, and
+ * once 15 minutes have passed since the last one went; a periodic one
+ * before that waits, is dropped for airtime after 92-104 s, and is queued
+ * again a second later, so it goes as soon as it is overdue. */
+static void test_ra_admission(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX];
+    static const uint8_t rs[]   = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t coap[] = {0x40, 0x01, 0x22, 0x33, 0xB1, 's'};
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 80000, UINT32_MAX);
+    size_t n = uplink_frame(f, 0x31, own, coap, sizeof coap);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_FORWARDED); /* a device heard */
+    link_uplink_pop();
+    sim_csl_airtime_us = 25500000u;
+
+    /* None has gone since the key: the first is overdue. */
+    unsigned b0 = n_bcast;
+    run_ms(now_ms, 3000);
+    CHECK_EQ(n_bcast, b0 + 1u);
+    uint32_t went = *now_ms;
+
+    /* The next periodic one (200-600 s later) waits in the 24 s class until
+     * 15 minutes after the last went; then it goes. */
+    while (*now_ms - went < 899000u) {
+        run_ms(now_ms, 1000);
+        if (n_bcast != b0 + 1u) {
+            break;
+        }
+    }
+    CHECK_EQ(n_bcast, b0 + 1u);
+    CHECK(link_stats()->ra_queued >= 3u); /* queued, dropped for airtime, queued again */
+    run_ms(now_ms, 120000); /* past 900 s, plus a 10 s look and its train */
+    CHECK_EQ(n_bcast, b0 + 2u);
+    went = *now_ms;
+
+    /* A solicitation: answered in the 27 s class at once (after the 10 s
+     * hold-off), well before 15 minutes. */
+    run_ms(now_ms, 30000);
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x72, dev, 0x7201, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 3000);
+    CHECK_EQ(n_bcast, b0 + 3u);
+    CHECK(*now_ms - went < 60000u);
+
+    /* Above 27 s nothing outside pairing goes, solicited or not. */
+    sim_csl_airtime_us = 26500000u;
+    run_ms(now_ms, 12000);
+    n = mac_build_broadcast(&key, f, sizeof f, false, 0x73, dev, 0x7301, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 15000);
+    CHECK_EQ(n_bcast, b0 + 3u);
+    sim_csl_airtime_us = 0;
+    run_ms(now_ms, 15000); /* the next 10 s look admits it */
+    CHECK_EQ(n_bcast, b0 + 4u);
+}
+
+/* #67 L3 (review of 6c58bde): when the window's time runs out, its d/pair
+ * waiting for a retry and an advertisement pair waiting for airtime go with
+ * it: nothing of the window goes on the air after it, and the next window
+ * opens at once. */
+static void test_pair_jobs_end_with_window(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX];
+    static const uint8_t rs[] = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t              rnd[PAIR_RAND_LEN];
+    memset(rnd, 0x5A, sizeof rnd);
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 90000, UINT32_MAX);
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, 20000));
+    run_ms(now_ms, 3000); /* the window's first pair */
+    beacon_to(joiner, 0x41, *now_ms);
+    size_t n = mac_build_broadcast(&pk, f, sizeof f, false, 41, joiner, 61, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    uint32_t dq = link_stats()->dpair_queued;
+    run_ms(now_ms, PAIR_DPAIR_DELAY_MS + 100);
+    CHECK_EQ(link_stats()->dpair_queued, dq + 1u);
+    CHECK(link_pair_frames_queued()); /* the d/pair, no ACK: in its retry gap */
+    /* An advertisement pair held for airtime as well. */
+    sim_csl_airtime_us = 29000000u;
+    n = mac_build_broadcast(&pk, f, sizeof f, false, 42, joiner, 62, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
+    unsigned nd = n_data, nb = n_bcast, held = 0;
+    while (link_pair_active(*now_ms)) {
+        held = csl_pairing_jobs() > held ? csl_pairing_jobs() : held;
+        run_ms(now_ms, 100);
+    }
+    run_ms(now_ms, 1);
+    CHECK(held >= 3u); /* the d/pair and an advertisement pair waited */
+    CHECK(!link_pair_frames_queued());
+    sim_csl_airtime_us = 0;
+    run_ms(now_ms, 20000);
+    CHECK_EQ(n_data, nd);
+    CHECK_EQ(n_bcast, nb);
+    CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, 20000));
+    link_pair_close();
+}
+
 /* S2-2 (#69): each attempt counts under its datagram's kind, with the
  * airtime of its report: a server request and a server answer to a device
  * (told apart by the CoAP code), and the advertisement that answers a
@@ -1894,5 +2002,7 @@ int main(void) {
     test_zone_relay_link(&now_ms);
     test_review65_link(&now_ms);
     test_tx_kinds(&now_ms);
+    test_ra_admission(&now_ms);
+    test_pair_jobs_end_with_window(&now_ms);
     return TEST_REPORT("test_link");
 }
