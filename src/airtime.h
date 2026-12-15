@@ -33,10 +33,13 @@
  * queue (CSL_AIRTIME_RECHECK_US), its attempts unchanged.
  *   - AIRTIME_ADMIT_HIGH_US, 27 s: short trains on a known anchor (server
  *     downlinks, zone answers, z/extui, relay hops), and pairing (the
- *     window's Router Advertisement pairs, d/pair, the Enhanced Beacon);
- *     the link's z/extui and zone relay gates (src/link.c) use it too.
- *   - AIRTIME_ADMIT_LOW_US, 24 s: Router Advertisements outside pairing,
- *     unicast full trains (no anchor yet) and full-train retries.
+ *     window's Router Advertisement pairs, d/pair, the Enhanced Beacon),
+ *     and a Router Advertisement that answers a solicitation or comes 15
+ *     minutes or more after the last one went (CSL_JOB_HIGH, src/link.c
+ *     RA_OVERDUE_MS; #67); the link's z/extui and zone relay gates
+ *     (src/link.c) use it too.
+ *   - AIRTIME_ADMIT_LOW_US, 24 s: other Router Advertisements outside
+ *     pairing, unicast full trains (no anchor yet) and full-train retries.
  *   - AIRTIME_BUDGET_US, 30 s: the driver's hard limit, which the Enhanced
  *     ACK meets alone.
  *

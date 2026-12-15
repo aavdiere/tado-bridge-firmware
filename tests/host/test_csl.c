@@ -883,6 +883,74 @@ static void test_anchor_error(void) {
     CHECK_EQ(reports[1].air_us, 0);
 }
 
+/* #67 (review of 6c58bde): csl_drop_pairing() and csl_drop_plain_broadcasts()
+ * drop queued jobs, end a transaction that has sent nothing yet, and leave
+ * one on the air to finish. */
+static void test_drop_jobs(void) {
+    static struct ccm_key pair;
+    ccm_set_key(&pair, v_key2.p);
+    reset();
+    struct csl_config cfg = {.pan = TEST_PAN, .key = {&key, &pair}, .counter = 5, .counter_limit = UINT32_MAX};
+    memcpy(cfg.own, own, 8);
+    csl_init(&cfg);
+    struct device d, e;
+    add_device(&d, 0xA0, 600000, 0);
+    add_device(&e, 0xB0, 300000, 0);
+    /* Anchors for both, so their next frames wait for a sample. */
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(e.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, 2);
+
+    /* d: a pairing job set up and waiting for its sample, a network one
+     * behind it; e: a pairing job queued; a plain and a pairing broadcast. */
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, CSL_JOB_PAIRING, CSL_KEY_PAIRING));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(e.eui, body, sizeof body, 5, CSL_JOB_PAIRING, CSL_KEY_PAIRING));
+    CHECK(csl_enqueue_broadcast(body, sizeof body, 6, 0, CSL_KEY_NETWORK));
+    unsigned sent0 = n_sent, r0 = n_reports;
+    (void)csl_step(); /* sets one transaction up */
+    CHECK(!csl_idle());
+    CHECK_EQ(n_sent, sent0);
+    CHECK_EQ(csl_pairing_jobs(), 2);
+    CHECK_EQ(csl_drop_pairing(), 2);
+    CHECK_EQ(csl_pairing_jobs(), 0);
+    CHECK_EQ(csl_broadcasts_queued(), 1);
+    CHECK_EQ(csl_drop_plain_broadcasts(), 1);
+    CHECK_EQ(csl_broadcasts_queued(), 0);
+    CHECK_EQ(n_reports, r0 + 3);
+    for (unsigned i = r0; i < n_reports; i++) {
+        CHECK_EQ(reports[i].outcome, CSL_ABANDONED);
+        CHECK(reports[i].final);
+        CHECK_EQ(reports[i].air_us, 0);
+        CHECK(reports[i].id == 3 || reports[i].id == 5 || reports[i].id == 6);
+    }
+    CHECK_EQ(n_sent, sent0);
+    /* The network job of d still goes, and nothing of the dropped ones. */
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 4);
+    CHECK_EQ(reports[r0 + 3].id, 4);
+    CHECK_EQ(reports[r0 + 3].outcome, CSL_DELIVERED);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+
+    /* A pairing broadcast on the air is left to finish. */
+    CHECK(csl_enqueue_broadcast(body, sizeof body, 7, CSL_JOB_PAIRING, CSL_KEY_PAIRING));
+    r0              = n_reports;
+    unsigned sent1  = n_sent;
+    for (unsigned k = 0; k < 100000u && n_sent == sent1; k++) {
+        uint32_t w = csl_step();
+        if (n_sent == sent1) {
+            now_us += w == UINT32_MAX || w == 0u ? 100u : w;
+        }
+    }
+    CHECK(n_sent > sent1); /* its train has started */
+    CHECK(!csl_idle());
+    CHECK_EQ(csl_drop_pairing(), 0);
+    run_until(now_us + 1500000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+}
+
 static void test_pairing_flag(void) {
     reset();
     struct device d;
@@ -2307,6 +2375,7 @@ int main(void) {
     test_two_devices();
     test_drift();
     test_anchor_error();
+    test_drop_jobs();
     test_pairing_flag();
     test_counter_limit();
     test_ra_pair();

@@ -632,6 +632,96 @@ unsigned csl_pairing_jobs(void) {
     return n;
 }
 
+static void nb_pop(struct neighbor *n);
+
+/* A job dropped from outside a transaction (csl_drop_*): its report
+ * carries nothing of the transaction in flight, which may be another
+ * queue's. */
+static void report_dropped(const struct neighbor *n, const struct job *j) {
+    struct csl_report r = {
+        .id      = j->id,
+        .outcome = CSL_ABANDONED,
+        .final   = true,
+        .attempt = j->attempts,
+        .seq     = j->seq,
+    };
+    memcpy(r.dst, n->dst, MAC_EUI_LEN);
+    csl_port_report(&r);
+}
+
+/* Take job idx out of n; prev is the job before it (JOB_NONE: the head). */
+static void nb_unlink(struct neighbor *n, uint8_t prev, uint8_t idx) {
+    if (prev == JOB_NONE) {
+        nb_pop(n);
+        n->air_wait = false; /* a new head: schedule() looks again */
+        return;
+    }
+    g.jobs[prev].next = g.jobs[idx].next;
+    if (n->tail == idx) {
+        n->tail = prev;
+    }
+    n->count--; /* prev stays: the queue is not empty */
+    if (g.jobs[idx].flags & CSL_JOB_PAIRING) {
+        mbedtls_platform_zeroize(g.jobs[idx].body, sizeof g.jobs[idx].body);
+    }
+    g.jobs[idx].next = g.free_head;
+    g.free_head      = idx;
+    g.free_count++;
+}
+
+/* csl.h "Drop queued jobs": the jobs of queues [0, queues) that match()
+ * accepts. */
+static unsigned drop_where(unsigned queues, bool (*match)(const struct job *)) {
+    unsigned dropped = 0;
+    for (unsigned i = 0; i < queues; i++) {
+        struct neighbor *n    = &g.nb[i];
+        uint8_t          prev = JOB_NONE;
+        uint8_t          idx  = n->used ? n->head : JOB_NONE;
+        while (idx != JOB_NONE) {
+            struct job *j    = &g.jobs[idx];
+            uint8_t     next = j->next;
+            bool        mine = prev == JOB_NONE && g.state != ST_IDLE && g.nb_idx == i;
+            if (!match(j) || (mine && g.state != ST_WAIT && g.state != ST_LISTEN)) {
+                prev = idx;
+                idx  = next;
+                continue;
+            }
+            if (mine) {
+                /* Set up, nothing on the air: end it. Its counter stays
+                 * used (csl_take_seq_counter()). */
+                g.state = ST_IDLE;
+                if (j->flags & CSL_JOB_PAIRING) {
+                    mbedtls_platform_zeroize(g.frame, sizeof g.frame);
+                }
+            }
+            if (j->kind == KIND_BROADCAST && (j->flags & CSL_JOB_PAIRING)) {
+                g.pair_credit = false; /* the copy it admitted is going too */
+            }
+            report_dropped(n, j);
+            nb_unlink(n, prev, idx);
+            dropped++;
+            idx = next;
+        }
+    }
+    return dropped;
+}
+
+static bool plain_broadcast(const struct job *j) {
+    return j->kind == KIND_BROADCAST && !(j->flags & CSL_JOB_PAIRING);
+}
+
+static bool pairing_job(const struct job *j) {
+    return (j->flags & CSL_JOB_PAIRING) != 0;
+}
+
+unsigned csl_drop_plain_broadcasts(void) {
+    return drop_where(1u, plain_broadcast); /* queue 0 holds the broadcasts */
+}
+
+unsigned csl_drop_pairing(void) {
+    return drop_where(CSL_NEIGHBORS, pairing_job);
+}
+
 unsigned csl_airtime_waiting(void) {
     unsigned n = 0;
     for (unsigned i = 0; i < CSL_NEIGHBORS; i++) {
@@ -870,8 +960,8 @@ static bool admitted(const struct job *j, uint32_t span_us, bool anchored, uint3
         cost *= 2u; /* its pairing-key copy follows */
         held = 0u;  /* the reserve is its own, from an earlier attempt */
     }
-    bool high =
-        (j->flags & (CSL_JOB_PAIRING | CSL_JOB_PENDING)) || (j->kind == KIND_DATA && anchored);
+    bool     high  = (j->flags & (CSL_JOB_PAIRING | CSL_JOB_PENDING | CSL_JOB_HIGH))
+                     || (j->kind == KIND_DATA && anchored);
     uint32_t limit = high ? AIRTIME_ADMIT_HIGH_US : AIRTIME_ADMIT_LOW_US;
     if (*used == UINT32_MAX) {
         *used = csl_port_airtime_used_us();

@@ -63,7 +63,9 @@
  * A transaction that does not fit waits: its queue is looked at again
  * CSL_AIRTIME_RECHECK_US later, its attempts unchanged, and other queues
  * go on. A job still waiting for airtime CSL_AIRTIME_LIFETIME_US after it
- * was queued is dropped (CSL_NO_AIRTIME, with the rest of its datagram):
+ * was queued is dropped at its next look (CSL_NO_AIRTIME, with the rest of
+ * its datagram; 92-104 s after queueing, as the age is kept in 1.05 s units
+ * and looked at every CSL_AIRTIME_RECHECK_US):
  * RFC 7252 4.8.2 MAX_TRANSMIT_WAIT (93 s), after which the CoAP peer of
  * every datagram we queue (the server, a device's push, a z/extui
  * exchange) has given up on it; a Router Advertisement is due again
@@ -148,6 +150,10 @@ uint32_t csl_counter_limit(void);
  * Advertisement in a pairing window, which another copy under the pairing
  * key follows (freedo docs/PROTOCOL.md:668-672, #19). */
 #define CSL_JOB_PENDING 0x04u
+/* Admitted at AIRTIME_ADMIT_HIGH_US, like pairing and anchored downlinks
+ * (csl.h "Airtime admission"): a Router Advertisement that answers a
+ * solicitation or is overdue (src/link.c; fw-reviewer M1 of 6c58bde, #67). */
+#define CSL_JOB_HIGH 0x08u
 
 /* Free job slots; a fragmented datagram is queued only if all of its
  * fragments fit. */
@@ -177,6 +183,20 @@ bool     csl_room_for_broadcasts(unsigned n);
 
 /* Jobs flagged CSL_JOB_PAIRING still queued, including one in flight. */
 unsigned csl_pairing_jobs(void);
+
+/* Drop queued jobs (#67, review of 6c58bde), each reported CSL_ABANDONED,
+ * final, with no airtime. A job whose transaction is in flight but has put
+ * nothing on the air yet (waiting for its listen, or listening) is ended
+ * and dropped too; one on the air (train or ACK window) is left to finish,
+ * and a retry of it is dropped by the next call. Return the jobs dropped.
+ *   csl_drop_plain_broadcasts(): broadcasts without CSL_JOB_PAIRING (a
+ *     Router Advertisement waiting for airtime, which would hold back a
+ *     pairing window's advertisement pair; the pair's first copy, under
+ *     the network key, serves the members as well).
+ *   csl_drop_pairing(): every CSL_JOB_PAIRING job (d/pair, a window's
+ *     advertisement pair), once the pairing window has closed. */
+unsigned csl_drop_plain_broadcasts(void);
+unsigned csl_drop_pairing(void);
 
 /* Queues whose head job waits for airtime now (the minute log). */
 unsigned csl_airtime_waiting(void);
