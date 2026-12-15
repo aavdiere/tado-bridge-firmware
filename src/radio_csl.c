@@ -295,12 +295,15 @@ bool csl_port_listen_busy(void) {
     lbt_listening        = false;
     enum cca_verdict v   = cca_verdict(&lbt_cca, timebase_us());
     bool             pkt = lbt_busy || gdo0_edges != lbt_edges || on_air_now();
+    /* One cause per busy listen: RSSI first (as before S4), then a packet
+     * (whose listen the task stopped sampling to serve the receiver, so
+     * it has gaps too), then a gap or a failed read alone. */
     if (v == CCA_BUSY_RSSI) {
         COUNT(lbt_rssi_busy);
-    } else if (v != CCA_CLEAR) {
-        COUNT(lbt_gap_busy);
     } else if (pkt) {
         COUNT(lbt_sync_busy);
+    } else if (v != CCA_CLEAR) {
+        COUNT(lbt_gap_busy);
     }
     return pkt || v != CCA_CLEAR;
 }

@@ -589,8 +589,10 @@ void radio_task_run(void) {
         /* A listen runs (#78): sample it densely up to its verdict, then let
          * the coordinator decide and send its first frame at once. A packet
          * starting or ending cuts the spin short (the listen is busy then)
-         * so that the receiver below is served. */
-        while (lbt_listening && hint != 0 && hint != UINT32_MAX && lbt_listen_spin(hint)) {
+         * so that the receiver below is served. A transaction that ended
+         * without its verdict (an overrun) ends the spin too: csl_busy(). */
+        while (lbt_listening && csl_busy() && hint != 0 && hint != UINT32_MAX
+               && lbt_listen_spin(hint)) {
             hint = csl_step();
         }
         TickType_t wait = pdMS_TO_TICKS(100);

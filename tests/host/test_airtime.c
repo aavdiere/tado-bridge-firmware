@@ -185,5 +185,5 @@ int main(void) {
     test_rolling();
     test_wrap();
     test_random();
-    return TEST_REPORT("test_airtime");
+    return TEST_REPORT(TEST_NAME);
 }

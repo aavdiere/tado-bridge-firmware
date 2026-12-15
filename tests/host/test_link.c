@@ -2062,7 +2062,7 @@ static void test_icmp_link(uint32_t *now_ms) {
      * exchange), under the network key. */
     CHECK(link_pair_open(NULL, v_key.p, rnd, *now_ms, PAIR_WINDOW_MS));
     beacon_to(joiner, 0x51, *now_ms);
-    sim_csl_airtime_us = 25500000u;
+    sim_csl_airtime_us = (AIRTIME_ADMIT_LOW_US + AIRTIME_ADMIT_HIGH_US) / 2u; /* 25.5 s */
     n  = mac_build_broadcast(&key, f, sizeof f, false, 0x1B, joiner, 0x900B, p, pl);
     n_data_log = 0;
     nd = 0;
@@ -2526,5 +2526,5 @@ int main(void) {
     test_icmp_link(&now_ms);
     test_ra_before_dpair_link(&now_ms);
     test_ra_unicast(&now_ms); /* last: turns unicast advertisements off */
-    return TEST_REPORT("test_link");
+    return TEST_REPORT(TEST_NAME);
 }
