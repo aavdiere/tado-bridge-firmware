@@ -112,6 +112,7 @@
 #include "rng.h"
 #include "spi1.h"
 #include "timebase.h"
+#include "txkind.h"
 #include "watchdog.h"
 
 #include "FreeRTOS.h"
@@ -171,11 +172,12 @@ struct anchor_err_minute radio_aerr;
  * minute's counters and clears them, so every 60 s figure covers the same
  * 60 s however late its step is written; totals are read when their step runs.
  * One step is at most two lines. Radio task, in quiet(). */
-#define MINUTE_STEPS 9u
+#define MINUTE_STEPS 10u
 _Static_assert((MINUTE_STEPS * MINUTE_SLOT_MS) < 60000u, "the report ends within its minute");
 static struct counters          snap;
 static struct anchor_err_minute snap_aerr; /* S2-1 (#68) */
 static unsigned                 snap_aerr_pos;
+static struct txkind_minute     snap_tx; /* S2-2 (#69) */
 static struct freqoff_report    snap_fr;
 static bool                     snap_rssi_seen;
 static int                      snap_rssi_x2;
@@ -192,6 +194,7 @@ static void minute_begin(TickType_t now) {
     radio_aerr    = (struct anchor_err_minute){0};
     snap_aerr_pos = 0;
     anchor_err_sort(&snap_aerr); /* at most 48 samples */
+    link_tx_minute(&snap_tx);
     minute_slots_begin(&slots, (uint32_t)now, MINUTE_STEPS);
 }
 
@@ -382,6 +385,20 @@ static void minute_step(unsigned step) {
                 LOG("%s", l);
             }
         }
+    }
+    if (step == 9) {
+        /* Transmissions by kind (S2-2, #69). The Enhanced ACKs are charged
+         * when prepared (src/cc110l.c), so the prepared ones count. */
+        static char l1[TXKIND_LINE_MAX + 1u], l2[TXKIND_LINE_MAX + 1u];
+        txkind_lines(&snap_tx,
+                     snap.beacon_sent,
+                     snap.beacon_sent * AIRTIME_FRAME_US(PAIR_BEACON_LEN),
+                     snap.ack_prepared,
+                     snap.ack_prepared * AIRTIME_FRAME_US(MAC_ACK_LEN),
+                     l1,
+                     l2);
+        LOG("%s", l1);
+        LOG("%s", l2);
     }
 }
 

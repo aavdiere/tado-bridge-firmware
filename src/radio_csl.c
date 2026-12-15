@@ -263,7 +263,7 @@ static const char *const outcome_name[] = {
 /* After the fact: the transaction is over when this runs. No address in the
  * log, only the MAC seq and our own datagram id. */
 void csl_port_report(const struct csl_report *r) {
-    link_on_report(r);
+    link_on_report(r); /* transmissions by kind (S2-2, #69) */
     /* The anchor error (S2-1, #68): worked out by the coordinator in this
      * task from the ACK's stamp and phase; nothing on the interrupt's path. */
     if (r->anchor.kind == CSL_AERR_OK) {

@@ -12,6 +12,7 @@
 #include "pair_found.h"
 #include "relay.h"
 #include "txgate.h"
+#include "txkind.h"
 #include "zone.h"
 
 #include "mbedtls/platform_util.h"
@@ -174,6 +175,34 @@ static uint16_t         answer_next_id = ID_ANSWER_FIRST;
 /* Zone relay hops queued and not yet reported final (#65 step 3). */
 static struct zone_hops hops;
 
+/* Transmissions by kind this minute (S2-2, #69, src/txkind.h), from the
+ * coordinator's reports. The kind of a datagram id: a server downlink's
+ * from relay_req (bit id % 256 set: a request), which holds every id
+ * queued since there are fewer jobs than 256 ids; an answer id's from
+ * answer_extui (set: an empty ACK to a z/extui answer, else a zone
+ * answer); a Router Advertisement's from ra_kind, the kind of the one set
+ * queued (no other is queued before it has gone, router_advertisement()).
+ * ra_rs: a Router Solicitation came since the last advertisement was
+ * queued. */
+static struct txkind_minute tx_minute;
+static uint8_t              relay_req[256u / 8u];
+static uint8_t              answer_extui[(ID_ANSWER_LAST - ID_ANSWER_FIRST + 8u) / 8u];
+static uint8_t              ra_kind = TXK_RA_PERIODIC;
+static bool                 ra_rs;
+_Static_assert(CSL_JOB_POOL < 256u, "a server downlink's id bit is its own while it is queued");
+
+static void bit_set(uint8_t *bits, unsigned i, bool on) {
+    if (on) {
+        bits[i / 8u] |= (uint8_t)(1u << (i % 8u));
+    } else {
+        bits[i / 8u] &= (uint8_t)~(1u << (i % 8u));
+    }
+}
+
+static bool bit_get(const uint8_t *bits, unsigned i) {
+    return (bits[i / 8u] >> (i % 8u)) & 1u;
+}
+
 /* The Enhanced Beacon prepared for the last Beacon Request answered (#19,
  * #62: any tado device's in a window), and that request's header. */
 static uint8_t beacon[PAIR_BEACON_LEN], beacon_req[MAC_HDR_LEN];
@@ -193,6 +222,9 @@ void link_init(const uint8_t own_wire[MAC_EUI_LEN]) {
     zone_last_valid = false;
     pair_init();
     beacon_len = 0;
+    tx_minute  = (struct txkind_minute){0};
+    ra_kind    = TXK_RA_PERIODIC;
+    ra_rs      = false;
     link_clear_key();
 }
 
@@ -286,6 +318,7 @@ static bool is_router_solicitation(const uint8_t *pkt, size_t len) {
 
 static void solicit(uint32_t now_ms) {
     stats.rs_seen++;
+    ra_rs        = true;
     uint32_t due = now_ms + RA_SOLICITED_MS;
     if (ra_sent_once && (uint32_t)(now_ms - ra_last_ms) < RA_HOLDOFF_MS) {
         due = ra_last_ms + RA_HOLDOFF_MS;
@@ -357,6 +390,7 @@ extui_ack_send(const uint8_t src[MAC_EUI_LEN], const struct relay_uplink *up, ui
     if (n != 0
         && relay_send_ll(&relay, src, up->dport, up->port, ack, n, answer_next_id)
                == RELAY_DOWN_QUEUED) {
+        bit_set(answer_extui, answer_next_id - ID_ANSWER_FIRST, true);
         answer_id_used();
         stats.extui_acks_queued++;
     } else {
@@ -473,6 +507,7 @@ static void zone_datagram(const struct mac_data *d, const struct relay_uplink *u
         stats.zone_acks_dropped++;
         return;
     }
+    bit_set(answer_extui, id - ID_ANSWER_FIRST, false);
     answer_id_used();
     zone_last.verdict   = ZONE_QUEUED;
     zone_last.answer_id = id;
@@ -777,6 +812,8 @@ static void router_advertisement(uint32_t now_ms, uint32_t rnd) {
     }
     if (ok) {
         stats.ra_queued++;
+        ra_kind      = pairing ? TXK_RA_PAIR : ra_rs ? TXK_RA_SOLICITED : TXK_RA_PERIODIC;
+        ra_rs        = false;
         ra_last_ms   = now_ms;
         ra_sent_once = true;
     } else {
@@ -863,6 +900,17 @@ bool link_extui_log(char *out, size_t cap) {
     return extui_log_next(out, cap);
 }
 
+/* A server downlink that is a CoAP request (code 0.01-0.31), as
+ * relay_downlink() tells them apart. */
+static bool server_request(const uint8_t *msg, size_t len) {
+    struct relay_frame f;
+    if (!relay_frame_parse(msg, len, &f) || f.coap_len < 2u) {
+        return false;
+    }
+    uint8_t code = f.coap[1];
+    return (code >> 5) == 0 && code != 0;
+}
+
 void link_poll(uint32_t now_ms, uint32_t rnd) {
     link_ms = now_ms;
     size_t n;
@@ -870,9 +918,11 @@ void link_poll(uint32_t now_ms, uint32_t rnd) {
         if (!link_ready()) {
             stats.down_refused++;
         } else {
+            uint16_t id = relay.next_id; /* the id relay_downlink() takes if it queues */
             switch (relay_downlink(&relay, down_msg, n)) {
                 case RELAY_DOWN_QUEUED:
                     stats.down_queued++;
+                    bit_set(relay_req, id % 256u, server_request(down_msg, n));
                     break;
                 case RELAY_DOWN_QUEUE_FULL:
                     /* Keep it for a later pass, when jobs have finished. Its
@@ -903,7 +953,35 @@ advertise:
     }
 }
 
+enum txkind link_tx_kind(uint16_t id) {
+    if (id <= RELAY_ID_LAST) {
+        return bit_get(relay_req, id % 256u) ? TXK_SRV_REQ : TXK_SRV_ANS;
+    }
+    if (id >= ID_HOP_FIRST && id <= ID_HOP_LAST) {
+        return TXK_ZONE_RELAY;
+    }
+    if (id >= ID_EXTUI_FIRST && id <= ID_EXTUI_LAST) {
+        return TXK_EXTUI;
+    }
+    if (id >= ID_ANSWER_FIRST && id <= ID_ANSWER_LAST) {
+        return bit_get(answer_extui, id - ID_ANSWER_FIRST) ? TXK_EXTUI : TXK_ZONE_ANS;
+    }
+    if (id == ID_DPAIR) {
+        return TXK_DPAIR;
+    }
+    if (id == ID_RA) {
+        return (enum txkind)ra_kind;
+    }
+    return TXK_OTHER;
+}
+
+void link_tx_minute(struct txkind_minute *out) {
+    *out      = tx_minute;
+    tx_minute = (struct txkind_minute){0};
+}
+
 void link_on_report(const struct csl_report *r) {
+    txkind_add(&tx_minute, link_tx_kind(r->id), r->attempt, r->air_us);
     /* The window's datagram in flight, whichever exchange it belongs to
      * (pair_dpair_done() checks its destination). */
     if (r->id == ID_DPAIR && r->final) {

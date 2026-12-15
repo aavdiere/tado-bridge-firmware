@@ -119,10 +119,12 @@ static uint8_t        ack_frame[MAC_ACK_LEN];
 static bool           ack_due;
 /* Every report, for the trains of d/pair (#42). */
 static struct csl_report rep_log[256];
+static enum txkind       rep_kind[256]; /* its kind when it was reported (S2-2) */
 static unsigned          n_rep;
 
 void csl_port_report(const struct csl_report *r) {
     if (n_rep < 256) {
+        rep_kind[n_rep] = link_tx_kind(r->id);
         rep_log[n_rep++] = *r;
     }
     link_on_report(r);
@@ -1651,6 +1653,58 @@ static void test_review65_link(uint32_t *now_ms) {
     sim_airtime_us = 0;
 }
 
+/* S2-2 (#69): each attempt counts under its datagram's kind, with the
+ * airtime of its report: a server request and a server answer to a device
+ * (told apart by the CoAP code), and the advertisement that answers a
+ * Router Solicitation. */
+static void test_tx_kinds(uint32_t *now_ms) {
+    static uint8_t       f[MAC_FRAME_MAX], msg[RELAY_MSG_MAX];
+    static const uint8_t rs[]  = {0x7B, 0x3B, 58, 0x02, 133, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t req[] = {0x40, 0x03, 0x12, 0x40, 0xB1, 's'}; /* CON PUT */
+    static const uint8_t ans[] = {0x60, 0x44, 0x12, 0x41};            /* ACK 2.04 */
+    link_init(own);
+    sim_pan = MAC_PAN_TADO;
+    link_set_key(sim_pan, v_key.p, 70000, UINT32_MAX);
+    struct txkind_minute mn;
+    link_tx_minute(&mn); /* the minute so far */
+    auto_ack    = dev;
+    n_rep       = 0; /* the log holds 256 */
+    unsigned r0 = 0;
+    CHECK(link_downlink_put(msg, downlink_msg(msg, req, sizeof req)));
+    CHECK(link_downlink_put(msg, downlink_msg(msg, ans, sizeof ans)));
+    run_ms(now_ms, 5000);
+    size_t n = mac_build_broadcast(&key, f, sizeof f, false, 0x71, dev, 0x7001, rs, sizeof rs);
+    CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_BROADCAST);
+    run_ms(now_ms, 12000); /* past the 10 s hold-off after an advertisement */
+    link_tx_minute(&mn);
+
+    unsigned want_n[TXK_COUNT]   = {0};
+    uint32_t want_air[TXK_COUNT] = {0}, all = 0;
+    for (unsigned i = r0; i < n_rep; i++) {
+        if (rep_log[i].air_us != 0) {
+            enum txkind k = rep_kind[i];
+            want_n[k]++;
+            want_air[k] += rep_log[i].air_us;
+            all += rep_log[i].air_us;
+        }
+    }
+    CHECK_EQ(mn.n[TXK_SRV_REQ], 1);
+    CHECK_EQ(mn.n[TXK_SRV_ANS], 1);
+    CHECK_EQ(mn.n[TXK_RA_SOLICITED], 1);
+    CHECK(mn.n[TXK_RA_PERIODIC] <= 1); /* the first after the key, if a device was heard */
+    CHECK_EQ(mn.n[TXK_OTHER], 0);
+    CHECK_EQ(mn.retry_n, 0);
+    CHECK(all > 0);
+    for (unsigned k = 0; k < TXK_COUNT; k++) {
+        CHECK_EQ(mn.n[k], want_n[k]);
+        CHECK_EQ(mn.air_us[k], want_air[k]);
+    }
+    link_tx_minute(&mn); /* taken: cleared */
+    CHECK_EQ(mn.n[TXK_SRV_REQ], 0);
+    CHECK_EQ(mn.air_us[TXK_RA_SOLICITED], 0);
+    auto_ack = NULL;
+}
+
 static void test_from_network(void) {
     static const bool want[LINK_RX_COUNT] = {
         [LINK_RX_BAD_CRC]       = false,
@@ -1839,5 +1893,6 @@ int main(void) {
     test_extui_link(&now_ms);
     test_zone_relay_link(&now_ms);
     test_review65_link(&now_ms);
+    test_tx_kinds(&now_ms);
     return TEST_REPORT("test_link");
 }

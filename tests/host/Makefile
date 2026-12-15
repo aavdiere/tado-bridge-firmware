@@ -24,7 +24,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
          test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
-         test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt test_anchor_err
+         test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt test_anchor_err test_txkind
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -32,7 +32,7 @@ test_lowpan_SRCS := lowpan.c mac.c ccm.c
 test_txgate_SRCS := txgate.c mac.c ccm.c
 test_csl_SRCS := csl.c txgate.c mac.c ccm.c
 test_relay_SRCS := relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
-test_link_SRCS := link.c zone.c extui.c members.c pair.c pair_found.c pair_remote.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
+test_link_SRCS := link.c txkind.c zone.c extui.c members.c pair.c pair_found.c pair_remote.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
 # The zone plane (#65): the decision whether a device's context-0 push gets
 # the bridge's empty 2.04, the answer's bytes against freedo's
 # BuildContextAck, and the log line.
@@ -159,6 +159,8 @@ test_link_ch26_SRCS := $(test_link_SRCS)
 test_link_ch26_CH := 26
 # S2-1 (#68): the anchor error's minute summary and its lines.
 test_anchor_err_SRCS := anchor_err.c
+# S2-2 (#69): transmissions by kind and their lines.
+test_txkind_SRCS := txkind.c
 # A channel-26 build needs a pairing target, the one device it may send
 # unicast to (src/txgate.h rule 6): the _ch26 programs get the stand-in
 # provision.h of provision/peer/ (a made-up target), as the firmware gets

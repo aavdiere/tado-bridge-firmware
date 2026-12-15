@@ -15,6 +15,7 @@
 #include "csl.h"
 #include "mac.h"
 #include "pair.h"
+#include "txkind.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -126,6 +127,11 @@ const struct zone_note *link_zone_note(void);
 
 /* Radio task: every report of the coordinator (csl_port_report()). */
 void link_on_report(const struct csl_report *r);
+
+/* S2-2 (#69, src/txkind.h): the kind of a datagram id of ours, and the
+ * minute's transmissions by kind, taken and cleared. */
+enum txkind link_tx_kind(uint16_t id);
+void        link_tx_minute(struct txkind_minute *out);
 
 /* Radio task: the next line of the z/extui exchanges' log (#65 step 2,
  * src/extui.h), the text after "extui: "; false if none waits. Called
