@@ -6,7 +6,7 @@ Tags: **[V]** measured on hardware, **[D]** documented in a cited source, **[I]*
 
 ## Owner acceptance (2026-12-15)
 
-The owner accepted this plan in advance on 2026-12-15, including its decision items, and asked for a strict compliance bar: the higher airtime budget applies only as far as EN 300 220 polite spectrum access really permits it for this hardware and network; where a requirement cannot be met, the compliant fallback is the choice. The owner added: **build the polite access function in full even if a requirement cannot be met; enable the higher budget by default only if compliant, otherwise behind a build option, default off (the compliant 30 s per hour), which the owner can switch on himself.** The decisions that follow from this are listed in "Decisions" at the end; each is the recommended choice, taken as decided.
+The owner accepted this plan in advance on 2026-12-15, including its decision items, and asked for a strict compliance bar: the higher airtime budget applies only as far as EN 300 220 polite spectrum access really permits it for this hardware and network; where a requirement cannot be met, the compliant fallback is the choice. The owner added: **build the polite access function in full even if a requirement cannot be met; enable the higher budget by default only if compliant, otherwise behind a build option, default off (the compliant 30 s per hour), which the owner can switch on themselves.** The decisions that follow from this are listed in "Decisions" at the end; each is the recommended choice, taken as decided.
 
 ## Summary
 
@@ -122,7 +122,7 @@ Built in full, host-tested; what costs delivery runs only in PSA mode.
 - A channel-26 build cannot select it (`_Static_assert`, like `TXGATE_NET_ON_PROTECTED`); the protected-channel rule does not change.
 - The boot banner names the mode, and the minute log prints: listens, busy by RSSI and by sync, deferrals, ACKs refused for Toff, ACKs refused for CCA, trains capped, airtime used against the mode's budget.
 
-**Default rule.** `RADIO_PSA` stays default 0 unless every gate G1-G9 is closed with **[V]** bench evidence, or by a cited document where the bench cannot measure. G2 and G8 cannot be closed by measurement on this bench, so **the expected result is default 0**: the owner switches it on himself (`make RADIO_PSA=1`). Every PSA image is radio-transmit code and needs a `fw-reviewer` "safe to flash" verdict (`CLAUDE.md`, bench permission).
+**Default rule.** `RADIO_PSA` stays default 0 unless every gate G1-G9 is closed with **[V]** bench evidence, or by a cited document where the bench cannot measure. G2 and G8 cannot be closed by measurement on this bench, so **the expected result is default 0**: the owner switches it on themselves (`make RADIO_PSA=1`). Every PSA image is radio-transmit code and needs a `fw-reviewer` "safe to flash" verdict (`CLAUDE.md`, bench permission).
 
 ### Resulting allowed airtime
 
@@ -217,7 +217,7 @@ Milestone proposal: **"Airtime: polite access and traffic cuts"**. Stage 1 belon
 
 Taken as decided with the plan's acceptance; each is the recommended choice.
 
-1. **PSA behind `RADIO_PSA`, default 0.** Built in full; the default image keeps the 1 % budget (30/27/24 s). Default 1 only when S5-2 finds every gate closed. The owner may build `RADIO_PSA=1` himself.
+1. **PSA behind `RADIO_PSA`, default 0.** Built in full; the default image keeps the 1 % budget (30/27/24 s). Default 1 only when S5-2 finds every gate closed. The owner may build `RADIO_PSA=1` themselves.
 2. **Strict reading of EN 300 220 in PSA mode:** Toff_min 100 ms after every transmission, ACKs included; Ton_max 1 s for a train with its frame (the 4 s dialogue limit is not used); CCA before the Enhanced ACK; trains charged by span.
 3. **PSA budget 90 s hard, 84 s and 75 s admission.**
 4. **CCA threshold:** -85 dBm in 1 % mode (as now), -88 dBm in PSA mode.
