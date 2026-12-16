@@ -14,9 +14,10 @@
  *   1: polite spectrum access (V3.3.1 4.6, Table 18; EN 300 220-1 V3.1.1
  *      5.21, Table 48): 90 s per rolling hour, trains charged by the time
  *      they hold the channel, at least PSA_TOFF_US between two of our
- *      transmissions (Enhanced ACKs included), at most PSA_TON_US per
- *      transmission, a listen before the Enhanced ACK, and the listen
- *      threshold PSA_CCA_BUSY_DBM. Not the default: the plan's gates G2,
+ *      transmissions (an Enhanced ACK included, unless it continues a
+ *      dialogue, PSA_TON_DLG_US), at most PSA_TON_US per transmission, a
+ *      listen before the Enhanced ACK, and the listen threshold
+ *      PSA_CCA_BUSY_DBM. Not the default: the plan's gates G2,
  *      G6 and G8 cannot be closed on this bench (docs/polite-access-plan.md
  *      "Gaps"), so the owner switches it on himself.
  * A channel-26 build cannot select 1: the protected channel's rules do not
@@ -55,7 +56,24 @@ _Static_assert(!(RADIO_PSA && TXGATE_NET_ON_PROTECTED),
  * the declared values (docs/radio-runtime.md "Polite spectrum access
  * declarations"):
  *   PSA_TOFF_US: Toff_min, 100 ms after every transmission of ours before
- *     the next one (G4). Gate in PSA mode; counted in both.
+ *     the next one (G4), and after a dialogue (below) before the next
+ *     transmission that is not part of it. Gate in PSA mode; counted in
+ *     both.
+ *   PSA_TON_DLG_US: Ton_max of a "dialogue or polling sequence", 4 s
+ *     (V3.3.1 Table 18; EN 300 220-1 V3.1.1 Table 48; V2.4.1 9.2.5.1 b,
+ *     "multiple transmissions and acknowledgements"), whose Toff comes
+ *     "after a transmission or a communication dialogue" (V2.4.1 9.2.1.1).
+ *     Owner decision 2026-12-16 (dialogue reading, docs/README.md "Project
+ *     decisions"): an Enhanced ACK of ours may go within Toff when it
+ *     continues a dialogue with the device it answers: our last
+ *     transmission was to that same device (our Data frame or its train,
+ *     or our ACK to it), it ended less than PSA_TOFF_US before, and the
+ *     dialogue, from the start of its first frame (ours or the device's)
+ *     to the end of this ACK, stays within PSA_TON_DLG_US
+ *     (src/cc110l.c cc110l_ack_prepare()). Every other transmission keeps
+ *     PSA_TOFF_US after our last one, dialogue ACK included. V3.3.1 does
+ *     not define "dialogue"; a lab could take the strict reading
+ *     (docs/polite-access-plan.md, Decisions item 2).
  *   PSA_TON_US: Ton_max, 1 s per transmission, the driver's hard limit
  *     (G5); the coordinator plans its trains to PSA_TON_PLAN_US.
  *   PSA_TDISREGARD_US: Tdisregard (EN 300 220-1 V3.1.1 3.1, 5.4.1): two
@@ -66,6 +84,7 @@ _Static_assert(!(RADIO_PSA && TXGATE_NET_ON_PROTECTED),
  *     transmission, charged by its span in PSA mode (G7). In 1 % mode the
  *     charge stays per frame. */
 #define PSA_TOFF_US       100000u
+#define PSA_TON_DLG_US    4000000u
 #define PSA_TON_US        1000000u
 #define PSA_TON_PLAN_US   990000u
 #define PSA_TDISREGARD_US 5000u
@@ -80,5 +99,6 @@ _Static_assert(!(RADIO_PSA && TXGATE_NET_ON_PROTECTED),
 #define PSA_SETUP_US 200u
 _Static_assert(PSA_TDISREGARD_US < PSA_TOFF_US && PSA_TON_PLAN_US < PSA_TON_US,
                "a gap is either inside a transmission or an off-time");
+_Static_assert(PSA_TON_US < PSA_TON_DLG_US, "a dialogue holds more than one transmission");
 
 #endif

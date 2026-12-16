@@ -55,11 +55,11 @@
  *     access build, RADIO_PSA=1, src/psa.h). Every frame is charged here,
  *     before it is keyed: an Enhanced ACK when it is prepared, any other
  *     frame in tx_begin();
- *   - in a RADIO_PSA build: at least PSA_TOFF_US since our last
- *     transmission ended, unless the frame continues a transmission (less
- *     than PSA_TDISREGARD_US after our last frame, a wake-up train) that
- *     stays within PSA_TON_US; and a listen right before the Enhanced ACK
- *     (cc110l_ack_fire_from_isr()).
+ *   - in a RADIO_PSA build: PSA_TOFF_US since our last transmission ended,
+ *     unless the frame continues a transmission (< PSA_TDISREGARD_US after
+ *     our last frame, a train) within PSA_TON_US, or is an Enhanced ACK in
+ *     a dialogue (cc110l_ack_prepare(), PSA_TON_DLG_US); a listen before
+ *     the Enhanced ACK (cc110l_ack_fire_from_isr()).
  * The bytes that go into the TX FIFO are the driver's own copy of the
  * approved frame. */
 #include "cc110l.h"
@@ -799,6 +799,33 @@ static void tx_wipe(void) {
     mbedtls_platform_zeroize(tx.buf, sizeof tx.buf);
 }
 
+#if RADIO_PSA
+/* The dialogue our last transmission belongs to (src/psa.h PSA_TON_DLG_US,
+ * owner decision 2026-12-16). Task context only: written by tx_begin()
+ * after its STX and by cc110l_ack_prepare(); the interrupt never reads it.
+ *   dlg_valid: our last transmission was to one device, dlg_peer: our
+ *     unicast Data frame (the last frame of a train) or an Enhanced ACK,
+ *     both with that device's EUI-64 at bytes 3-10 (src/mac.h). A
+ *     broadcast, a wake-up frame without its Data frame, or a beacon
+ *     belong to no dialogue.
+ *   dlg_start_us: a time no later than the start of the dialogue's first
+ *     frame, ours (its stamp, just before the STX) or the device's.
+ * Holds for the last emission whenever that ended less than PSA_TOFF_US
+ * ago, the only time it is read: every frame the task sends rewrites it;
+ * an ACK prepared outside a dialogue rewrites it, and if that ACK is then
+ * not sent, the last emission is one that ended PSA_TOFF_US or more ago,
+ * so nothing reads it until the next emission rewrites it again.
+ * ack_toff_why: what Toff did to the last cc110l_ack_prepare(). */
+static bool                 dlg_valid;
+static uint8_t              dlg_peer[MAC_EUI_LEN];
+static uint32_t             dlg_start_us;
+static enum cc110l_ack_toff ack_toff_why;
+
+enum cc110l_ack_toff cc110l_ack_toff(void) {
+    return ack_toff_why;
+}
+#endif
+
 /* The polite access rules for a frame of len bytes about to start at now
  * (src/psa.h, G4, G5, G7): CC_TX_OK and *extra_us, the gap since our last
  * frame to be charged with it (a continued transmission), or why not.
@@ -952,6 +979,21 @@ tx_begin(const uint8_t *frame, size_t len, const uint8_t *answered, unsigned fla
     if (!cont) {
         trans_start_us = tx_start_us;
     }
+#if RADIO_PSA
+    /* The dialogue (dlg_valid): a unicast Data frame opens one with its
+     * destination, from the start of its transmission (a train's first
+     * wake-up). A new transmission of the task always starts PSA_TOFF_US
+     * or more after our last one (psa_check()), so it never continues an
+     * earlier dialogue. Anything else belongs to none. */
+    {
+        enum mac_class k = mac_classify(tx.buf + 1, len);
+        dlg_valid        = k == MAC_DATA || k == MAC_DATA_PENDING;
+        if (dlg_valid) {
+            memcpy(dlg_peer, tx.buf + 1 + 3, MAC_EUI_LEN);
+            dlg_start_us = trans_start_us;
+        }
+    }
+#endif
     sent_recent = true;
     return CC_TX_OK;
 }
@@ -1038,6 +1080,15 @@ void cc110l_tx_abort(void) {
     tx_wipe();
 }
 
+#if RADIO_PSA
+/* From cc110l_ack_prepare() to the end of the ACK it prepares, at most: the
+ * interrupt sends it only while the read-back before the prepare is at
+ * most ACK_VERIFY_MAX_US old, its listen ends by ACK_CCA_DEADLINE_US (600
+ * us, below) with about 70 us of SPI to the STX, then the ACK's airtime
+ * (ramp included). 1 ms covers the listen and the SPI. */
+#define ACK_DLG_TAIL_US (ACK_VERIFY_MAX_US + 1000u + AIRTIME_FRAME_US(MAC_ACK_LEN))
+#endif
+
 enum cc110l_tx_result cc110l_ack_prepare(const uint8_t a[MAC_ACK_LEN],
                                          const uint8_t answered[MAC_HDR_LEN]) {
     if (!RADIO_TX_ALLOWED) {
@@ -1060,23 +1111,59 @@ enum cc110l_tx_result cc110l_ack_prepare(const uint8_t a[MAC_ACK_LEN],
         return CC_TX_REFUSED;
     }
 #if RADIO_PSA
-    /* An Enhanced ACK is a transmission of its own (src/psa.h): refused
-     * less than PSA_TOFF_US after our last one ended (G4; the device sends
-     * its frame again). The caller runs this with the GDO interrupts
+    /* An Enhanced ACK is a transmission of its own (src/psa.h): less than
+     * PSA_TOFF_US after our last one ended (G4) it goes only if it
+     * continues a dialogue with the device it answers (dlg_valid, owner
+     * decision 2026-12-16): our last transmission was to that device (the
+     * gate has just checked that the ACK's destination, bytes 3-10, is the
+     * answered frame's source), and the dialogue ends within
+     * PSA_TON_DLG_US of its start, the ACK's end bounded by
+     * ACK_DLG_TAIL_US from now. Otherwise refused, and the device sends
+     * its frame again. The caller runs this with the GDO interrupts
      * masked: the stamp is stable. Nothing can be sent between here and
      * the interrupt's STX but this ACK (tx_begin() cancels it), so the gap
-     * only grows. In 1 % mode the radio task counts such ACKs instead,
-     * before its critical section (src/radio_rx.c ack_consider()). */
+     * only grows. A few compares and one 8-byte memcmp, task context: the
+     * interrupt's path to the STX is unchanged. In 1 % mode the radio task
+     * counts such ACKs instead, before its critical section
+     * (src/radio_rx.c ack_consider()). */
+    bool in_dlg  = false;
+    ack_toff_why = CC_ACK_TOFF_NONE;
     if (sent_recent) {
-        struct emission e = last_emission();
-        if (cc110l_tx_expected() || gap_since(&e, timebase_us()) < PSA_TOFF_US) {
+        struct emission e   = last_emission();
+        uint32_t        now = timebase_us();
+        if (cc110l_tx_expected()) {
+            ack_toff_why = CC_ACK_TOFF_OTHER; /* ours on the air: no frame can be arriving */
             return CC_TX_TOFF;
+        }
+        if (gap_since(&e, now) < PSA_TOFF_US) {
+            if (!dlg_valid || memcmp(dlg_peer, a + 3, MAC_EUI_LEN) != 0) {
+                ack_toff_why = CC_ACK_TOFF_OTHER;
+                return CC_TX_TOFF;
+            }
+            if ((uint32_t)(now - dlg_start_us) > PSA_TON_DLG_US - ACK_DLG_TAIL_US) {
+                ack_toff_why = CC_ACK_TOFF_LONG;
+                return CC_TX_TOFF;
+            }
+            in_dlg = true;
         }
     }
 #endif
     if (!airtime_charge(&air, timebase_us(), AIRTIME_FRAME_US(MAC_ACK_LEN))) {
         return CC_TX_DUTY;
     }
+#if RADIO_PSA
+    /* Outside a dialogue this ACK opens one, with the device's frame: that
+     * frame is still arriving (src/radio_rx.c ack_consider()), so it began
+     * less than a longest frame's airtime ago (the length byte is at most
+     * 255; PKTLEN allows 128). */
+    if (in_dlg) {
+        ack_toff_why = CC_ACK_TOFF_DIALOGUE;
+    } else {
+        dlg_valid = true;
+        memcpy(dlg_peer, a + 3, MAC_EUI_LEN);
+        dlg_start_us = timebase_us() - AIRTIME_FRAME_US(255u);
+    }
+#endif
     ack.buf[0] = MAC_ACK_LEN;
     memcpy(ack.buf + 1, a, MAC_ACK_LEN);
     ack.verified_us = verified_us;
@@ -1183,6 +1270,8 @@ static bool rx_back_from_isr(void) {
 #define ACK_CCA_DEADLINE_US 600u
 _Static_assert(ACK_CCA_LISTEN_US >= CCA_MIN_US + 60u,
                "the CCA interval with one RSSI update to spare");
+_Static_assert(ACK_CCA_DEADLINE_US + 100u <= 1000u,
+               "ACK_DLG_TAIL_US: the listen and the SPI to the STX within 1 ms");
 
 /* One RSSI reading from the interrupt, stable as cc110l_read_status_stable()
  * (two equal reads, at most 5; cc110l.txt:1436-1441). */

@@ -1299,40 +1299,76 @@ static uint64_t emit_sum, emit_max;
 
 /* PSA builds (src/psa.h): every STX keeps the polite access rules, by the
  * driver's own stamp (tx_start_us, just before the STX) and the airtime
- * charge as each frame's end. A frame less than PSA_TDISREGARD_US after a
- * frame of the task continues its transmission, which stays within
- * PSA_TON_US; anything else, an Enhanced ACK always, starts PSA_TOFF_US or
- * more after the last end. */
+ * charge as each frame's end. A frame of the task less than
+ * PSA_TDISREGARD_US after a frame of the task continues its transmission,
+ * which stays within PSA_TON_US. An Enhanced ACK less than PSA_TOFF_US
+ * after our last end must continue a dialogue (owner decision 2026-12-16):
+ * our last transmission was to the device it answers, and from the
+ * dialogue's start to the ACK's end at most PSA_TON_DLG_US. Anything else
+ * starts PSA_TOFF_US or more after the last end. This model keeps its own
+ * dialogue: a unicast Data frame of ours opens one with its destination
+ * from its transmission's start; an ACK outside a dialogue opens one with
+ * its destination from the start of the frame it answers (the test's
+ * frame: at most its airtime before the prepare, while the driver takes a
+ * 255-byte frame's, so this model's dialogue is the shorter one); anything
+ * else belongs to none. */
 static bool     psa_any, psa_prev_ack;
 static uint32_t psa_prev_end, psa_trans_start;
-static unsigned psa_cont, psa_new;
+static unsigned psa_cont, psa_new, psa_dlg;
+static bool     psa_peer_ok;
+static uint8_t  psa_peer[MAC_EUI_LEN];
+static uint32_t psa_dlg_start;
 
-static void psa_rules(size_t len, bool is_ack) {
+/* f: the frame sent; for an ACK, prep_us: when it was prepared, and
+ * answered_len: the length of the frame it answers. */
+static void psa_rules(const uint8_t *f, size_t len, bool is_ack, uint32_t prep_us, size_t answered_len) {
     uint32_t start = tx_start_us, end = start + AIRTIME_FRAME_US(len);
+    bool     in_dlg = false;
     if (psa_any) {
         /* Negative in this model, where a frame leaves the chip with no
          * time passing (model_air()): then a continuation as well. */
         int32_t gap = (int32_t)(start - psa_prev_end);
-        if (gap < (int32_t)PSA_TDISREGARD_US) {
-            CHECK(!is_ack && !psa_prev_ack);
+        if (!is_ack && gap < (int32_t)PSA_TDISREGARD_US) {
+            CHECK(!psa_prev_ack);
             CHECK(end - psa_trans_start <= PSA_TON_US);
             psa_cont++;
-        } else {
-            CHECK(gap >= (int32_t)PSA_TOFF_US);
+        } else if (gap >= (int32_t)PSA_TOFF_US) {
             psa_trans_start = start;
             psa_new++;
+        } else {
+            /* Within Toff: only an ACK that continues a dialogue. */
+            CHECK(is_ack);
+            CHECK(psa_peer_ok && memcmp(psa_peer, f + 3, MAC_EUI_LEN) == 0);
+            CHECK(end - psa_dlg_start <= PSA_TON_DLG_US);
+            psa_trans_start = start;
+            in_dlg          = true;
+            psa_dlg++;
         }
     } else {
         psa_trans_start = start;
+    }
+    if (is_ack) {
+        if (!in_dlg) {
+            psa_dlg_start = prep_us - AIRTIME_FRAME_US(answered_len);
+        }
+        psa_peer_ok = true;
+        memcpy(psa_peer, f + 3, MAC_EUI_LEN);
+    } else {
+        enum mac_class k = mac_classify(f, len);
+        psa_peer_ok      = k == MAC_DATA || k == MAC_DATA_PENDING;
+        if (psa_peer_ok) {
+            memcpy(psa_peer, f + 3, MAC_EUI_LEN);
+            psa_dlg_start = psa_trans_start;
+        }
     }
     psa_any      = true;
     psa_prev_ack = is_ack;
     psa_prev_end = end;
 }
 
-static void emitted(size_t len, bool is_ack) {
+static void emitted(const uint8_t *f, size_t len, bool is_ack, uint32_t prep_us, size_t answered_len) {
     if (RADIO_PSA) {
-        psa_rules(len, is_ack);
+        psa_rules(f, len, is_ack, prep_us, answered_len);
     }
     while (emit_n && model_now_us - emit[emit_head].t >= 3600000000ull) {
         emit_sum -= emit[emit_head].cost;
@@ -1370,7 +1406,7 @@ static unsigned train_burst(void) {
             return r == CC_TX_DUTY;
         }
         CHECK(on_plan && !busy);
-        emitted(sizeof w, false);
+        emitted(w, sizeof w, false, 0, 0);
         model_air(300);
         if (chip.st != M_RX) {
             return 0;
@@ -1443,18 +1479,22 @@ static void test_random(void) {
                 CHECK(!started || (legit && on_plan && !busy));
                 duty += r == CC_TX_DUTY;
                 if (started) {
-                    emitted(n, false);
+                    emitted(f, n, false, 0, 0);
                 }
                 break;
             }
             case 5:
             case 6: { /* an Enhanced ACK: verify, prepare, and the interrupt */
-                bool to_us = rnd() % 2u;
-                CHECK(data_frame(up, to_us ? own : another, device, 5) > 0);
-                mac_build_enh_ack(ackf, up[2], device, to_us || rnd() % 2u ? own : another, 0);
-                bool verify   = rnd() % 4u != 0 && (cc110l_tx_verify_channel)();
-                bool on_plan  = chip_on_test_channel();
-                bool prepared = cc110l_ack_prepare(ackf, up) == CC_TX_OK;
+                /* From the device, or (PSA dialogues) from another device. */
+                bool           to_us = rnd() % 2u;
+                const uint8_t *from  = rnd() % 4u ? device : another;
+                size_t         un    = data_frame(up, to_us ? own : another, from, 5);
+                CHECK(un > 0);
+                mac_build_enh_ack(ackf, up[2], from, to_us || rnd() % 2u ? own : another, 0);
+                bool     verify   = rnd() % 4u != 0 && (cc110l_tx_verify_channel)();
+                bool     on_plan  = chip_on_test_channel();
+                uint32_t prep_us  = timebase_us();
+                bool     prepared = cc110l_ack_prepare(ackf, up) == CC_TX_OK;
                 CHECK(!prepared || (to_us && verify && on_plan));
                 if (rnd() % 4u == 0) {
                     pass_time(rnd() % 100000u);
@@ -1462,7 +1502,7 @@ static void test_random(void) {
                 started = cc110l_ack_fire_from_isr() == CC_ACK_SENT;
                 CHECK(!started || prepared);
                 if (started) {
-                    emitted(MAC_ACK_LEN, true);
+                    emitted(ackf, MAC_ACK_LEN, true, prep_us, un);
                 }
                 break;
             }
@@ -1511,10 +1551,12 @@ static void test_random(void) {
 #if RADIO_PSA
     /* Toff keeps most frames out; the rules held for every one that went,
      * within trains and between transmissions. */
-    CHECK(psa_cont > 1000 && psa_new > 100);
-    printf("test_cc110l random (PSA): %u frames continued a transmission, %u started one\n",
+    CHECK(psa_cont > 1000 && psa_new > 100 && psa_dlg > 100);
+    printf("test_cc110l random (PSA): %u frames continued a transmission, %u started one, %u "
+           "ACKs continued a dialogue\n",
            psa_cont,
-           psa_new);
+           psa_new,
+           psa_dlg);
 #else
     CHECK(duty > 1000);                       /* the budget ran out, more than once */
     CHECK(emit_max > AIRTIME_BUDGET_US - 1000000u); /* and was used up to its end */
@@ -1706,6 +1748,209 @@ static void test_psa_rules(void) {
     check_clean();
 }
 
+/* Dialogues (src/psa.h PSA_TON_DLG_US, owner decision 2026-12-16): within
+ * Toff a PSA build sends an Enhanced ACK only if it continues a dialogue
+ * with the device it answers, up to 4 s from the dialogue's start; Toff
+ * after the dialogue still holds back every other transmission. A 1 %
+ * build sends every one of these ACKs (Toff is only counted there). */
+#if RADIO_PSA
+#define DLG_EXPECT(r_psa, why_psa)                                     \
+    do {                                                               \
+        CHECK((cc110l_tx_verify_channel)());                           \
+        CHECK_EQ(cc110l_ack_prepare(ackf, up), (r_psa));               \
+        CHECK_EQ(cc110l_ack_toff(), (why_psa));                        \
+    } while (0)
+#else
+#define DLG_EXPECT(r_psa, why_psa)                                     \
+    do {                                                               \
+        CHECK((cc110l_tx_verify_channel)());                           \
+        CHECK_EQ(cc110l_ack_prepare(ackf, up), CC_TX_OK);              \
+    } while (0)
+#endif
+/* The prepared ACK goes out (the interrupt, its listen in a PSA build). */
+static void dlg_fire(void) {
+    if (chip.stx_count >= MODEL_MAX_STX) {
+        check_chip();
+        chip.stx_count = 0; /* the model logs 64 at a time */
+    }
+    CHECK_EQ(cc110l_ack_fire_from_isr(), CC_ACK_SENT);
+    model_air(300);
+}
+
+/* ACKs to the device every step_us from now until one is refused (PSA) or
+ * 400 have gone (1 %); returns the time of the refused prepare, and the
+ * end of the last ACK sent in *last_end. */
+static uint32_t dlg_chain(const uint8_t *ackf, const uint8_t *up, uint32_t step_us, uint32_t *last_end) {
+    for (unsigned i = 0; i < 400u; i++) {
+        delay_us(step_us);
+        uint32_t              t = timebase_us();
+        CHECK((cc110l_tx_verify_channel)());
+        enum cc110l_tx_result r = cc110l_ack_prepare(ackf, up);
+        if (r != CC_TX_OK) {
+            CHECK(RADIO_PSA);
+            CHECK_EQ(r, CC_TX_TOFF);
+#if RADIO_PSA
+            CHECK_EQ(cc110l_ack_toff(), CC_ACK_TOFF_LONG);
+#endif
+            return t;
+        }
+#if RADIO_PSA
+        CHECK_EQ(cc110l_ack_toff(), CC_ACK_TOFF_DIALOGUE);
+#endif
+        dlg_fire();
+        *last_end = tx_start_us + AIRTIME_FRAME_US(MAC_ACK_LEN);
+    }
+    CHECK(!RADIO_PSA);
+    return timebase_us();
+}
+
+static void test_dialogue(void) {
+    uint8_t w[MAC_WAKE_LEN], dn[MAC_FRAME_MAX], ra[MAC_FRAME_MAX];
+    uint8_t ackf[MAC_ACK_LEN], up[MAC_FRAME_MAX], ack2[MAC_ACK_LEN], up2[MAC_FRAME_MAX];
+    wake_frame(w);
+    size_t dnn = data_frame(dn, device, own, 20); /* ours to the device */
+    CHECK(dnn > 0);
+    size_t ran = mac_build_broadcast(&key, ra, sizeof ra, false, 3, own, 1, w, sizeof w);
+    CHECK(ran > 0);
+    CHECK(data_frame(up, own, device, 10) > 0);   /* the device to us */
+    CHECK(data_frame(up2, own, another, 10) > 0); /* another device to us */
+    CHECK(mac_ack_for_data(ackf, up, own, 0));
+    CHECK(mac_ack_for_data(ack2, up2, own, 0));
+    model_init();
+    wait_minutes(62);
+    uint32_t last_end = 0;
+
+    /* Our Data frame opens a dialogue; the device answers 30 ms after it:
+     * its ACK goes within Toff. */
+    CHECK_EQ((cc110l_tx_start)(dn, dnn, 0), CC_TX_OK);
+    finish_frame();
+    delay_us(30000u);
+    DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_DIALOGUE);
+    dlg_fire();
+    /* Another device 30 ms later: not its dialogue, refused within Toff. */
+    delay_us(30000u);
+    CHECK((cc110l_tx_verify_channel)());
+    CHECK_EQ(cc110l_ack_prepare(ack2, up2), RADIO_PSA ? CC_TX_TOFF : CC_TX_OK);
+#if RADIO_PSA
+    CHECK_EQ(cc110l_ack_toff(), CC_ACK_TOFF_OTHER);
+#else
+    dlg_fire();
+#endif
+    if (!RADIO_PSA) {
+        toff_pass(); /* the 1 % build sent it: back to the device's dialogue */
+        CHECK_EQ((cc110l_tx_start)(dn, dnn, 0), CC_TX_OK);
+        finish_frame();
+    }
+    /* The device again 30 ms later: still its dialogue (our last
+     * transmission is the ACK to it). */
+    delay_us(30000u);
+    DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_DIALOGUE);
+    dlg_fire();
+    uint32_t dlg_end = tx_start_us + AIRTIME_FRAME_US(MAC_ACK_LEN);
+    /* Toff after the dialogue: no new frame of the task (a train's first
+     * wake-up, an advertisement) until PSA_TOFF_US after its last end. */
+    delay_us(30000u);
+    CHECK_EQ((cc110l_tx_start)(w, sizeof w, 0), RADIO_PSA ? CC_TX_TOFF : CC_TX_OK);
+    if (RADIO_PSA) {
+        CHECK(cc110l_toff_left_us() > 60000u);
+        CHECK_EQ((cc110l_tx_start)(ra, ran, 0), CC_TX_TOFF);
+        toff_pass();
+        CHECK((uint32_t)(timebase_us() - dlg_end) >= PSA_TOFF_US);
+        CHECK_EQ((cc110l_tx_start)(w, sizeof w, 0), CC_TX_OK);
+    }
+    finish_frame();
+
+    /* A wake-up frame alone (a train cut before its Data frame) and a
+     * broadcast belong to no dialogue: the device's ACK within Toff is
+     * refused. */
+    delay_us(30000u);
+    DLG_EXPECT(CC_TX_TOFF, CC_ACK_TOFF_OTHER);
+    if (!RADIO_PSA) {
+        dlg_fire();
+    }
+    toff_pass();
+    CHECK_EQ((cc110l_tx_start)(ra, ran, 0), CC_TX_OK);
+    finish_frame();
+    delay_us(30000u);
+    DLG_EXPECT(CC_TX_TOFF, CC_ACK_TOFF_OTHER);
+    if (!RADIO_PSA) {
+        dlg_fire();
+    }
+
+    /* A dialogue the device opens (our ACK after Toff), then its frames 20
+     * ms apart: ACKed until the dialogue would pass 4 s from the start of
+     * the device's first frame, taken as a 255-byte frame's airtime before
+     * the prepare, with the ACK's end up to ACK_DLG_TAIL_US after its
+     * prepare. So the refusal comes within one step after
+     * PSA_TON_DLG_US - ACK_DLG_TAIL_US - AIRTIME_FRAME_US(255), give or
+     * take the read-back's SPI time before each prepare. */
+    toff_pass();
+    uint32_t t_open = timebase_us();
+    DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_NONE);
+    dlg_fire();
+    uint32_t t_ref = dlg_chain(ackf, up, 20000u, &last_end);
+    if (RADIO_PSA) {
+#if RADIO_PSA
+        uint32_t x = PSA_TON_DLG_US - ACK_DLG_TAIL_US - AIRTIME_FRAME_US(255u);
+        CHECK(t_ref - t_open > x - 200u);
+        CHECK(t_ref - t_open <= x + 20000u + 200u);
+#endif
+        CHECK(last_end - t_open <= PSA_TON_DLG_US);
+        /* Its repeat 10 ms later: still within Toff of our last ACK (about
+         * 83 ms), still over 4 s. Once Toff has passed, a new dialogue. */
+        delay_us(10000u);
+        DLG_EXPECT(CC_TX_TOFF, CC_ACK_TOFF_LONG);
+        toff_pass();
+        DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_NONE);
+        dlg_fire();
+        delay_us(50000u);
+        DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_DIALOGUE);
+        dlg_fire();
+    }
+
+    /* A dialogue our train opens: counted from the train's first wake-up
+     * (0.5 s of train before the Data frame), so the ACKs stop 0.5 s
+     * sooner after the Data frame: within one step after
+     * PSA_TON_DLG_US - ACK_DLG_TAIL_US from the first wake-up. */
+    toff_pass();
+    CHECK_EQ((cc110l_tx_start)(w, sizeof w, 0), CC_TX_OK);
+    uint32_t train0 = tx_start_us;
+    finish_frame();
+    for (unsigned i = 1; i < 124u; i++) {
+        delay_us((uint32_t)(train0 + 4050u * i - timebase_us()));
+        if (chip.stx_count >= MODEL_MAX_STX) {
+            check_chip();
+            chip.stx_count = 0;
+        }
+        CHECK_EQ((cc110l_tx_start)(w, sizeof w, 0), CC_TX_OK);
+        finish_frame();
+    }
+    delay_us(1000u);
+    CHECK_EQ((cc110l_tx_start)(dn, dnn, 0), CC_TX_OK); /* continues the train */
+    finish_frame();
+    t_ref = dlg_chain(ackf, up, 20000u, &last_end);
+    if (RADIO_PSA) {
+#if RADIO_PSA
+        uint32_t x = PSA_TON_DLG_US - ACK_DLG_TAIL_US;
+        CHECK(t_ref - train0 > x - 200u);
+        CHECK(t_ref - train0 <= x + 20000u + 200u);
+#endif
+        CHECK(last_end - train0 <= PSA_TON_DLG_US);
+    }
+    (void)t_ref; /* a 1 % build looks at none of it */
+
+    /* An ACK prepared outside a dialogue and never sent changes nothing:
+     * our last transmission is still the one before. */
+    toff_pass();
+    CHECK((cc110l_tx_verify_channel)());
+    CHECK_EQ(cc110l_ack_prepare(ack2, up2), CC_TX_OK);
+    cc110l_ack_cancel();
+    CHECK_EQ(cc110l_toff_left_us(), 0);
+    DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_NONE);
+    dlg_fire();
+    check_clean();
+}
+
 /* The listen before the Enhanced ACK (#83, G6): PSA builds wait
  * ACK_CCA_SETTLE_US for a valid RSSI, then read it for ACK_CCA_LISTEN_US;
  * busy or past the deadline, nothing is sent and the chip keeps receiving.
@@ -1814,6 +2059,7 @@ int main(void) {
     test_duty();
     test_final_cca();
     test_psa_rules();
+    test_dialogue();
     test_ack_listen();
     test_random();
     return TEST_REPORT(TEST_NAME);

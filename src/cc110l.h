@@ -291,9 +291,24 @@ enum cc110l_tx_result cc110l_tx_start_cca(const uint8_t *frame, size_t len, unsi
  *   cc110l_close_starts(): since boot, frames that started a new
  *     transmission less than PSA_TOFF_US after the end of the one before
  *     (G4 data, 1 % mode; a PSA build refuses them, CC_TX_TOFF). In a PSA
- *     build cc110l_ack_prepare() also refuses an ACK then (CC_TX_TOFF). */
+ *     build cc110l_ack_prepare() also refuses an ACK then (CC_TX_TOFF),
+ *     unless it continues a dialogue (src/psa.h PSA_TON_DLG_US).
+ *   cc110l_ack_toff() (PSA builds): what Toff did to the last
+ *     cc110l_ack_prepare(); CC_ACK_TOFF_DIALOGUE only with CC_TX_OK, LONG
+ *     and OTHER only with CC_TX_TOFF. */
 uint32_t cc110l_toff_left_us(void);
 uint32_t cc110l_close_starts(void);
+#if RADIO_PSA
+enum cc110l_ack_toff {
+    CC_ACK_TOFF_NONE,     /* not within PSA_TOFF_US of our last transmission's end */
+    CC_ACK_TOFF_DIALOGUE, /* within it, continues a dialogue with the device: allowed */
+    CC_ACK_TOFF_LONG,     /* within it, the dialogue would pass PSA_TON_DLG_US: refused */
+    CC_ACK_TOFF_OTHER,    /* within it, our last transmission was not to this device
+                           * (another device, a broadcast, a beacon, a train cut before
+                           * its Data frame), or is still on the air: refused */
+};
+enum cc110l_ack_toff cc110l_ack_toff(void);
+#endif
 
 /* The same for a frame that answers a received one, which the transmit
  * gate needs to see: the Enhanced Beacon answering a Beacon Request
