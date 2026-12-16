@@ -112,6 +112,9 @@ void exti0_isr(void) {
         cc110l_ack_cancel();
         gdo_edge_from_isr(NOTE_SYNC);
     } else {
+        /* Late by the GDO2 interrupt's run if GDO2 rose first (src/cc110l.c
+         * "Listen before the Enhanced ACK": up to about 0.56 ms in a PSA
+         * build, for a frame we ACK). */
         gdo0_fall_us = timebase_us();
         gdo_edge_from_isr(NOTE_GDO0);
     }

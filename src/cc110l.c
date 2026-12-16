@@ -1159,8 +1159,17 @@ static bool rx_back_from_isr(void) {
  * the radio task, the net task and the ENC28J60 interrupt (EXTI2, same
  * priority) wait that long; no interrupt above priority 5 is enabled
  * (src/radio_rx.c, src/enc28j60.c). The GDO0 end-of-frame interrupt
- * (EXTI0, same priority, lower number) runs before this one when both are
- * pending, so the frame's end stamp is not delayed. */
+ * (EXTI0, same priority, position 6 against EXTI1's 7, rm0383.txt:
+ * 10799-10800) runs first when both are pending, so the frame's end stamp
+ * (gdo0_fall_us) is on time when GDO0 falls no later than GDO2 rises.
+ * The datasheet does not give the order of the two edges at a packet's
+ * end (cc110l.txt:2916-2919). If GDO2 rises first, this interrupt is
+ * already running when GDO0 falls, and EXTI0, same priority, cannot
+ * preempt it: the stamp comes up to about 0.56 ms late (0.07 ms in a 1 %
+ * build). Only a frame we ACK pays it, a Data frame to us
+ * (mac_ack_for_data()): its stamp feeds no anchor (only a device's
+ * Enhanced ACK places one, src/link.c) and no beacon (a Beacon Request
+ * is not acknowledged) [I]. Not measured. */
 #define ACK_CCA_SETTLE_US   250u
 #define ACK_CCA_LISTEN_US   240u
 #define ACK_CCA_DEADLINE_US 600u
