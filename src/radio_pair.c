@@ -77,15 +77,19 @@
  * as the window says.
  * In a polite spectrum access build (RADIO_PSA, src/psa.h, #78, #81) the
  * spin is a dense listen as well: no beacon less than PSA_TOFF_US after our
- * last transmission, and from BEACON_CCA_SETTLE_US after the request's end
- * (its RSSI frozen until then: cc110l.txt:2485-2488, src/cc110l.c "Listen
- * before the Enhanced ACK") the RSSI is sampled at most BEACON_SAMPLE_US
- * apart up to the last sample (src/cca.h), so about 3.2 ms of the channel
- * are seen. The 1 % build keeps the spin as it was (its beacon timing is
- * unchanged). */
+ * last transmission, and from PAIR_BEACON_CCA_SETTLE_US after the request's
+ * end (its RSSI frozen until then: cc110l.txt:2485-2488, src/cc110l.c
+ * "Listen before the Enhanced ACK") the RSSI is sampled at most
+ * PAIR_BEACON_SAMPLE_US apart up to the last sample (src/cca.h), so about
+ * 3.2 ms of the channel are seen. A task that reaches the spin less than
+ * CCA_MIN_US before PAIR_BEACON_TX_AT_US (held off by flash work, say)
+ * listens for less than that: the verdict is busy (CCA_BUSY_SHORT), no
+ * beacon, and the device asks again 8 s later. The spin is not stretched
+ * to make up the 160 us: the beacon's moment stays where it is. The 1 %
+ * build keeps the spin as it was (its beacon timing is unchanged). */
 #if RADIO_PSA
-#define BEACON_CCA_SETTLE_US 500u
-#define BEACON_SAMPLE_US     40u
+_Static_assert(PAIR_BEACON_TX_AT_US - PAIR_BEACON_CCA_SETTLE_US >= 10u * CCA_MIN_US,
+               "a beacon listen on time is far longer than the minimum CCA interval");
 #endif
 void beacon_answer(uint32_t fall_us, bool own_end) {
     size_t         len      = 0;
@@ -118,7 +122,7 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
         }
         uint32_t left = PAIR_BEACON_TX_AT_US - el;
 #if RADIO_PSA
-        if (el >= BEACON_CCA_SETTLE_US) {
+        if (el >= PAIR_BEACON_CCA_SETTLE_US) {
             uint8_t raw = 0;
             bool    ok  = cc110l_read_status_stable(CC_RSSI, &raw);
             if (!cca_on) {
@@ -131,7 +135,7 @@ void beacon_answer(uint32_t fall_us, bool own_end) {
                 break;
             }
         }
-        delay_us(left > BEACON_SAMPLE_US ? BEACON_SAMPLE_US : left);
+        delay_us(left > PAIR_BEACON_SAMPLE_US ? PAIR_BEACON_SAMPLE_US : left);
 #else
         delay_us(left > 100u ? 100u : left);
 #endif

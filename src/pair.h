@@ -162,6 +162,13 @@
 #define PAIR_BEACON_QUIET_US     15000u
 #define PAIR_BEACON_START_MIN_US 2400u
 #define PAIR_BEACON_START_MAX_US 7400u
+/* Polite spectrum access builds only (src/radio_pair.c beacon_answer()):
+ * the dense listen before the beacon samples the RSSI from this long after
+ * the request's end, at most every PAIR_BEACON_SAMPLE_US plus a read, up to
+ * PAIR_BEACON_TX_AT_US. Here so that the host test (tests/host/test_cca.c)
+ * models the spin with the firmware's values. */
+#define PAIR_BEACON_CCA_SETTLE_US 500u
+#define PAIR_BEACON_SAMPLE_US     40u
 
 /* "tado pairing key" (tanoclo/docs/rf_protocol.md:162-163, docs/pairing.md:79;
  * freedo tado/build_resources.go:20): public, shared by every tado device. */

@@ -23,6 +23,10 @@
  *     listen's start, or its verdict, further than that from the nearest
  *     sample, or no sample at all: the listen did not see the whole
  *     interval, so it does not count as clear;
+ *   CCA_BUSY_SHORT: the verdict less than CCA_MIN_US after the listen's
+ *     start: too short to count as a CCA interval, however quiet (a
+ *     coordinator listen begun late, at its train's start, or a beacon
+ *     listen whose task arrived close to the beacon's moment);
  *   CCA_CLEAR. */
 #ifndef CCA_H
 #define CCA_H
@@ -36,7 +40,14 @@
  * us cannot pass a carrier that is on for the rest). */
 #define CCA_GAP_MAX_US 100u
 
-enum cca_verdict { CCA_CLEAR, CCA_BUSY_RSSI, CCA_BUSY_GAP, CCA_BUSY_READ };
+/* Shortest listen that counts: the minimum CCA interval of EN 300 220-2
+ * V3.3.1 Table 18 and EN 300 220-1 V3.1.1 Table 48, 160 us
+ * (docs/polite-access-plan.md:45). Every listen of ours is planned longer
+ * (coordinator 3.968 ms, Enhanced ACK 240 us, Enhanced Beacon about
+ * 3.2 ms); this catches one that started late. */
+#define CCA_MIN_US 160u
+
+enum cca_verdict { CCA_CLEAR, CCA_BUSY_RSSI, CCA_BUSY_GAP, CCA_BUSY_SHORT, CCA_BUSY_READ };
 
 struct cca {
     uint32_t begin_us, last_us;

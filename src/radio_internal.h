@@ -57,12 +57,13 @@ struct counters {
     uint32_t lbt_rssi_busy;     /* listens found busy by RSSI */
     /* Polite access (stage S4, src/psa.h): listens; found busy by a packet
      * (sync word, a frame arriving or ours on the air), by a gap in the
-     * samples or a failed read (src/cca.h), or at the last sample before
+     * samples or a failed read (src/cca.h), by a listen shorter than
+     * CCA_MIN_US (begun late, src/radio_csl.c), or at the last sample before
      * the first frame (CC_TX_CCA); frames the driver refused for Toff or
      * Ton (PSA builds); Enhanced ACKs not prepared because our last
      * transmission ended less than PSA_TOFF_US before (PSA: refused; 1 %
      * mode: counted only, G4 data). */
-    uint32_t lbt_listens, lbt_sync_busy, lbt_gap_busy, lbt_final_busy;
+    uint32_t lbt_listens, lbt_sync_busy, lbt_gap_busy, lbt_short_busy, lbt_final_busy;
     uint32_t tx_toff, tx_ton, ack_toff;
     /* Enhanced Beacons (#19): sent, and not sent because the request's end
      * was not seen live, the channel was busy, it was too late, the window

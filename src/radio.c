@@ -290,12 +290,14 @@ static void minute_step(unsigned step) {
         {
             char r[12];
             LOG("link: 60 s: listens %lu, busy by rssi %lu (threshold %d dBm), by packet %lu, by "
-                "gap %lu, at the last sample %lu; deferred %lu; highest listen rssi %s%s",
+                "gap %lu, short %lu, at the last sample %lu; deferred %lu; highest listen rssi "
+                "%s%s",
                 (unsigned long)snap.lbt_listens,
                 (unsigned long)snap.lbt_rssi_busy,
                 LBT_RSSI_BUSY_DBM,
                 (unsigned long)snap.lbt_sync_busy,
                 (unsigned long)snap.lbt_gap_busy,
+                (unsigned long)snap.lbt_short_busy,
                 (unsigned long)snap.lbt_final_busy,
                 (unsigned long)(csl_stats()->deferrals - snap_deferrals),
                 snap_rssi_seen ? half_db(r, sizeof r, snap_rssi_x2) : "none",

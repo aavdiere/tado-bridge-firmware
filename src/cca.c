@@ -43,5 +43,8 @@ enum cca_verdict cca_verdict(const struct cca *c, uint32_t now_us) {
     if (c->samples == 0 || c->max_gap_us > CCA_GAP_MAX_US || now_us - c->last_us > CCA_GAP_MAX_US) {
         return CCA_BUSY_GAP;
     }
+    if (now_us - c->begin_us < CCA_MIN_US) {
+        return CCA_BUSY_SHORT;
+    }
     return CCA_CLEAR;
 }

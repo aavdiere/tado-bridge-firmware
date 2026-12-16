@@ -223,11 +223,17 @@ uint32_t csl_port_airtime_used_us(void) {
  *     driver would refuse every frame anyway; it reads them again for each);
  *   - the RSSI (src/cca.h) was at or above LBT_RSSI_BUSY_DBM at any
  *     sample, or the samples left a gap of more than CCA_GAP_MAX_US, or a
- *     read failed. The radio task samples the whole listen: the loop spins
- *     in lbt_listen_spin(), at most LBT_SAMPLE_US apart, from the listen's
- *     start to its verdict, and the first frame follows the verdict in the
- *     same csl_step() with one more sample in the driver right before its
- *     STX (cc110l_tx_start_cca(), about 50 us before it [I]).
+ *     read failed;
+ *   - the listen lasted less than CCA_MIN_US (160 us): csl_step() reached
+ *     ST_WAIT late, at or close to the train's start (the task held off,
+ *     the spin's hint about 0), so the verdict came right after the
+ *     listen's first sample. Counted as "short"; the transaction ends as
+ *     any busy listen (deferral, no attempt).
+ * The radio task samples the whole listen: the loop spins in
+ * lbt_listen_spin(), at most LBT_SAMPLE_US apart, from the listen's start
+ * to its verdict, and the first frame follows the verdict in the same
+ * csl_step() with one more sample in the driver right before its STX
+ * (cc110l_tx_start_cca(), about 50 us before it [I]).
  * Sync words show tado frames; the RSSI also shows other users of the band,
  * which the sync words miss (bench-radio.md: LoRaWAN-like bursts on
  * neighbouring channels). In RX the RSSI register updates continuously, about
@@ -236,6 +242,8 @@ uint32_t csl_port_airtime_used_us(void) {
  * Statistics: the minute log (src/radio.c). */
 #define LBT_SAMPLE_US 40u
 _Static_assert(LBT_SAMPLE_US + 30u < CCA_GAP_MAX_US, "a stable RSSI read fits between samples");
+_Static_assert(CSL_LBT_LISTEN_US >= 10u * CCA_MIN_US,
+               "a listen on time is far longer than the minimum");
 
 static uint32_t   lbt_edges;
 static bool       lbt_busy;
@@ -297,11 +305,14 @@ bool csl_port_listen_busy(void) {
     bool             pkt = lbt_busy || gdo0_edges != lbt_edges || on_air_now();
     /* One cause per busy listen: RSSI first (as before S4), then a packet
      * (whose listen the task stopped sampling to serve the receiver, so
-     * it has gaps too), then a gap or a failed read alone. */
+     * it has gaps too), then a listen too short, then a gap or a failed
+     * read alone. */
     if (v == CCA_BUSY_RSSI) {
         COUNT(lbt_rssi_busy);
     } else if (pkt) {
         COUNT(lbt_sync_busy);
+    } else if (v == CCA_BUSY_SHORT) {
+        COUNT(lbt_short_busy);
     } else if (v != CCA_CLEAR) {
         COUNT(lbt_gap_busy);
     }

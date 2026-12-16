@@ -1164,7 +1164,8 @@ static bool rx_back_from_isr(void) {
 #define ACK_CCA_SETTLE_US   250u
 #define ACK_CCA_LISTEN_US   240u
 #define ACK_CCA_DEADLINE_US 600u
-_Static_assert(ACK_CCA_LISTEN_US >= 160u + 60u, "the CCA interval with one RSSI update to spare");
+_Static_assert(ACK_CCA_LISTEN_US >= CCA_MIN_US + 60u,
+               "the CCA interval with one RSSI update to spare");
 
 /* One RSSI reading from the interrupt, stable as cc110l_read_status_stable()
  * (two equal reads, at most 5; cc110l.txt:1436-1441). */
