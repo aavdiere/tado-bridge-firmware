@@ -306,14 +306,17 @@ static void minute_step(unsigned step) {
         }
         /* Polite access (src/psa.h): what Toff, Ton and the ACK's listen
          * cost (PSA builds), and how often a transmission came within
-         * 100 ms of the one before (both modes, G4 data). */
+         * 100 ms of the one before (both modes, G4 data). Two lines in PSA
+         * builds: one line holds 189 characters (src/log.c), and with
+         * 7-digit totals one line would take 217. */
 #if RADIO_PSA
         LOG("link: 60 s: polite access: acks refused for toff %lu, frames refused toff %lu ton "
-            "%lu; totals: acks not sent after their listen %lu (late %lu), listens moved for "
-            "toff %lu, trains capped %lu",
+            "%lu",
             (unsigned long)snap.ack_toff,
             (unsigned long)snap.tx_toff,
-            (unsigned long)snap.tx_ton,
+            (unsigned long)snap.tx_ton);
+        LOG("link: totals: polite access: acks not sent after their listen %lu (late %lu), "
+            "listens moved for toff %lu, trains capped %lu",
             (unsigned long)acks_cca_busy,
             (unsigned long)acks_cca_late,
             (unsigned long)csl_stats()->toff_waits,

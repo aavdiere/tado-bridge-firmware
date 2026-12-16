@@ -738,7 +738,7 @@ What a declaration for EN 300 220 polite spectrum access would state for a `RADI
 
 ### Log
 
-Minute log, both modes: `link: 60 s: listens N, busy by rssi N (threshold -85 dBm), by packet N, by gap N, short N, at the last sample N; deferred N; highest listen rssi ...` (`src/radio.c:292`). 1 % builds: `link: 60 s: within 100 ms of our last transmission: acks N; totals: frames that started a transmission N` (G4 data: how often PSA would refuse, `src/radio.c:320`). PSA builds: `link: 60 s: polite access: acks refused for toff N, frames refused toff N ton N; totals: acks not sent after their listen N (late N), listens moved for toff N, trains capped N` (`src/radio.c:309`). The airtime line prints the mode's budget (`... of 90000 ms`).
+Minute log, both modes: `link: 60 s: listens N, busy by rssi N (threshold -85 dBm), by packet N, by gap N, short N, at the last sample N; deferred N; highest listen rssi ...` (`src/radio.c:292`). 1 % builds: `link: 60 s: within 100 ms of our last transmission: acks N; totals: frames that started a transmission N` (G4 data: how often PSA would refuse, `src/radio.c:320`). PSA builds, two lines since the review of `d4da8be` (L1: one line holds 189 characters, `src/log.c:34`, and with 7-digit totals the single line took 217): `link: 60 s: polite access: acks refused for toff N, frames refused toff N ton N` and `link: totals: polite access: acks not sent after their listen N (late N), listens moved for toff N, trains capped N` (`src/radio.c:313-322`; 97 and 139 characters with 7-digit counts). The listen line above takes 176 characters with 4-digit counts per minute. The airtime line prints the mode's budget (`... of 90000 ms`).
 
 ### Host tests
 
