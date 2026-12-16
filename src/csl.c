@@ -47,6 +47,11 @@
  * - The short train's guard is worked out in src/csl_guard.h (S3-1); its
  *   values are freedo's, 40 ms plus 30 ppm of the anchor's age (a 10 ms
  *   floor was tried in fa9331f and dropped).
+ * - Wake train phase (#91): a train on an anchor starts up to one wake-up
+ *   frame earlier, so that the device's predicted sample lands where the
+ *   bench saw it taken (src/csl_steer.h), and the prediction follows each
+ *   device's clock drift, estimated from its anchor errors. freedo starts
+ *   the train at the anchor's sample less the guard.
  * - Polite access (docs/polite-access-plan.md stage S4): a busy listen is
  *   deferred at random (csl.h CSL_DEFER_*), the first frame follows the
  *   listen's verdict in the same step with the listen's last sample
@@ -56,6 +61,7 @@
 #include "csl.h"
 
 #include "airtime.h"
+#include "csl_steer.h"
 #include "txgate.h"
 
 #include "mbedtls/platform_util.h"
@@ -119,6 +125,9 @@ struct anchor {
 };
 _Static_assert(sizeof(struct anchor) == 32u, "the seq history fits the anchor's padding");
 
+_Static_assert(CSL_STEER_FRAME_US == CSL_WAKE_AIR_US, "the step's frame is a wake-up frame");
+_Static_assert(MAC_WAKE_LEN == 12u, "src/csl_steer.h counts a 12-byte wake-up frame");
+
 enum state { ST_IDLE, ST_WAIT, ST_LISTEN, ST_WAKE, ST_ACK };
 
 static const uint8_t bcast_dst[MAC_EUI_LEN] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -136,6 +145,9 @@ static struct {
     struct neighbor nb[CSL_NEIGHBORS];
     uint8_t         cursor;
     struct anchor   anchors[CSL_ANCHORS];
+    /* Each anchor entry's clock drift (#91, src/csl_steer.h), by index:
+     * apart from struct anchor, whose 32 bytes it would make 40. */
+    struct csl_drift drift[CSL_ANCHORS];
     /* A pairing window's advertisement with Frame Pending has started: its
      * pairing-key copy, behind it in the broadcast queue, was admitted with
      * it (csl.h "Airtime admission"). */
@@ -232,10 +244,16 @@ static struct anchor *dev_evict(void) {
 /* csl_anchor_store(); returns dev's entry. */
 static struct anchor *anchor_put(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us) {
     struct anchor *a = dev_find(dev);
+    /* No anchor before: the drift estimate (#91) starts afresh, also when
+     * the entry was another device's. */
+    bool fresh = !a || a->misses >= CSL_ANCHOR_MISSES;
     if (!a) {
         a = dev_evict();
         memset(a->seqs, 0, sizeof a->seqs); /* another device's */
         anchor_bind(a, dev);
+    }
+    if (fresh) {
+        csl_drift_reset(&g.drift[a - g.anchors]);
     }
     memcpy(a->dev, dev, MAC_EUI_LEN);
     /* A stamp from the future or more than a period old is a missed edge. */
@@ -323,12 +341,47 @@ static uint32_t anchor_guard(const struct anchor *a, uint64_t sample_us, bool wi
     return csl_guard_us(sample_us > a->refresh_us ? sample_us - a->refresh_us : 0u, wide);
 }
 
-/* The first sample that leaves its whole guard after `from`. A closer one
- * would get a train that starts late; the job waits one more period. The
- * periods since the anchor's sample are counted in 32 bits while that
- * sample is less than 71 minutes back (as above, M1). */
-static uint64_t
-anchor_next_sample(const struct anchor *a, uint64_t from, bool wide, uint32_t *guard_us) {
+/* The wake window of a train on anchor a around its sample (S3-1 guard,
+ * #91 phase): csl_steer_window() (src/csl_steer.h) with the device's
+ * predicted drift since the anchor's refresh. cap: the longest window
+ * (CSL_PSA_SPAN_MAX_US in a PSA build, G5; UINT32_MAX: none); a cut one
+ * never starts before the uncut one would, so a sample that schedule()
+ * found with the uncut window is found by start() as well. */
+struct window {
+    uint64_t start, end;
+    uint32_t shift;
+    bool     capped, drift; /* drift: a drift estimate went into the prediction */
+};
+
+_Static_assert(CSL_GUARD_MAX_US * 2u + CSL_STEER_STEP_US < INT32_MAX, "the window is 32-bit");
+
+/* False if the window would start before `from` (or before time 0). */
+static bool anchor_window(const struct anchor *a,
+                          uint64_t             sample,
+                          uint32_t             guard,
+                          uint32_t             cap,
+                          uint64_t             from,
+                          struct window       *w) {
+    const struct csl_drift *d = &g.drift[a - g.anchors];
+    int32_t drift = csl_drift_offset_us(d, sample > a->refresh_us ? sample - a->refresh_us : 0u);
+    struct csl_steer_window sw = csl_steer_window(guard, drift, cap);
+    if (sample < from + sw.lead_us) {
+        return false;
+    }
+    w->start  = sample - sw.lead_us;
+    w->end    = w->start + sw.span_us;
+    w->shift  = sw.shift;
+    w->capped = sw.capped;
+    w->drift  = d->weight_s != 0u;
+    return true;
+}
+
+/* The first sample whose window (above) starts at or after `from`. A
+ * closer one would get a train that starts late; the job waits one more
+ * period. The periods since the anchor's sample are counted in 32 bits
+ * while that sample is less than 71 minutes back (as above, M1). */
+static uint64_t anchor_next_sample(
+    const struct anchor *a, uint64_t from, bool wide, uint32_t cap, struct window *w) {
     uint64_t sample   = a->sample_us;
     uint64_t earliest = from + CSL_SAMPLE_GUARD_US;
     if (sample < earliest) {
@@ -337,14 +390,12 @@ anchor_next_sample(const struct anchor *a, uint64_t from, bool wide, uint32_t *g
                                                 : behind / CSL_PERIOD_US;
         sample += (periods + 1u) * CSL_PERIOD_US;
     }
-    for (;;) { /* the guard is at most half a period: one more period at most */
-        uint32_t guard = anchor_guard(a, sample, wide);
-        if (sample >= from + guard) {
-            *guard_us = guard;
-            return sample;
-        }
+    /* A window starts at most half a period plus a step before its sample:
+     * one more period at most. */
+    while (!anchor_window(a, sample, anchor_guard(a, sample, wide), cap, from, w)) {
         sample += CSL_PERIOD_US;
     }
+    return sample;
 }
 
 /* --- MAC sequence numbers (#66, csl.h) --------------------------------------- */
@@ -915,34 +966,35 @@ static void start(unsigned i, uint64_t now, uint64_t from) {
         return;
     }
 
-    uint32_t       lead   = csl_port_random() % CSL_LBT_SLOTS * CSL_LBT_SLOT_US + CSL_LBT_LISTEN_US;
-    bool           wide   = false;
-    struct anchor *a      = j->kind == KIND_DATA ? anchor_for(n, &wide) : NULL;
-    uint64_t       sample = 0;
+    uint32_t       lead = csl_port_random() % CSL_LBT_SLOTS * CSL_LBT_SLOT_US + CSL_LBT_LISTEN_US;
+    bool           wide = false;
+    struct anchor *a    = j->kind == KIND_DATA ? anchor_for(n, &wide) : NULL;
+    /* Ton (csl.h CSL_PSA_SPAN_MAX_US, G5): a full train keeps its start,
+     * an anchored one stays centred on the sample (anchor_window()). */
+#if RADIO_PSA
+    uint32_t cap = CSL_PSA_SPAN_MAX_US(g.frame_len);
+#else
+    uint32_t cap = UINT32_MAX;
+#endif
     if (a) {
-        uint32_t guard = 0;
-        sample         = anchor_next_sample(a, from + lead, wide, &guard);
-        g.start_us     = sample - guard;
-        g.wake_end_us  = sample + guard;
-        g.anchored     = true;
+        struct window w;
+        (void)anchor_next_sample(a, from + lead, wide, cap, &w);
+        g.start_us    = w.start;
+        g.wake_end_us = w.end;
+        g.anchored    = true;
+        g.stats.anchored++;
+        g.stats.steered += w.shift != 0u;
+        g.stats.shift_us += w.shift;
+        g.stats.no_drift += !w.drift;
+        g.stats.capped += w.capped;
     } else {
         g.start_us    = from + lead;
         g.wake_end_us = g.start_us + (j->kind == KIND_DATA ? CSL_BOOTSTRAP_US : CSL_PERIOD_US);
-    }
-#if RADIO_PSA
-    /* Ton (csl.h CSL_PSA_SPAN_MAX_US, G5): a full train keeps its start,
-     * an anchored one stays centred on the sample. */
-    uint32_t cap = CSL_PSA_SPAN_MAX_US(g.frame_len);
-    if (g.wake_end_us - g.start_us > cap) {
-        if (a) {
-            g.start_us = sample - cap / 2u;
+        if (g.wake_end_us - g.start_us > cap) {
+            g.wake_end_us = g.start_us + cap;
+            g.stats.capped++;
         }
-        g.wake_end_us = g.start_us + cap;
-        g.stats.capped++;
     }
-#else
-    (void)sample;
-#endif
     (void)now;
     g.listen_us   = g.start_us - CSL_LBT_LISTEN_US;
     g.deadline_us = g.wake_end_us + CSL_ACK_WINDOW_US + CSL_TXN_MARGIN_US;
@@ -1081,12 +1133,15 @@ static uint32_t schedule(uint64_t now) {
         struct anchor    *a    = j->kind == KIND_DATA ? anchor_for(n, &wide) : NULL;
         uint32_t          span = j->kind == KIND_DATA ? CSL_BOOTSTRAP_US : CSL_PERIOD_US;
         if (a) {
-            /* start() takes a lead of at most CSL_LBT_MAX_US: its sample is
-             * this one or earlier, so its guard and its cost are at most
-             * these. */
-            uint32_t guard = 0;
-            st             = anchor_next_sample(a, from + CSL_LBT_MAX_US, wide, &guard) - guard;
-            span           = 2u * guard;
+            /* start() takes a lead of at most CSL_LBT_MAX_US, and its window
+             * (cut to Ton in a PSA build) never starts before this uncut
+             * one: its sample is this one or earlier, so its guard is at
+             * most this one, and its span at most twice that plus the
+             * steering's shift, under one step (#91). */
+            struct window w;
+            uint64_t sample = anchor_next_sample(a, from + CSL_LBT_MAX_US, wide, UINT32_MAX, &w);
+            st              = w.start;
+            span            = 2u * anchor_guard(a, sample, wide) + CSL_STEER_STEP_US - 1u;
         }
         if (!admitted(j, span, a != NULL, &used)) {
             uint64_t again = airtime_wait(n, now);
@@ -1321,6 +1376,17 @@ bool csl_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us
         g.aerr.kind = CSL_AERR_FIRST;
         g.aerr.slot = (uint8_t)(a - g.anchors);
     }
+    /* The device's drift (#91): from this error, if it is one. After a
+     * full train (two misses: the device may have moved its grid) the
+     * estimate starts afresh, as anchor_put() starts it with no anchor
+     * before (a new device, a dropped or forgotten anchor, an entry taken
+     * over). */
+    struct csl_drift *d = &g.drift[a - g.anchors];
+    if (!g.anchored) {
+        csl_drift_reset(d);
+    } else if (g.aerr.kind == CSL_AERR_OK) {
+        csl_drift_add(d, g.aerr.err_us, g.aerr.age_ms);
+    }
     /* The device took this seq (or had it already): it is in its history. */
     seq_record(a->seqs, CSL_SEQ_HIST, g.jobs[n->head].seq);
     finish(CSL_DELIVERED);
@@ -1349,4 +1415,13 @@ bool csl_idle(void) {
 
 void csl_hold(bool on) {
     g.hold = on;
+}
+
+bool csl_drift_of(unsigned slot, int16_t *mppm) {
+    if (slot >= CSL_ANCHORS || !g.anchors[slot].used || g.anchors[slot].misses >= CSL_ANCHOR_MISSES
+        || g.drift[slot].weight_s == 0u) {
+        return false;
+    }
+    *mppm = g.drift[slot].mppm;
+    return true;
 }

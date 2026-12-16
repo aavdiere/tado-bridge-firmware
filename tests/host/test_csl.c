@@ -5,6 +5,7 @@
 #include "csl.h"
 
 #include "airtime.h"
+#include "csl_steer.h"
 #include "txgate.h"
 
 #include "test.h"
@@ -17,7 +18,11 @@
  * that the wake-up frames show it comes from the configuration (#43). */
 #define TEST_PAN    0x4E43u
 #define BYTE_US     160u /* 50 kbps */
-#define TX_SETUP_US 250u /* strobes, FIFO write, IDLE to TX */
+/* From the port's call to the frame's preamble, so also the gap between
+ * the wake-up frames of a train: 250 us here. The bridge's is 372-383 us on
+ * the air by build (src/csl_steer.h CSL_STEER_GAP_US); test_phase() sets
+ * tx_setup_us to that, so that its trains have the bridge's step. */
+#define TX_SETUP_US 250u
 #define ACK_TURN_US 370u /* a device answers 0.35-0.39 ms after the Data frame */
 /* Wake-up frames of a fresh short train (src/csl_guard.h: 40 ms each side;
  * 3.9 ms frames here) and of a fresh wide retry (twice the guard):
@@ -37,6 +42,10 @@ struct sent {
 };
 
 static uint64_t    now_us;
+static uint32_t    tx_setup_us = TX_SETUP_US; /* reset() sets TX_SETUP_US */
+/* The Enhanced ACK's end stamp, this long after its end (0 but in
+ * test_phase()). */
+static uint32_t ack_stamp_lag_us;
 static struct sent sent[4096];
 static unsigned    n_sent;
 static bool        tx_fail, channel_busy;
@@ -212,11 +221,11 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
         if (own_tx_any && now_us >= air_end_bound && now_us - air_end_bound < PSA_TDISREGARD_US) {
             air_used += (uint32_t)(now_us - air_end_bound) + PSA_SETUP_US;
         }
-        air_end_bound = now_us + TX_SETUP_US + AIRTIME_FRAME_US(len);
+        air_end_bound = now_us + tx_setup_us + AIRTIME_FRAME_US(len);
 #endif
     }
     struct sent *s = &sent[n_sent < 4096 ? n_sent++ : 4095];
-    s->start_us    = now_us + TX_SETUP_US;
+    s->start_us    = now_us + tx_setup_us;
     s->len         = (uint8_t)len;
     s->flags       = flags;
     memcpy(s->frame, frame, len);
@@ -286,7 +295,7 @@ static void deliver_ack(struct device *d, const uint8_t *data, size_t len, uint6
     uint64_t phase = (t - dev_last_sample(d, t)) / CSL_UNIT_US;
     mac_build_enh_ack(ack.frame, m.seq, own, d->eui, (uint16_t)phase);
     ack.crc_ok  = !d->bad_ack;
-    ack.end_us  = t;
+    ack.end_us  = t + ack_stamp_lag_us; /* also when the stamp is read */
     ack.pending = true;
 }
 
@@ -341,6 +350,8 @@ static void reset(void) {
     own_tx_any   = false;
     free_at_asks = 0;
     clock_creep_us = 0;
+    tx_setup_us    = TX_SETUP_US;
+    ack_stamp_lag_us = 0;
 }
 
 static struct device *add_device(struct device *d, uint8_t tag, uint64_t first_sample, int ppm) {
@@ -859,6 +870,206 @@ static void test_drift(void) {
             CHECK(wakes >= expect - 3 && wakes <= expect + 4);
         }
     }
+}
+
+/* Wake train phase (#91, src/csl_steer.h), with the bridge's step
+ * (tx_setup_us = CSL_STEER_GAP_US) and its lag (the ACK's end stamp late
+ * by the rest of CSL_STEER_LAG_US). For every train on an anchor, short or
+ * wide: the firmware's predicted sample (the anchor placed by the last ACK,
+ * its grid, plus the drift estimate times the age, the coordinator's own
+ * arithmetic) lies CSL_STEER_PHASE_US after a multiple of the step from
+ * the train's start, so on the air CSL_STEER_TARGET_US after a wake-up
+ * frame's preamble start, exactly; the train covers the whole guard each
+ * side of the anchor's sample, with at most one wake-up frame more. Once
+ * the estimate has taken a few errors, the device's own sample (its next
+ * ACK's, the bench's convention: end less 320 us x phase) is there too,
+ * within the phase unit of the two anchors and the estimate's error over
+ * the age: within 650 us here (up to 600 s at 25 ppm), 1 ms or more clear
+ * of the dead zone. */
+static void test_phase(void) {
+    static const int      ppms[] = {12, -5, 0, 25, -25};
+    static const unsigned gaps[] = {2, 25, 60, 120, 120, 300, 90, 30, 600, 45, 120, 120};
+    unsigned              trains = 0, late = 0;
+    int64_t               worst  = 0;
+    for (unsigned p = 0; p < sizeof ppms / sizeof ppms[0]; p++) {
+        reset();
+        tx_setup_us      = CSL_STEER_GAP_US;
+        ack_stamp_lag_us = CSL_STEER_LAG_US - CSL_STEER_GAP_US;
+        struct device d;
+        add_device(&d, 0xA0, 777777, ppms[p]);
+        CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+        run_until(now_us + 1500000);
+        CHECK_EQ(d.heard, 1);
+        uint32_t anchored0 = csl_stats()->anchored, no_drift0 = csl_stats()->no_drift;
+        for (unsigned k = 0; k < sizeof gaps / sizeof gaps[0]; k++) {
+            /* The anchor the last ACK placed, as csl.c anchor_put() does. */
+            uint64_t stamp = ack.end_us;
+            uint16_t phase = (uint16_t)(ack.frame[21] | ack.frame[22] << 8);
+            uint64_t grid  = stamp - (uint64_t)phase * CSL_UNIT_US % CSL_PERIOD_US;
+            int16_t  mppm  = 0;
+            bool     est   = csl_drift_of(0, &mppm);
+            run_until(now_us + (uint64_t)gaps[k] * 1000000u);
+            bool wide = k == 6u; /* one miss first: the retry is wide */
+            d.deaf    = wide;
+            unsigned first = n_sent, r0 = n_reports;
+            CHECK(csl_enqueue_data(d.eui, body, sizeof body, (uint16_t)(2 + k), 0,
+                                   CSL_KEY_NETWORK));
+            if (wide) {
+                run_until(now_us + 1500000);
+                CHECK_EQ(n_reports, r0 + 1);
+                CHECK_EQ(reports[r0].outcome, CSL_NO_ACK);
+                d.deaf = false;
+                first  = n_sent;
+                r0     = n_reports;
+            }
+            run_until(now_us + 4000000);
+            CHECK_EQ(n_reports, r0 + 1);
+            CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+            CHECK(reports[r0].anchored);
+            CHECK_EQ(reports[r0].attempt, wide ? 2 : 1);
+            const struct sent *data = &sent[n_sent - 1];
+            uint64_t start  = sent[first].start_us - tx_setup_us; /* start_us */
+            uint64_t sample = grid + (data->start_us - grid + CSL_PERIOD_US / 2u) / CSL_PERIOD_US
+                                         * CSL_PERIOD_US;
+            uint64_t age    = sample - stamp;
+            uint32_t guard  = csl_guard_us(age, wide);
+            int32_t  age_s  = (int32_t)(age / 1000000u);
+            int64_t  pred   = (int64_t)sample + (est ? (int32_t)mppm * age_s / 1000 : 0);
+            CHECK_EQ(((pred - (int64_t)start) % CSL_STEER_STEP_US + CSL_STEER_STEP_US)
+                         % CSL_STEER_STEP_US,
+                     CSL_STEER_PHASE_US);
+            /* On the air: after the frame's preamble start, the ACK's stamp
+             * lag off the firmware's sample. */
+            int64_t air = pred - (int64_t)ack_stamp_lag_us - (int64_t)sent[first].start_us;
+            CHECK_EQ((air % CSL_STEER_STEP_US + CSL_STEER_STEP_US) % CSL_STEER_STEP_US,
+                     CSL_STEER_TARGET_US);
+            /* The whole guard each side; one wake-up frame more at most. */
+            CHECK(start <= sample - guard);
+            CHECK(sample - guard - start < CSL_STEER_STEP_US);
+            CHECK(data->start_us >= sample + guard);
+            /* The wake window's end, from the rendezvous counts: each
+             * frame sent at t with R says end - t in [320 R, 320 R + 320). */
+            uint64_t lo = 0, hi = UINT64_MAX;
+            for (unsigned i = first; i < n_sent; i++) {
+                struct mac_wakeup wk;
+                if (mac_parse_wakeup(sent[i].frame, sent[i].len, &wk) && wk.rendezvous > 0) {
+                    uint64_t t = sent[i].start_us - tx_setup_us + (uint64_t)wk.rendezvous * CSL_UNIT_US;
+                    lo = t > lo ? t : lo;
+                    hi = t + CSL_UNIT_US < hi ? t + CSL_UNIT_US : hi;
+                }
+            }
+            CHECK(lo <= sample + guard && sample + guard < hi); /* it ends at sample + guard */
+            unsigned wakes = count_class(MAC_WAKEUP, first);
+            CHECK(wakes <= 2u * guard / CSL_STEER_STEP_US + 3u);
+            trains++;
+            /* The device's own sample, by this train's ACK. */
+            uint16_t ph   = (uint16_t)(ack.frame[21] | ack.frame[22] << 8);
+            int64_t  real = (int64_t)(ack.end_us - ack_stamp_lag_us) - (int64_t)ph * CSL_UNIT_US;
+            int64_t  x    = ((real - (int64_t)sent[first].start_us) % CSL_STEER_STEP_US
+                         + CSL_STEER_STEP_US)
+                        % CSL_STEER_STEP_US;
+            /* Clear of the dead zone, 1250-1950 us, every time. */
+            CHECK(x < 1250 || x >= 1950);
+            if (k >= 3u) {
+                int64_t dev = (x - (int64_t)CSL_STEER_TARGET_US + 3 * (int64_t)CSL_STEER_STEP_US / 2)
+                                  % CSL_STEER_STEP_US
+                              - CSL_STEER_STEP_US / 2;
+                dev   = dev < 0 ? -dev : dev;
+                worst = dev > worst ? dev : worst;
+                CHECK(dev < 650);
+                late++;
+            }
+        }
+        /* Every train on the anchor counted; only the first had no estimate
+         * (an anchor 2 s old gives no error). */
+        CHECK_EQ(csl_stats()->anchored - anchored0, sizeof gaps / sizeof gaps[0] + 1u);
+        CHECK(csl_stats()->no_drift - no_drift0 <= 3u);
+    }
+    printf("test_csl: phase: %u trains on the predicted phase; the device's sample within %lld us "
+           "of the target in %u after the first three\n",
+           trains,
+           (long long)worst,
+           late);
+}
+
+/* The drift estimate (#91) starts afresh whenever the device's grid may
+ * have moved: a forgotten anchor (#42), an ACK after the full train (two
+ * misses), an entry passed to another device; a no-ACK keeps it. */
+static int16_t estimate_after(struct device *d, unsigned n, unsigned gap_s, uint16_t *id) {
+    for (unsigned k = 0; k < n; k++) {
+        run_until(now_us + (uint64_t)gap_s * 1000000u);
+        unsigned r0 = n_reports;
+        CHECK(csl_enqueue_data(d->eui, body, sizeof body, (*id)++, 0, CSL_KEY_NETWORK));
+        run_until(now_us + 4000000);
+        CHECK_EQ(n_reports, r0 + 1);
+        CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    }
+    int16_t mppm = 0;
+    CHECK(csl_drift_of(0, &mppm));
+    return mppm;
+}
+
+static void test_drift_reset(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 777777, 15);
+    uint16_t id = 1;
+    int16_t  mppm = 0;
+    CHECK(!csl_drift_of(0, &mppm)); /* no anchor */
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, id++, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 1500000);
+    CHECK(!csl_drift_of(0, &mppm)); /* the first ACK: no error yet */
+    CHECK(csl_drift_of(0, &mppm) == false && mppm == 0);
+    mppm = estimate_after(&d, 3, 100, &id);
+    CHECK(mppm > 13000 && mppm < 17000);
+    CHECK(!csl_drift_of(1, &mppm) && !csl_drift_of(CSL_ANCHORS, &mppm));
+
+    /* Forgotten: none until the next error after the new anchor. */
+    csl_anchor_forget(d.eui);
+    CHECK(!csl_drift_of(0, &mppm));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, id++, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 2500000);
+    CHECK(csl_anchor_known(d.eui));
+    CHECK(!csl_drift_of(0, &mppm));
+    mppm = estimate_after(&d, 2, 100, &id);
+    CHECK(mppm > 13000 && mppm < 17000);
+
+    /* One miss: the estimate stays (the wide retry uses it). */
+    d.deaf = true;
+    unsigned r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, id++, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 1500000);
+    CHECK_EQ(reports[r0].outcome, CSL_NO_ACK);
+    int16_t kept = 0;
+    CHECK(csl_drift_of(0, &kept) && kept == mppm);
+    d.deaf = false;
+    run_until(now_us + 4000000);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK(reports[r0 + 1].anchored);
+    CHECK(csl_drift_of(0, &kept));
+
+    /* The device restarts at another phase: short and wide trains miss,
+     * the full train finds it, and the estimate starts afresh. */
+    d.first_sample_us += 500000;
+    r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, id++, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 9000000);
+    CHECK_EQ(reports[r0 + 2].outcome, CSL_DELIVERED);
+    CHECK(!reports[r0 + 2].anchored);
+    CHECK(!csl_drift_of(0, &mppm));
+    mppm = estimate_after(&d, 3, 100, &id);
+    CHECK(mppm > 13000 && mppm < 17000);
+
+    /* With the table full, a new device takes the least recently
+     * refreshed entry over, this one: no estimate for it. */
+    uint8_t other[8] = {0xC0, 0, 0x33, 0x44, 0x55, 0xC5, 0x1B, 0x00};
+    for (unsigned i = 1; i <= CSL_ANCHORS; i++) {
+        now_us += 1000;
+        other[1] = (uint8_t)i;
+        csl_anchor_store(other, 100, now_us);
+        CHECK(csl_drift_of(0, &mppm) == (i < CSL_ANCHORS));
+    }
+    CHECK(!csl_anchor_known(d.eui));
 }
 
 /* S2-1 (#68): the anchor error of every Enhanced ACK, against the drift of
@@ -2159,6 +2370,9 @@ static void test_seq_many_devices(void) {
 /* --- Airtime admission (row 46, src/csl.h "Airtime admission") --------------- */
 #define COST_WAKE   AIRTIME_FRAME_US(MAC_WAKE_LEN)
 #define COST_FRAME  AIRTIME_FRAME_US(MAC_FRAME_MAX)
+/* The span admission charges a fresh short train: the guard each side and
+ * the phase's shift at its most (#91, src/csl.c schedule()). */
+#define SHORT_SPAN (2u * CSL_SAMPLE_GUARD_US + CSL_STEER_STEP_US - 1u)
 #if RADIO_PSA
 /* Charged by span (src/csl.c train_cost(), #80): what the train can hold,
  * at most PSA_TON_PLAN_US, plus PSA_SETUP_US per frame. */
@@ -2168,10 +2382,10 @@ static uint32_t cost_of(uint32_t span) {
            + (span / CSL_WAKE_AIR_US + 2u) * PSA_SETUP_US;
 }
 #define COST_FULL  cost_of(1000000u)
-#define COST_SHORT cost_of(2u * CSL_SAMPLE_GUARD_US)
+#define COST_SHORT cost_of(SHORT_SPAN)
 #else
 #define COST_FULL   ((1000000u / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
-#define COST_SHORT  ((2u * CSL_SAMPLE_GUARD_US / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
+#define COST_SHORT  ((SHORT_SPAN / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
 #endif
 /* A short train on an anchor up to a minute old: 30 ppm of drift adds up
  * to 1.8 ms each side, one or two wake-up frames more. */
@@ -2189,10 +2403,10 @@ static void anchor_device(struct device *d, uint16_t id) {
 static void test_airtime_cost_bound(void) {
 #if RADIO_PSA
     CHECK_EQ(COST_FULL, PSA_TON_PLAN_US + 273u * PSA_SETUP_US);
-    CHECK_EQ(COST_SHORT, 80000u + 2u * 3803u + 22318u + CSL_PSA_SLACK_US + 23u * PSA_SETUP_US);
+    CHECK_EQ(COST_SHORT, 84057u + 2u * 3803u + 22318u + CSL_PSA_SLACK_US + 24u * PSA_SETUP_US);
 #else
     CHECK_EQ(COST_FULL, 273u * 3803u + 22318u);
-    CHECK_EQ(COST_SHORT, 23u * 3803u + 22318u);
+    CHECK_EQ(COST_SHORT, 24u * 3803u + 22318u);
 #endif
     reset();
     struct device d;
@@ -2752,6 +2966,8 @@ static void test_ton_cap(void) {
     struct device d;
     add_device(&d, 0xA0, 250000, 0);
     anchor_device(&d, 1);
+    uint64_t stamp = ack.end_us;
+    uint64_t grid  = stamp - (uint64_t)(ack.frame[21] | ack.frame[22] << 8) * CSL_UNIT_US % CSL_PERIOD_US;
     now_us += 5ull * 3600u * 1000000u; /* 30 ppm of 5 h: the guard is at its cap */
     unsigned r0 = n_reports, s0 = n_sent;
     uint32_t c0 = csl_stats()->capped;
@@ -2763,11 +2979,22 @@ static void test_ton_cap(void) {
     CHECK_EQ(csl_stats()->capped, c0 + 1u);
     const struct sent *last = &sent[n_sent - 1];
     CHECK(last->end_us - sent[s0].start_us <= PSA_TON_PLAN_US);
-    /* Centred: the sample lies half the cut span after the train's start. */
+    /* Centred within a step: the sample lies half the cut span after the
+     * train's start, moved by the phase's shift (#91), which may be later
+     * here: never earlier than the uncut train would start. */
     uint64_t sample = dev_last_sample(&d, last->start_us);
     long long off   = (long long)(sample - sent[s0].start_us)
                     - (long long)(CSL_PSA_SPAN_MAX_US(last->len) / 2u);
-    CHECK(off > -(long long)TX_SETUP_US - 1000 && off < 1000);
+    CHECK(off > -(long long)CSL_STEER_STEP_US - (long long)TX_SETUP_US - 1000
+          && off < (long long)CSL_STEER_STEP_US + 1000);
+    /* On the phase: the anchor's sample (no drift estimate after one ACK)
+     * CSL_STEER_PHASE_US after a multiple of the step from start_us. */
+    uint64_t fw = grid + (last->start_us - grid + CSL_PERIOD_US / 2u) / CSL_PERIOD_US * CSL_PERIOD_US;
+    uint64_t start = sent[s0].start_us - TX_SETUP_US;
+    CHECK(fw > start && fw - start > CSL_PSA_SPAN_MAX_US(last->len) / 2u - CSL_STEER_STEP_US);
+    CHECK_EQ((fw - start) % CSL_STEER_STEP_US, CSL_STEER_PHASE_US);
+    /* Not before the uncut train (the guard and up to a step's shift). */
+    CHECK(start + CSL_STEER_STEP_US > fw - csl_guard_us(fw - stamp, false));
 }
 #endif
 
@@ -2785,6 +3012,8 @@ int main(void) {
     test_limits();
     test_two_devices();
     test_drift();
+    test_phase();
+    test_drift_reset();
     test_anchor_error();
     test_drop_jobs();
     test_pairing_flag();

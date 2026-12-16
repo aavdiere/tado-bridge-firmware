@@ -73,7 +73,9 @@
  * count rounds up; the first at the train's start, the last with
  * rendezvous 0 after its end; at most CSL_WAKE_CAP + 1), each charged
  * AIRTIME_FRAME_US(MAC_WAKE_LEN), plus a frame of MAC_FRAME_MAX bytes. A
- * pairing window's Router Advertisement with Frame Pending is admitted
+ * train on an anchor counts a span of twice its guard plus one step less
+ * 1 us, the most the wake train phase's shift adds (#91, src/csl_steer.h).
+ * A pairing window's Router Advertisement with Frame Pending is admitted
  * with its pairing-key copy, as one: the copy is then not held back, and
  * until it starts its cost is counted against every other transaction.
  * A transaction that does not fit waits: its queue is looked at again
@@ -421,10 +423,22 @@ void csl_port_report(const struct csl_report *r);
 /* Polite access counts since csl_init() (the minute log takes the change):
  *   deferrals: busy listens deferred at random (G3, both modes);
  *   toff_waits: listens moved later for PSA_TOFF_US (G4, PSA builds);
- *   capped: trains shortened to keep within PSA_TON_PLAN_US (G5, PSA). */
+ *   capped: trains shortened to keep within PSA_TON_PLAN_US (G5, PSA).
+ * Wake train phase (#91, src/csl_steer.h), both modes:
+ *   anchored: trains started on an anchor (short and wide);
+ *   steered: of those, the ones that start earlier for the phase;
+ *   shift_us: the sum of those shifts (wraps; the minute log takes the
+ *     change);
+ *   no_drift: anchored trains with no drift estimate for the device. */
 struct csl_stats {
     uint32_t deferrals, toff_waits, capped;
+    uint32_t anchored, steered, shift_us, no_drift;
 };
 const struct csl_stats *csl_stats(void);
+
+/* The drift estimate of anchor table entry slot (#91, src/csl_steer.h), in
+ * thousandths of a ppm: false if the entry holds no anchor or no estimate
+ * yet. For the minute log. */
+bool csl_drift_of(unsigned slot, int16_t *mppm);
 
 #endif
