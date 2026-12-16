@@ -7,10 +7,11 @@ ROOT    := ../..
 SRC     := $(ROOT)/src
 MBEDTLS := $(ROOT)/vendor/mbedtls
 # The radio access mode (cmake option RADIO_PSA, src/psa.h): every program
-# is compiled with RADIO_PSA from the command line (default 0, the 1 % duty
-# cycle; `make test RADIO_PSA=1` from the repository root runs them all as
-# a polite spectrum access build), in its own output directory.
-RADIO_PSA ?= 0
+# is compiled with RADIO_PSA from the command line (default 1, polite
+# spectrum access, owner decision 2026-12-16, #87; `make test RADIO_PSA=0`
+# from the repository root runs them all as a 1 % duty cycle build), in its
+# own output directory. The channel-26 programs are always built with 0.
+RADIO_PSA ?= 1
 OUT     := $(ROOT)/build/host-tests$(if $(filter 1,$(RADIO_PSA)),-psa)
 
 CFLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror -Wundef -Wshadow -Wconversion \
@@ -166,8 +167,8 @@ test_link_ch26_CH := 26
 # Polite spectrum access (stage S4, #78-#85, src/psa.h): the listen's
 # verdict from RSSI samples against a pulsed carrier (src/cca.h), and the
 # programs whose code differs by access mode once more as a RADIO_PSA=1
-# build compiles them (test_<name>_PSA), so that `make test` covers both
-# modes; `make test RADIO_PSA=1` runs every program in PSA mode.
+# build compiles them (test_<name>_PSA), so that `make test RADIO_PSA=0`
+# covers both modes; `make test` (RADIO_PSA=1) runs every program in PSA mode.
 test_cca_SRCS := cca.c
 test_csl_psa_MAIN := test_csl.c
 test_csl_psa_SRCS := $(test_csl_SRCS)

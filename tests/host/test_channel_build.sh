@@ -101,8 +101,31 @@ mk fail "protected channel" RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=0
 mk fail "RADIO_NET_CHANNEL=26 only" RADIO_ALLOW_CH26=1
 mk fail "must be 0 or 1" RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=yes
 mk pass "" RADIO_PSA=1
+mk pass "" RADIO_PSA=0
 mk fail "not for a channel-26 build" RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1 RADIO_PSA=1
 mk fail "RADIO_PSA must be 0 or 1" RADIO_PSA=on
+
+# The default access mode (owner decision 2026-12-16, #87): polite spectrum
+# access, except in a channel-26 build. The stamp in the build directory name
+# (-psa<RADIO_PSA>-) shows what a build would use; read from make's database.
+mkpsa() {
+    local want="$1"
+    shift
+    local rc=0
+    env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u RADIO_PSA -u RADIO_NET_CHANNEL -u RADIO_ALLOW_CH26 \
+        make -pn --no-print-directory -C "$ROOT" clean BUILD_DIR="$T/build" "$@" >"$T/mk.txt" 2>&1 || rc=$?
+    if [[ $rc == 0 ]] && grep -q -- "^DEVICE_STAMP := .*-psa$want-" "$T/mk.txt"; then
+        ok
+    else
+        bad "make $*: expected stamp psa$want, rc $rc: $(grep -- '^DEVICE_STAMP' "$T/mk.txt" | head -c 400)"
+    fi
+}
+mkpsa 1
+mkpsa 1 RADIO_NET_CHANNEL=16
+mkpsa 0 RADIO_PSA=0
+mkpsa 1 RADIO_PSA=1
+mkpsa 0 RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1
+mkpsa 0 RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1 RADIO_PSA=0
 
 # CMake: a refused value stops the configure before project(), so no
 # toolchain is needed and nothing is built.
@@ -118,6 +141,25 @@ cm() {
         bad "cmake $*: expected a refusal with '$pat', rc $rc: $(head -c 600 "$T/cm.txt")"
     fi
 }
+# cmp <pattern> <cmake args>: the configure's "Radio:" line names the access
+# mode it chose (printed before anything later can stop the configure, so the
+# result of the configure does not matter here).
+cmp() {
+    local pat="$1"
+    shift
+    rm -rf "$T/cmake"
+    cmake -S "$ROOT/cmake" -B "$T/cmake" "$@" >"$T/cm.txt" 2>&1 || true
+    if grep -q -- "$pat" "$T/cm.txt"; then
+        ok
+    else
+        bad "cmake $*: no '$pat' in: $(head -c 600 "$T/cm.txt")"
+    fi
+}
+cmp "POLITE SPECTRUM ACCESS (RADIO_PSA=ON)"
+cmp "POLITE SPECTRUM ACCESS (RADIO_PSA=ON)" -DRADIO_NET_CHANNEL=16
+cmp "(RADIO_PSA=OFF)" -DRADIO_PSA=OFF
+cmp "(RADIO_PSA=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON
+cmp "(RADIO_PSA=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON -DRADIO_PSA=OFF
 cm "protected channel" -DRADIO_NET_CHANNEL=26
 cm "protected channel" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=OFF
 cm "for RADIO_NET_CHANNEL=26 only" -DRADIO_ALLOW_CH26=ON

@@ -137,14 +137,19 @@ endif()
 
 ################################################################################
 # Radio access mode (stage S4, #80; docs/polite-access-plan.md, src/psa.h):
-# OFF (default) keeps the 1 % duty cycle, 30 s per hour; ON builds polite
-# spectrum access, 90 s per hour with Toff 100 ms, Ton 1 s, trains charged by
-# span and a listen before the Enhanced ACK. Owner decision 2026-12-15: ON
-# only by the owner's own choice while the plan's gates G2, G6 and G8 are
-# open. Not for a channel-26 build (CLAUDE.md hard rules; checked again in
-# src/psa.h). Passed to every application source as RADIO_PSA=0 or 1. From
-# the top-level Makefile: `make RADIO_PSA=1`.
-option(RADIO_PSA "Polite spectrum access (90 s/h, Toff, Ton, ACK listen) instead of the 1 % duty cycle" OFF)
+# ON builds polite spectrum access, 90 s per hour with Toff 100 ms, Ton 1 s,
+# trains charged by span and a listen before the Enhanced ACK; OFF keeps the
+# 1 % duty cycle, 30 s per hour. ON by default (owner decision 2026-12-16,
+# #87), but OFF by default in a channel-26 build, and an explicit ON there is
+# refused (CLAUDE.md hard rules; checked again in src/psa.h). Passed to every
+# application source as RADIO_PSA=0 or 1. From the top-level Makefile:
+# `make RADIO_PSA=0`.
+if(RADIO_NET_CHANNEL EQUAL 26)
+    set(radio_psa_default OFF)
+else()
+    set(radio_psa_default ON)
+endif()
+option(RADIO_PSA "Polite spectrum access (90 s/h, Toff, Ton, ACK listen) instead of the 1 % duty cycle" ${radio_psa_default})
 string(TOUPPER "${RADIO_PSA}" psa_on)
 if(psa_on MATCHES "^(1|ON|TRUE|YES)$")
     set(RADIO_PSA_DEF 1)

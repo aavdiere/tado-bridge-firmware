@@ -28,10 +28,12 @@ endif
 else ifeq ($(RADIO_ALLOW_CH26),1)
 $(error RADIO_ALLOW_CH26=1 is for RADIO_NET_CHANNEL=26 only, not '$(RADIO_NET_CHANNEL)')
 endif
-# Radio access mode (stage S4, #80; src/psa.h, cmake/CMakeLists.txt): 0
-# (default) the 1 % duty cycle, 1 polite spectrum access. Owner decision
-# 2026-12-15: 1 only by the owner's own choice. Not with channel 26.
-RADIO_PSA		?= 0
+# Radio access mode (stage S4, #80; src/psa.h, cmake/CMakeLists.txt): 1
+# polite spectrum access, 0 the 1 % duty cycle. On by default (owner
+# decision 2026-12-16, #87), except in a channel-26 build, whose default is
+# 0: the protected channel's rules do not change, and an explicit
+# RADIO_PSA=1 with channel 26 is refused below.
+RADIO_PSA		?= $(if $(filter 26,$(RADIO_NET_CHANNEL)),0,1)
 ifeq ($(filter 0 1,$(RADIO_PSA)),)
 $(error RADIO_PSA must be 0 or 1, not '$(RADIO_PSA)')
 endif
@@ -108,8 +110,8 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 # Host-side unit tests of the protocol modules (tests/host, plain gcc).
-# RADIO_PSA=1 runs them as a polite spectrum access build compiles the
-# sources (own output directory).
+# RADIO_PSA=0 runs them as a 1 % duty cycle build compiles the sources
+# (own output directory; the default is RADIO_PSA=1).
 test:
 	$(MAKE) -C tests/host --no-print-directory RADIO_PSA=$(RADIO_PSA)
 
