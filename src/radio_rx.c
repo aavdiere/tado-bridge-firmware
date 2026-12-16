@@ -427,9 +427,19 @@ bool rx_flush_and_arm(void) {
  * continuously" (freedo internal/daemon/daemon.go:4258). */
 #define ACK_CSL_PHASE 0u
 
+#if RADIO_PSA
+/* The ACK prepared for the frame being read continues a dialogue (src/psa.h
+ * PSA_TON_DLG_US): frame_done() counts it as sent inside a dialogue if the
+ * interrupt sent it. Radio task only. */
+static bool ack_dialogue;
+#endif
+
 static void ack_consider(const uint8_t *hdr, uint32_t edges, bool arriving) {
     uint8_t        ack[MAC_ACK_LEN];
     const uint8_t *own = link_own();
+#if RADIO_PSA
+    ack_dialogue = false;
+#endif
     if (!RADIO_TX_ALLOWED || !arriving || !gdo_irq_on || !cc110l_cal_ok() || !own || !link_ready()
         || !csl_may_ack() || !link_uplink_room() || !mac_ack_for_data(ack, hdr, own, ACK_CSL_PHASE)
         || !cc110l_tx_verify_channel()) {
@@ -456,6 +466,17 @@ static void ack_consider(const uint8_t *hdr, uint32_t edges, bool arriving) {
     } else if (r == CC_TX_TOFF) {
         COUNT(ack_toff); /* PSA: within Toff of our last transmission (G4) */
     }
+#if RADIO_PSA
+    /* Why Toff let it go or not (src/cc110l.h cc110l_ack_toff()), after the
+     * critical section: the ACK's own path is not lengthened. */
+    enum cc110l_ack_toff why = same ? cc110l_ack_toff() : CC_ACK_TOFF_NONE;
+    ack_dialogue             = r == CC_TX_OK && why == CC_ACK_TOFF_DIALOGUE;
+    if (r == CC_TX_TOFF && why == CC_ACK_TOFF_LONG) {
+        COUNT(ack_dlg_long);
+    } else if (r == CC_TX_TOFF && why == CC_ACK_TOFF_OTHER) {
+        COUNT(ack_toff_other);
+    }
+#endif
 }
 
 static const char *const link_rx_name[LINK_RX_COUNT] = {
@@ -538,6 +559,12 @@ static void frame_done(void) {
     if (acked) {
         COUNT(ack_sent);
     }
+#if RADIO_PSA
+    if (acked && ack_dialogue) {
+        COUNT(ack_dlg);
+    }
+    ack_dialogue = false;
+#endif
 
     /* The frame's end: the last falling GDO0 edge. If the pump is behind and
      * a later packet has ended since, the stamp is too late; the coordinator

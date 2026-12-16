@@ -171,8 +171,9 @@ struct anchor_err_minute radio_aerr;
  * 2026-12-15, the 1 KB RTT buffer drops a burst). minute_begin() takes the
  * minute's counters and clears them, so every 60 s figure covers the same
  * 60 s however late its step is written; totals are read when their step runs.
- * One step is at most two lines. Radio task, in quiet(). */
-#define MINUTE_STEPS 11u
+ * One step is at most two lines. Radio task, in quiet(). A PSA build has one
+ * step more (11: its Toff lines). */
+#define MINUTE_STEPS (11u + RADIO_PSA)
 _Static_assert((MINUTE_STEPS * MINUTE_SLOT_MS) < 60000u, "the report ends within its minute");
 static struct counters          snap;
 static struct anchor_err_minute snap_aerr; /* S2-1 (#68) */
@@ -305,16 +306,11 @@ static void minute_step(unsigned step) {
             snap_deferrals = csl_stats()->deferrals;
         }
         /* Polite access (src/psa.h): what Toff, Ton and the ACK's listen
-         * cost (PSA builds), and how often a transmission came within
-         * 100 ms of the one before (both modes, G4 data). Two lines in PSA
-         * builds: one line holds 189 characters (src/log.c), and with
-         * 7-digit totals one line would take 217. */
+         * cost (PSA builds; Toff in step 11), and how often a transmission
+         * came within 100 ms of the one before (both modes, G4 data). One
+         * line holds 189 characters (src/log.c), and with 7-digit totals
+         * one line for all would take 217. */
 #if RADIO_PSA
-        LOG("link: 60 s: polite access: acks refused for toff %lu, frames refused toff %lu ton "
-            "%lu",
-            (unsigned long)snap.ack_toff,
-            (unsigned long)snap.tx_toff,
-            (unsigned long)snap.tx_ton);
         LOG("link: totals: polite access: acks not sent after their listen %lu (late %lu), "
             "listens moved for toff %lu, trains capped %lu",
             (unsigned long)acks_cca_busy,
@@ -462,6 +458,22 @@ static void minute_step(unsigned step) {
             (unsigned long)ls->ra_uni_no_anchor,
             ls->ra_uni_off ? "; OFF until reboot" : "");
     }
+#if RADIO_PSA
+    if (step == 11) {
+        LOG("link: 60 s: polite access: acks refused for toff %lu, frames refused toff %lu ton "
+            "%lu",
+            (unsigned long)snap.ack_toff,
+            (unsigned long)snap.tx_toff,
+            (unsigned long)snap.tx_ton);
+        /* Dialogues (src/psa.h PSA_TON_DLG_US): the ACKs Toff let go, and
+         * the two reasons in "acks refused for toff" above. */
+        LOG("link: 60 s: polite access: acks sent inside a dialogue %lu, dialogue over 4 s %lu, "
+            "other device inside toff %lu",
+            (unsigned long)snap.ack_dlg,
+            (unsigned long)snap.ack_dlg_long,
+            (unsigned long)snap.ack_toff_other);
+    }
+#endif
 }
 
 /* Notification bits taken while a frame of ours is on the air, for the task
