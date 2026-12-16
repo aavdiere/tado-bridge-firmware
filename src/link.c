@@ -768,9 +768,8 @@ static void ra_uni_poll(uint32_t now_ms) {
 /* An exchange with a joiner has just started (#42): the window accepts it,
  * maybe again. A device that pairs again moves its CSL
  * sample grid (bench, 4 re-pairs: the anchor of its earlier membership was
- * 186-490 ms off, against a guard then of about 46 ms each side: 40 ms
- * plus 30 ppm of the anchor's age; 10 ms plus 30 ppm since S3-1,
- * src/csl_guard.h), and its
+ * 186-490 ms off, against a guard of about 46 ms each side: 40 ms plus
+ * 30 ppm of the anchor's age, src/csl_guard.h), and its
  * uplinks carry no phase; only an Enhanced ACK places a new anchor. So its
  * old anchor goes, and its first d/pair takes the full train, as for a new
  * device; the d/pair's Enhanced ACK places the new anchor. A device that

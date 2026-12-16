@@ -44,8 +44,9 @@
  *   CSL_AIRTIME_LIFETIME_US. freedo's host has no such budget.
  * - After one missed ACK the retry goes on the anchor with twice the guard,
  *   and only after two on the full train (freedo: full train after one).
- * - The short train's base guard is 10 ms, set from the anchor error
- *   measured on the bench (S3-1, src/csl_guard.h); freedo: 40 ms.
+ * - The short train's guard is worked out in src/csl_guard.h (S3-1); its
+ *   values are freedo's, 40 ms plus 30 ppm of the anchor's age (a 10 ms
+ *   floor was tried in fa9331f and dropped).
  * - Polite access (docs/polite-access-plan.md stage S4): a busy listen is
  *   deferred at random (csl.h CSL_DEFER_*), the first frame follows the
  *   listen's verdict in the same step with the listen's last sample
@@ -298,8 +299,8 @@ static void anchor_miss(const struct neighbor *n) {
 
 /* The anchor a job of n may use, and whether its guard is widened. No
  * miss in a row: the anchor. One: the anchor again with
- * CSL_WIDE_GUARD_FACTOR times the guard, which costs about 11 wake-up
- * frames (44 with the 40 ms guard before S3-1) instead of the full
+ * CSL_WIDE_GUARD_FACTOR times the guard, which costs about 44 wake-up
+ * frames (11 with the 10 ms guard of fa9331f) instead of the full
  * train's 248 (row 46: a single lost ACK sent the retry on the full
  * train). Two or more: none, the full train, which
  * finds a device that rebooted at a new phase, since its uplinks do not

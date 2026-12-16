@@ -18,17 +18,23 @@
  * 604 s old): the errors grow with the age at a steady rate per device (one
  * valve +11 to +15 ppm, the other -2 to -9 ppm against our clock), and once
  * 30 ppm of the age is taken off no error is above +236 us (phase unit
- * 320 us, CSL_UNIT_US). With 245 errors the 99.9th percentile cannot be told
- * from the maximum, so the maximum is used. 1.5 x 236 us = 354 us is under
- * the floor: the base guard is the floor, 10 ms (was 40 ms, freedo
- * cc1101_bridge.ino:176-199). docs/radio-runtime.md "Short-train guard".
+ * 320 us, CSL_UNIT_US). 1.5 x 236 us = 354 us is under the floor.
+ *
+ * The floor is 40 ms (freedo cc1101_bridge.ino:176-199; the stock train is
+ * 79.4 ms around the sample, freedo docs/PROTOCOL.md:2006). A 10 ms floor
+ * (fa9331f, #72) was dropped after its bench run of 2026-12-16: one valve
+ * missed far more first attempts, although by the anchor error of the ACK
+ * that followed its sample was well inside the train. The anchor error
+ * measures how steady the grid a device reports in its Enhanced ACK is, not
+ * when the device really listens, so it cannot set the floor on its own.
+ * docs/radio-runtime.md "Short-train guard".
  *
  * Hardware independent, no state. Tests: tests/host/test_csl_guard.c. */
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#define CSL_GUARD_FLOOR_US     10000u  /* the formula's minimum (C1) */
+#define CSL_GUARD_FLOOR_US     40000u  /* the formula's minimum (C1); see above */
 #define CSL_ANCHOR_ERR_P999_US 236u    /* measured, see above */
 #define CSL_GUARD_PPM          30u     /* clock error allowed per second of age */
 #define CSL_GUARD_MAX_US       500000u /* half a period (csl.h CSL_PERIOD_US) */
@@ -45,7 +51,7 @@
  * it), plus the drift term. */
 #define CSL_SAMPLE_GUARD_US CSL_GUARD_BASE_US(CSL_ANCHOR_ERR_P999_US)
 
-_Static_assert(CSL_SAMPLE_GUARD_US == 10000u, "S3-1: the floor is the base guard");
+_Static_assert(CSL_SAMPLE_GUARD_US == 40000u, "S3-1: the floor is the base guard");
 _Static_assert(CSL_GUARD_MAX_US >= CSL_WIDE_GUARD_FACTOR * CSL_SAMPLE_GUARD_US,
                "a fresh wide guard fits half a period");
 

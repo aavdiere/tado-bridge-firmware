@@ -5,34 +5,35 @@
 
 #include <stdint.h>
 
-/* The formula of the plan (docs/polite-access-plan.md S3-1): max(10 ms,
+/* The formula of the plan (docs/polite-access-plan.md S3-1) with the floor
+ * back at 40 ms after the 10 ms bench run (src/csl_guard.h): max(40 ms,
  * 1.5 x the 99.9th-percentile error), rounded up. */
 static void test_base(void) {
-    CHECK_EQ(CSL_GUARD_BASE_US(0u), 10000u);
-    CHECK_EQ(CSL_GUARD_BASE_US(236u), 10000u); /* the bench's error: the floor */
-    CHECK_EQ(CSL_GUARD_BASE_US(6666u), 10000u);
-    CHECK_EQ(CSL_GUARD_BASE_US(6667u), 10001u); /* 1.5 x 6667 = 10000.5 */
-    CHECK_EQ(CSL_GUARD_BASE_US(7266u), 10899u);
-    CHECK_EQ(CSL_GUARD_BASE_US(10000u), 15000u);
-    CHECK_EQ(CSL_SAMPLE_GUARD_US, 10000u);
+    CHECK_EQ(CSL_GUARD_BASE_US(0u), 40000u);
+    CHECK_EQ(CSL_GUARD_BASE_US(236u), 40000u); /* the bench's error: the floor */
+    CHECK_EQ(CSL_GUARD_BASE_US(26666u), 40000u);
+    CHECK_EQ(CSL_GUARD_BASE_US(26667u), 40001u); /* 1.5 x 26667 = 40000.5 */
+    CHECK_EQ(CSL_GUARD_BASE_US(29066u), 43599u);
+    CHECK_EQ(CSL_GUARD_BASE_US(40000u), 60000u);
+    CHECK_EQ(CSL_SAMPLE_GUARD_US, 40000u);
 }
 
 /* The base plus 30 ppm of the age, doubled for the wide retry, at most half
  * a period. */
 static void test_guard(void) {
-    CHECK_EQ(csl_guard_us(0u, false), 10000u);
-    CHECK_EQ(csl_guard_us(0u, true), 20000u);
-    CHECK_EQ(csl_guard_us(1000000u, false), 10030u);
-    CHECK_EQ(csl_guard_us(33333u, false), 10000u); /* 0.99999 us of drift: rounded down */
-    CHECK_EQ(csl_guard_us(34000u, false), 10001u);
-    CHECK_EQ(csl_guard_us(600000000u, false), 28000u);
-    CHECK_EQ(csl_guard_us(600000000u, true), 56000u);
-    CHECK_EQ(csl_guard_us(3600000000u, false), 118000u);
-    CHECK_EQ(csl_guard_us(4500000000ull, false), 145000u);
-    CHECK_EQ(csl_guard_us(4500000000ull, true), 290000u);
-    /* Half a period at most: 30 ppm of 16 333 s is 490 ms. */
-    CHECK_EQ(csl_guard_us(16333000000ull, false), 499990u);
-    CHECK_EQ(csl_guard_us(16334000000ull, false), 500000u);
+    CHECK_EQ(csl_guard_us(0u, false), 40000u);
+    CHECK_EQ(csl_guard_us(0u, true), 80000u);
+    CHECK_EQ(csl_guard_us(1000000u, false), 40030u);
+    CHECK_EQ(csl_guard_us(33333u, false), 40000u); /* 0.99999 us of drift: rounded down */
+    CHECK_EQ(csl_guard_us(34000u, false), 40001u);
+    CHECK_EQ(csl_guard_us(600000000u, false), 58000u);
+    CHECK_EQ(csl_guard_us(600000000u, true), 116000u);
+    CHECK_EQ(csl_guard_us(3600000000u, false), 148000u);
+    CHECK_EQ(csl_guard_us(4500000000ull, false), 175000u);
+    CHECK_EQ(csl_guard_us(4500000000ull, true), 350000u);
+    /* Half a period at most: 30 ppm of 15 333 s is 460 ms. */
+    CHECK_EQ(csl_guard_us(15333000000ull, false), 499990u);
+    CHECK_EQ(csl_guard_us(15334000000ull, false), 500000u);
     CHECK_EQ(csl_guard_us(8000000000ull, true), 500000u);
     CHECK_EQ(csl_guard_us(UINT64_MAX / 64u, false), 500000u);
     CHECK_EQ(csl_guard_us(UINT64_MAX / 64u, true), 500000u);
