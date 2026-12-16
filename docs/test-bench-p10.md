@@ -41,3 +41,7 @@ Real device: a VA02 valve (serial in the analysis, not repeated here). Analysis 
 - **Not relayed:** a wheel change to 25 C on the reset valve at 21:22:43Z was not relayed to the spare, because the 15 s gate held it back (gates moved to 27 s in `6c58bde`, #67).
 - **Airtime exhaustion 20:55-21:08Z**, ended by `d/reboot` at 21:08:47Z; second `d/reboot` at 21:15:04Z (permission of 2026-12-15, `docs/README.md`).
 - **Result:** real device paired, found x2 2.03, zone relay verified: the last open item of #63 is done.
+
+### Build e1a947a over the air, 2026-12-16 (UTC) [V]
+
+OTA upload 02:39:03Z, 215 blocks in 28.1 s, boot confirmed about 02:41Z. 30-minute check 02:41-03:10Z with 2 valves: listen short 0, by gap 0; ACKs prepared 25, sent 25, too late 0; refused ACKs 0; airtime last hour 6.7 s; zone relay 6 of 6; periodic RA gap 660 s; ICMPv6 NS/NA counters 0 (no NS seen), unicast RA 0; channel-26 transmissions of ours 0. S2 baseline of the run before it: `radio-runtime.md`, "S2 baseline of the 4 h run".
