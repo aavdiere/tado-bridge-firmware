@@ -816,8 +816,11 @@ psa_check(const struct emission *e, uint32_t now, size_t len, uint32_t *extra_us
     /* A frame of the task less than Tdisregard after the task's own last
      * frame continues its transmission (a wake-up train). After an
      * Enhanced ACK of the interrupt (another stamp) it never does: the ACK
-     * is a transmission of its own. */
-    if (gap < PSA_TDISREGARD_US && e->start_us == task_start_us) {
+     * is a transmission of its own. The gap is measured now, up to
+     * PSA_SETUP_US before the STX: kept that much under Tdisregard, so the
+     * gap on the air is under it too. A 1 % build counts with the
+     * Tdisregard it had (close_starts, data only). */
+    if (gap < PSA_TDISREGARD_US - (RADIO_PSA ? PSA_SETUP_US : 0u) && e->start_us == task_start_us) {
         *cont = true;
 #if RADIO_PSA
         if ((uint32_t)(now - trans_start_us) + AIRTIME_FRAME_US(len) > PSA_TON_US) {
