@@ -19,6 +19,16 @@
 #define BYTE_US     160u /* 50 kbps */
 #define TX_SETUP_US 250u /* strobes, FIFO write, IDLE to TX */
 #define ACK_TURN_US 370u /* a device answers 0.35-0.39 ms after the Data frame */
+/* Wake-up frames of a fresh short train (src/csl_guard.h, S3-1: 10 ms each
+ * side; 3.9 ms frames here) and of a fresh wide retry (twice the guard):
+ * SHORT_MIN-SHORT_MAX, WIDE_MIN-WIDE_MAX (with the 40 ms guard before S3-1
+ * 19-23 and 40-46). */
+#define SHORT_WAKES (2u * CSL_SAMPLE_GUARD_US / 3900u)
+#define SHORT_MIN   (SHORT_WAKES - 1u)
+#define SHORT_MAX   (SHORT_WAKES + 3u)
+#define WIDE_WAKES  (2u * CSL_WIDE_GUARD_FACTOR * CSL_SAMPLE_GUARD_US / 3900u)
+#define WIDE_MIN    (WIDE_WAKES - 1u)
+#define WIDE_MAX    (WIDE_WAKES + 5u)
 
 struct sent {
     uint64_t start_us, end_us;
@@ -425,13 +435,14 @@ static void test_bootstrap_then_anchored(void) {
     CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
     run_until(t1 + 1500000);
     wakes = count_class(MAC_WAKEUP, first);
-    CHECK(wakes >= 19 && wakes <= 23); /* about 80 ms of 3.9 ms frames */
+    CHECK(wakes >= SHORT_MIN && wakes <= SHORT_MAX); /* 2 x 10 ms of 3.9 ms frames */
     CHECK_EQ(n_sent - first, wakes + 1);
     uint64_t sample = dev_last_sample(&d, sent[n_sent - 1].start_us);
     long long before = (long long)(sample - sent[first].start_us);
     long long after  = (long long)(sent[n_sent - 1].start_us - sample);
-    CHECK(before > 35000 && before < 45000); /* 40 ms guard each side */
-    CHECK(after > 35000 && after < 50000);
+    /* The guard each side. */
+    CHECK(before > (long long)CSL_SAMPLE_GUARD_US - 5000 && before < (long long)CSL_SAMPLE_GUARD_US + 5000);
+    CHECK(after > (long long)CSL_SAMPLE_GUARD_US - 5000 && after < (long long)CSL_SAMPLE_GUARD_US + 10000);
     CHECK_EQ(d.heard, 2);
     CHECK_EQ(d.last_seq, 0x41);
     CHECK_EQ(d.last_counter, 1001);
@@ -540,11 +551,11 @@ static void test_anchor_miss_falls_back(void) {
     CHECK_EQ(reports[2].outcome, CSL_NO_ACK);
     CHECK(reports[2].anchored && !reports[2].final);
     CHECK_EQ(reports[2].attempt, 2);
-    CHECK(reports[2].wake_frames >= 40 && reports[2].wake_frames <= 46);
+    CHECK(reports[2].wake_frames >= WIDE_MIN && reports[2].wake_frames <= WIDE_MAX);
     CHECK_EQ(reports[3].outcome, CSL_DELIVERED);
     CHECK(!reports[3].anchored);
     CHECK_EQ(reports[3].attempt, 3);
-    CHECK(count_class(MAC_WAKEUP, first) > 250 + 40);
+    CHECK(count_class(MAC_WAKEUP, first) > 250 + WIDE_MIN);
 
     /* Four misses in a row drop the anchor. */
     d.deaf = true;
@@ -833,10 +844,10 @@ static void test_drift(void) {
             CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
             CHECK(reports[r0].anchored);
             CHECK_EQ(reports[r0].attempt, 1);
-            /* The guard grows with the age of the anchor: 40 ms plus 30 ppm
+            /* The guard grows with the age of the anchor: 10 ms plus 30 ppm
              * each side. */
             unsigned  wakes  = count_class(MAC_WAKEUP, first);
-            long long expect = 2 * (40000 + 30ll * gaps[k]) / 3900;
+            long long expect = 2 * (CSL_SAMPLE_GUARD_US + 30ll * gaps[k]) / 3900;
             CHECK(wakes >= expect - 3 && wakes <= expect + 4);
         }
     }
@@ -856,7 +867,10 @@ static uint32_t charge_of(unsigned from, unsigned to) {
 }
 
 static void test_anchor_error(void) {
-    static const int      ppms[] = {-40, -6, 0, 25, 40};
+    /* Up to the 30 ppm the guard allows for (src/csl_guard.h; -40 and +40
+     * before S3-1, when the 40 ms base covered another 10 ppm over an
+     * hour). */
+    static const int      ppms[] = {-30, -6, 0, 25, 30};
     static const unsigned gaps[] = {1, 27, 300, 3600};
     for (unsigned p = 0; p < sizeof ppms / sizeof ppms[0]; p++) {
         reset();
@@ -1307,9 +1321,13 @@ static const struct sent *data_after(unsigned from, unsigned *wakes) {
     return NULL;
 }
 
-/* A job waits in ST_WAIT for an anchored device's sample, its listen 80 ms
- * away (csl_busy() false), when a 150 ms sector erase becomes due (the
- * bench's longest cycle was 151 ms). */
+/* A job waits in ST_WAIT for an anchored device's sample, its listen
+ * WAIT_AHEAD_US away (csl_busy() false), when a 150 ms sector erase becomes
+ * due (the bench's longest cycle was 151 ms): the erase ends 5 ms after the
+ * sample, inside the train (80 ms ahead with the 40 ms guard before S3-1,
+ * 26 ms after the sample). */
+#define WAIT_AHEAD_US (150000u - CSL_LBT_LISTEN_US - CSL_SAMPLE_GUARD_US - 5000u)
+_Static_assert(WAIT_AHEAD_US > 10000u, "csl_busy() is false that far ahead");
 static struct device *setup_waiting_job(struct device *d) {
     reset();
     add_device(d, 0xA0, 300000, 0);
@@ -1318,8 +1336,8 @@ static struct device *setup_waiting_job(struct device *d) {
     CHECK(csl_anchor_known(d->eui));
     CHECK(csl_enqueue_data(d->eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
     uint32_t to_listen = csl_step();
-    CHECK(to_listen > 100000u);
-    now_us += to_listen - 80000u;
+    CHECK(to_listen > WAIT_AHEAD_US + 20000u);
+    now_us += to_listen - WAIT_AHEAD_US;
     CHECK(!csl_busy());
     erase_pending = true;
     return d;
@@ -1330,7 +1348,8 @@ static void test_flash_waits_for_idle(void) {
     struct loop_sim s = {.due = erase_due, .done = erase_done, .work_us = 150000u};
 
     /* The old gate: the erase runs in ST_WAIT and the short train starts
-     * about 70 ms late, as on the bench (4 wake-up frames, no ACK). */
+     * late, after the sample, as on the bench (there 4 wake-up frames, no
+     * ACK). */
     setup_waiting_job(&d);
     unsigned first = n_sent, r0 = n_reports, wakes = 0;
     s.gate     = gate_old;
@@ -1358,7 +1377,7 @@ static void test_flash_waits_for_idle(void) {
     CHECK_EQ(s.works, 1);
     const struct sent *data = data_after(first, &wakes);
     CHECK(data != NULL);
-    CHECK(wakes >= 19 && wakes <= 23);
+    CHECK(wakes >= SHORT_MIN && wakes <= SHORT_MAX);
     CHECK_EQ(n_reports, r0 + 1u);
     CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
     CHECK_EQ(reports[r0].attempt, 1);
@@ -1551,15 +1570,17 @@ static void test_update_windows_under_traffic(void) {
                 if (c == MAC_WAKEUP) {
                     wakes++;
                 } else if (c == MAC_DATA || c == MAC_DATA_PENDING) {
-                    short_trains += wakes >= 19 && wakes <= 23;
+                    short_trains += wakes >= SHORT_MIN && wakes <= SHORT_MAX;
                     wakes = 0;
                 }
             }
             printf("test_csl: update windows under traffic: %u operations of 250 ms, %u downlinks "
-                   "delivered, %u with a short train of 19-23 wake-up frames\n",
+                   "delivered, %u with a short train of %u-%u wake-up frames\n",
                    s.works,
                    n_reports,
-                   short_trains);
+                   short_trains,
+                   SHORT_MIN,
+                   SHORT_MAX);
             CHECK(s.works >= 50);
             CHECK(n_reports >= 50);
             for (unsigned i = 0; i < n_reports; i++) {
@@ -2051,7 +2072,7 @@ static void test_anchor_index(void) {
     CHECK(count_class(MAC_WAKEUP, first) < 30);
 
     /* The anchor 75 minutes old: both slow paths, the same short train
-     * (40 ms plus 30 ppm of 4500 s each side, about 90 frames). */
+     * (10 ms plus 30 ppm of 4500 s each side, about 74 frames). */
     run_until(now_us + 4500000000ull);
     first = n_sent;
     CHECK(csl_enqueue_data(y.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
@@ -2061,7 +2082,8 @@ static void test_anchor_index(void) {
     CHECK_EQ(reports[1].attempt, 1);
     CHECK(reports[1].anchored);
     unsigned wakes = count_class(MAC_WAKEUP, first);
-    CHECK(wakes >= 2 * (40000 + 30 * 4500) / 3900 - 3 && wakes <= 2 * (40000 + 30 * 4500) / 3900 + 4);
+    CHECK(wakes >= 2 * (CSL_SAMPLE_GUARD_US + 30 * 4500) / 3900 - 3
+          && wakes <= 2 * (CSL_SAMPLE_GUARD_US + 30 * 4500) / 3900 + 4);
     CHECK_EQ(y.heard, 2);
 }
 
@@ -2139,10 +2161,10 @@ static uint32_t cost_of(uint32_t span) {
            + (span / CSL_WAKE_AIR_US + 2u) * PSA_SETUP_US;
 }
 #define COST_FULL  cost_of(1000000u)
-#define COST_SHORT cost_of(80000u)
+#define COST_SHORT cost_of(2u * CSL_SAMPLE_GUARD_US)
 #else
 #define COST_FULL   ((1000000u / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
-#define COST_SHORT  ((80000u / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
+#define COST_SHORT  ((2u * CSL_SAMPLE_GUARD_US / CSL_WAKE_AIR_US + 2u) * COST_WAKE + COST_FRAME)
 #endif
 /* A short train on an anchor up to a minute old: 30 ppm of drift adds up
  * to 1.8 ms each side, one or two wake-up frames more. */
@@ -2160,9 +2182,10 @@ static void anchor_device(struct device *d, uint16_t id) {
 static void test_airtime_cost_bound(void) {
 #if RADIO_PSA
     CHECK_EQ(COST_FULL, PSA_TON_PLAN_US + 273u * PSA_SETUP_US);
-    CHECK_EQ(COST_SHORT, 80000u + 2u * 3803u + 22318u + CSL_PSA_SLACK_US + 23u * PSA_SETUP_US);
+    CHECK_EQ(COST_SHORT, 20000u + 2u * 3803u + 22318u + CSL_PSA_SLACK_US + 7u * PSA_SETUP_US);
 #else
     CHECK_EQ(COST_FULL, 273u * 3803u + 22318u);
+    CHECK_EQ(COST_SHORT, 7u * 3803u + 22318u);
 #endif
     reset();
     struct device d;
@@ -2176,7 +2199,8 @@ static void test_airtime_cost_bound(void) {
     CHECK_EQ(reports[1].attempt, 1);
     CHECK(reports[1].anchored);
     CHECK(air_used - before <= COST_SHORT);
-    CHECK(air_used - before > COST_SHORT * 70u / 100u);
+    /* The bound takes a frame of MAC_FRAME_MAX bytes; this one is short. */
+    CHECK(air_used - before > (COST_SHORT - COST_FRAME) * 70u / 100u);
 }
 
 /* Each threshold: what fits starts, what does not waits with its attempts
@@ -2405,33 +2429,33 @@ static void test_airtime_ceiling(void) {
 }
 
 /* After one missed ACK, attempt 2 goes on the anchor with twice the guard
- * (about 44 wake-up frames, not 248): a device whose sample moved 60 ms,
- * outside the 40 ms guard but inside 80 ms, is found there; the ACK
+ * (about 11 wake-up frames, not 248): a device whose sample moved 15 ms,
+ * outside the 10 ms guard but inside 20 ms, is found there; the ACK
  * refreshes the anchor, and the next frame has the normal guard again. */
 static void test_wide_retry(void) {
     reset();
     struct device d;
     add_device(&d, 0xA0, 250000, 0);
     anchor_device(&d, 1);
-    d.first_sample_us += 60000;
+    d.first_sample_us -= 3u * CSL_SAMPLE_GUARD_US / 2u; /* earlier: before the train */
     unsigned r0 = n_reports;
     CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
     run_until(now_us + 6000000);
     CHECK_EQ(n_reports, r0 + 2);
     CHECK_EQ(reports[r0].outcome, CSL_NO_ACK);
     CHECK(reports[r0].anchored);
-    CHECK(reports[r0].wake_frames >= 19 && reports[r0].wake_frames <= 24);
+    CHECK(reports[r0].wake_frames >= SHORT_MIN && reports[r0].wake_frames <= SHORT_MAX + 1u);
     CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
     CHECK_EQ(reports[r0 + 1].attempt, 2);
     CHECK(reports[r0 + 1].anchored);
-    CHECK(reports[r0 + 1].wake_frames >= 40 && reports[r0 + 1].wake_frames <= 46);
+    CHECK(reports[r0 + 1].wake_frames >= WIDE_MIN && reports[r0 + 1].wake_frames <= WIDE_MAX);
     CHECK(csl_anchor_known(d.eui));
     CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
     run_until(now_us + 3000000);
     CHECK_EQ(n_reports, r0 + 3);
     CHECK_EQ(reports[r0 + 2].outcome, CSL_DELIVERED);
     CHECK_EQ(reports[r0 + 2].attempt, 1);
-    CHECK(reports[r0 + 2].wake_frames >= 19 && reports[r0 + 2].wake_frames <= 24);
+    CHECK(reports[r0 + 2].wake_frames >= SHORT_MIN && reports[r0 + 2].wake_frames <= SHORT_MAX + 1u);
 }
 
 

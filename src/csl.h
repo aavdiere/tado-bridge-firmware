@@ -14,6 +14,7 @@
 #define CSL_H
 
 #include "airtime.h"
+#include "csl_guard.h"
 #include "mac.h"
 #include "phy.h"
 
@@ -22,16 +23,16 @@
 #include <stdint.h>
 
 /* Timing, from freedo cc1101_bridge.ino:176-199 unless noted. */
-#define CSL_PERIOD_US       1000000u /* devices sample once a second */
-#define CSL_UNIT_US         320u     /* rendezvous and phase unit */
-#define CSL_SAMPLE_GUARD_US 40000u   /* train starts this long before the sample... */
-#define CSL_GUARD_PPM       30u      /* ...plus this much of the anchor's age */
-#define CSL_GUARD_MAX_US    (CSL_PERIOD_US / 2u)
-#define CSL_BOOTSTRAP_US    1000000u /* train without an anchor: a whole period */
-#define CSL_WAKE_CAP        300u     /* runaway limit; a 1 s train is about 255 frames */
-#define CSL_ANCHOR_MISSES   4u       /* missed ACKs in a row that drop an anchor */
-#define CSL_ACK_WINDOW_US   50000u   /* freedo internal/radio/live.go:167 */
-#define CSL_TXN_MARGIN_US   400000u
+#define CSL_PERIOD_US     1000000u /* devices sample once a second */
+#define CSL_UNIT_US       320u     /* rendezvous and phase unit */
+#define CSL_BOOTSTRAP_US  1000000u /* train without an anchor: a whole period */
+#define CSL_WAKE_CAP      300u     /* runaway limit; a 1 s train is about 255 frames */
+#define CSL_ANCHOR_MISSES 4u       /* missed ACKs in a row that drop an anchor */
+#define CSL_ACK_WINDOW_US 50000u   /* freedo internal/radio/live.go:167 */
+#define CSL_TXN_MARGIN_US 400000u
+/* The short train's guard: CSL_SAMPLE_GUARD_US plus CSL_GUARD_PPM of the
+ * anchor's age each side of the sample, at most CSL_GUARD_MAX_US
+ * (src/csl_guard.h, S3-1). */
 
 /* Listen before transmit, as the stock coordinator does it: a random
  * backoff of 0-6 x 640 us, then a 3.968 ms listen that ends where the train
@@ -111,10 +112,8 @@
 #define CSL_AIRTIME_RECHECK_US  10000000u
 #define CSL_AIRTIME_LIFETIME_US 93000000u
 
-/* A retry on the anchor (docs/open-questions.md row 46): after one missed
- * ACK in a row the next attempt goes on the anchor again with twice the
- * guard; after two, on the full train (csl.c anchor_for()). */
-#define CSL_WIDE_GUARD_FACTOR 2u
+/* A retry on the anchor: CSL_WIDE_GUARD_FACTOR (src/csl_guard.h). */
+_Static_assert(CSL_GUARD_MAX_US == CSL_PERIOD_US / 2u, "the guard is at most half a period");
 
 #define CSL_ANCHORS 64u /* owner decision 2026-12-10: 64 devices (docs/any-device-plan.md) */
 /* Downlink frames that can wait at once, over all devices (owner decision

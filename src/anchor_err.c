@@ -1,8 +1,12 @@
 /* The minute summary of the CSL anchor error (S2-1, #68): src/anchor_err.h. */
 #include "anchor_err.h"
 
+#include "csl_guard.h"
+
 #include <stdio.h>
 #include <string.h>
+
+_Static_assert(ANCHOR_ERR_PPM == CSL_GUARD_PPM, "base is the part the guard's drift term leaves");
 
 void anchor_err_add(struct anchor_err_minute *m, uint8_t slot, int32_t err_us, uint32_t age_ms) {
     if (m->n >= ANCHOR_ERR_SAMPLES) {

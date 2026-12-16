@@ -44,6 +44,8 @@
  *   CSL_AIRTIME_LIFETIME_US. freedo's host has no such budget.
  * - After one missed ACK the retry goes on the anchor with twice the guard,
  *   and only after two on the full train (freedo: full train after one).
+ * - The short train's base guard is 10 ms, set from the anchor error
+ *   measured on the bench (S3-1, src/csl_guard.h); freedo: 40 ms.
  * - Polite access (docs/polite-access-plan.md stage S4): a busy listen is
  *   deferred at random (csl.h CSL_DEFER_*), the first frame follows the
  *   listen's verdict in the same step with the listen's last sample
@@ -296,9 +298,10 @@ static void anchor_miss(const struct neighbor *n) {
 
 /* The anchor a job of n may use, and whether its guard is widened. No
  * miss in a row: the anchor. One: the anchor again with
- * CSL_WIDE_GUARD_FACTOR times the guard, which costs about 44 wake-up
- * frames instead of the full train's 248 (row 46: a single lost ACK sent
- * the retry on the full train). Two or more: none, the full train, which
+ * CSL_WIDE_GUARD_FACTOR times the guard, which costs about 11 wake-up
+ * frames (44 with the 40 ms guard before S3-1) instead of the full
+ * train's 248 (row 46: a single lost ACK sent the retry on the full
+ * train). Two or more: none, the full train, which
  * finds a device that rebooted at a new phase, since its uplinks do not
  * show it (freedo anchorForJob with the bootstrap flag goes there after
  * one). A device that pairs again loses its anchor at once (#42,
@@ -314,16 +317,9 @@ static struct anchor *anchor_for(const struct neighbor *n, bool *wide) {
 
 /* Half the wake train around a sample: the base guard plus the clock error
  * that can have built up since the last refresh, times
- * CSL_WIDE_GUARD_FACTOR for a wide retry. An age of up to 143 s is worked
- * out in 32 bits, the same result without the library's 64-bit division
- * (fw-reviewer M1 of #65). */
+ * CSL_WIDE_GUARD_FACTOR for a wide retry (src/csl_guard.h, S3-1). */
 static uint32_t anchor_guard(const struct anchor *a, uint64_t sample_us, bool wide) {
-    uint64_t age   = sample_us > a->refresh_us ? sample_us - a->refresh_us : 0;
-    uint64_t drift = age <= UINT32_MAX / CSL_GUARD_PPM
-                         ? (uint64_t)((uint32_t)age * CSL_GUARD_PPM / 1000000u)
-                         : age * CSL_GUARD_PPM / 1000000u;
-    uint64_t guard = (CSL_SAMPLE_GUARD_US + drift) * (wide ? CSL_WIDE_GUARD_FACTOR : 1u);
-    return guard > CSL_GUARD_MAX_US ? CSL_GUARD_MAX_US : (uint32_t)guard;
+    return csl_guard_us(sample_us > a->refresh_us ? sample_us - a->refresh_us : 0u, wide);
 }
 
 /* The first sample that leaves its whole guard after `from`. A closer one

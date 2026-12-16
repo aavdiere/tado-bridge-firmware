@@ -29,7 +29,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_freqoff test_pair_found test_txgate_ch26 test_cc110l_ch26 test_store_ch26 \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
          test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
-         test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt test_anchor_err test_txkind \
+         test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt test_anchor_err test_csl_guard test_txkind \
          test_icmp6 test_cca test_csl_psa test_cc110l_psa test_airtime_psa test_link_psa
 
 # Protocol modules each test links.
@@ -184,6 +184,7 @@ test_link_psa_SRCS := $(test_link_SRCS)
 test_link_psa_PSA := 1
 # S2-1 (#68): the anchor error's minute summary and its lines.
 test_anchor_err_SRCS := anchor_err.c
+# S3-1 (#72): the short train's guard (header only).
 # S2-2 (#69): transmissions by kind and their lines.
 test_txkind_SRCS := txkind.c
 # Neighbor Advertisement and Echo Reply to a device (#88), and the check
