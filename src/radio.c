@@ -172,18 +172,27 @@ struct anchor_err_minute radio_aerr;
  * minute's counters and clears them, so every 60 s figure covers the same
  * 60 s however late its step is written; totals are read when their step runs.
  * One step is at most two lines. Radio task, in quiet(). A PSA build has one
- * step more (11: its Toff lines). */
-#define MINUTE_STEPS (11u + RADIO_PSA)
+ * step more (11: its Toff lines); the last step is the wake train phase's
+ * (#91). */
+#define MINUTE_STEPS (12u + RADIO_PSA)
+#define STEP_PHASE   (MINUTE_STEPS - 1u)
+_Static_assert(CSL_ANCHORS <= ANCHOR_DRIFT_SLOTS, "every anchor's estimate fits the minute");
 _Static_assert((MINUTE_STEPS * MINUTE_SLOT_MS) < 60000u, "the report ends within its minute");
-static struct counters          snap;
-static struct anchor_err_minute snap_aerr; /* S2-1 (#68) */
-static unsigned                 snap_aerr_pos;
-static struct txkind_minute     snap_tx; /* S2-2 (#69) */
-static struct freqoff_report    snap_fr;
-static bool                     snap_rssi_seen;
-static uint32_t                 snap_deferrals; /* csl_stats() at the last line (#79) */
-static int                      snap_rssi_x2;
-static struct minute_slots      slots;
+static struct counters            snap;
+static struct anchor_err_minute   snap_aerr; /* S2-1 (#68) */
+static unsigned                   snap_aerr_pos;
+static struct txkind_minute       snap_tx; /* S2-2 (#69) */
+static struct freqoff_report      snap_fr;
+static bool                       snap_rssi_seen;
+static uint32_t                   snap_deferrals; /* csl_stats() at the last line (#79) */
+static struct anchor_drift_minute snap_drift;     /* #91 */
+/* The anchor error's and the phase's lines (steps 7, 8 and STEP_PHASE):
+ * radio task only, off its stack. */
+static char                minute_line[ANCHOR_ERR_LINE_MAX + 1u];
+static unsigned            snap_drift_pos;
+static struct csl_stats    drift_last; /* csl_stats() at the last minute (#91) */
+static int                 snap_rssi_x2;
+static struct minute_slots slots;
 
 static void minute_begin(TickType_t now) {
     snap           = radio_minute;
@@ -197,6 +206,23 @@ static void minute_begin(TickType_t now) {
     snap_aerr_pos = 0;
     anchor_err_sort(&snap_aerr); /* at most 48 samples */
     link_tx_minute(&snap_tx);
+    /* The wake train phase (#91): the minute's counts, every estimate. */
+    const struct csl_stats *cs = csl_stats();
+    snap_drift.anchored        = cs->anchored - drift_last.anchored;
+    snap_drift.steered         = cs->steered - drift_last.steered;
+    snap_drift.shift_us        = cs->shift_us - drift_last.shift_us;
+    snap_drift.no_drift        = cs->no_drift - drift_last.no_drift;
+    drift_last                 = *cs;
+    snap_drift.n               = 0;
+    for (unsigned i = 0; i < CSL_ANCHORS; i++) {
+        int16_t mppm = 0;
+        if (csl_drift_of(i, &mppm)) {
+            snap_drift.slot[snap_drift.n] = (uint8_t)i;
+            snap_drift.mppm[snap_drift.n] = mppm;
+            snap_drift.n++;
+        }
+    }
+    snap_drift_pos = 0;
     minute_slots_begin(&slots, (uint32_t)now, MINUTE_STEPS);
 }
 
@@ -410,10 +436,9 @@ static void minute_step(unsigned step) {
     if (step == 7 || step == 8) {
         /* The anchor error (S2-1, #68): up to four lines, two a step; the
          * fourth counts the devices it could not show. */
-        static char l[ANCHOR_ERR_LINE_MAX + 1u]; /* radio task only; off its stack */
         for (unsigned k = 0; k < 2u; k++) {
-            if (anchor_err_line(&snap_aerr, &snap_aerr_pos, step == 8 && k == 1u, l)) {
-                LOG("%s", l);
+            if (anchor_err_line(&snap_aerr, &snap_aerr_pos, step == 8 && k == 1u, minute_line)) {
+                LOG("%s", minute_line);
             }
         }
     }
@@ -457,6 +482,15 @@ static void minute_step(unsigned step) {
             (unsigned long)ls->ra_uni_crowd,
             (unsigned long)ls->ra_uni_no_anchor,
             ls->ra_uni_off ? "; OFF until reboot" : "");
+    }
+    if (step == STEP_PHASE) {
+        /* The wake train phase (#91): two lines at most, the second ends
+         * with the count of the devices it could not show. */
+        for (unsigned k = 0; k < 2u; k++) {
+            if (anchor_drift_line(&snap_drift, &snap_drift_pos, k == 1u, minute_line)) {
+                LOG("%s", minute_line);
+            }
+        }
     }
 #if RADIO_PSA
     if (step == 11) {

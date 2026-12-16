@@ -131,3 +131,59 @@ bool anchor_err_line(const struct anchor_err_minute *m, unsigned *pos, bool last
     *pos = i + 1u;
     return true;
 }
+
+/* --- Wake train phase (#91) ------------------------------------------------- */
+/* " s<slot> <+ppm.d>": tenths of a ppm, rounded half away from zero. */
+static int drift_entry(uint8_t slot, int16_t mppm, char *b, size_t cap) {
+    int32_t t   = ((int32_t)mppm + (mppm < 0 ? -50 : 50)) / 100;
+    int32_t mag = t < 0 ? -t : t;
+    return snprintf(b,
+                    cap,
+                    " s%u %c%ld.%ld",
+                    (unsigned)slot,
+                    t < 0 ? '-' : '+',
+                    (long)(mag / 10),
+                    (long)(mag % 10));
+}
+
+bool anchor_drift_line(const struct anchor_drift_minute *m, unsigned *pos, bool last, char *out) {
+    int len;
+    if (*pos == 0u) {
+        if (m->anchored == 0u && m->n == 0u) {
+            return false;
+        }
+        len = snprintf(out,
+                       ANCHOR_ERR_LINE_MAX + 1u,
+                       "csl: 60 s phase: short trains %lu, steered %lu (mean %lu us), no drift "
+                       "estimate %lu; drift ppm:",
+                       (unsigned long)m->anchored,
+                       (unsigned long)m->steered,
+                       (unsigned long)(m->steered ? m->shift_us / m->steered : 0u),
+                       (unsigned long)m->no_drift);
+    } else {
+        if (*pos - 1u >= m->n) {
+            return false;
+        }
+        len = snprintf(out, ANCHOR_ERR_LINE_MAX + 1u, "csl: drift ppm, more:");
+    }
+    unsigned i = *pos == 0u ? 0u : *pos - 1u;
+    while (i < m->n) {
+        char     e[24];
+        int      el   = drift_entry(m->slot[i], m->mppm[i], e, sizeof e);
+        unsigned room = ANCHOR_ERR_LINE_MAX - (unsigned)len;
+        unsigned need = (unsigned)el + (last && i + 1u < m->n ? TRAILER_MAX : 0u);
+        if (el <= 0 || need > room) {
+            break;
+        }
+        memcpy(out + len, e, (size_t)el + 1u);
+        len += el;
+        i++;
+    }
+    if (last && i < m->n) {
+        snprintf(
+            out + len, ANCHOR_ERR_LINE_MAX + 1u - (size_t)len, " +%u slots not shown", m->n - i);
+        i = m->n;
+    }
+    *pos = i + 1u;
+    return true;
+}

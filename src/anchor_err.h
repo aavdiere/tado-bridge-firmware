@@ -67,4 +67,28 @@ unsigned anchor_err_devices(const struct anchor_err_minute *m);
  * changes it no other way. */
 bool anchor_err_line(const struct anchor_err_minute *m, unsigned *pos, bool last, char *out);
 
+/* The wake train phase's minute (#91, src/csl_steer.h): the minute's
+ * trains on an anchor, how many of them were steered (started earlier for
+ * the phase) and by how much on average, how many had no drift estimate
+ * for their device, and every device's drift estimate, by its anchor table
+ * slot (no address in the log), in thousandths of a ppm. Lines:
+ *   "csl: 60 s phase: short trains A, steered S (mean M us), no drift
+ *    estimate N; drift ppm: s<slot> <+ppm.d> ..." and, if more devices
+ *    have one, "csl: drift ppm, more: ...", the last line ending with
+ *    "+K slots not shown" if some do not fit. */
+#define ANCHOR_DRIFT_SLOTS 64u
+
+struct anchor_drift_minute {
+    uint32_t anchored, steered, shift_us, no_drift;
+    uint8_t  n;
+    uint8_t  slot[ANCHOR_DRIFT_SLOTS];
+    int16_t  mppm[ANCHOR_DRIFT_SLOTS];
+};
+
+/* As anchor_err_line(): the next line into out (ANCHOR_ERR_LINE_MAX + 1
+ * bytes); *pos 0 for the first; false, and nothing written, when there is
+ * nothing (more) to print: no line at all for a minute without a train on
+ * an anchor and without an estimate. */
+bool anchor_drift_line(const struct anchor_drift_minute *m, unsigned *pos, bool last, char *out);
+
 #endif
