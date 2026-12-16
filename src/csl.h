@@ -342,8 +342,20 @@ bool csl_port_listen_busy(void);
 /* Polite spectrum access (RADIO_PSA builds, src/psa.h; #81): the earliest
  * time on csl_port_now() at which a new transmission of ours may start,
  * PSA_TOFF_US after our last one ended (Enhanced ACKs and beacons
- * included). No listen starts before it. Not called in 1 % builds. */
+ * included). No listen starts before it. Not called in 1 % builds.
+ * Contract: an absolute time on csl_port_now()'s clock while some of Toff
+ * is left, and 0 when a transmission may start now. The coordinator
+ * compares it with the now it read at the start of csl_step(), and the
+ * clock has moved on since, so "now plus nothing left" is never "free":
+ * it would put every listen off for ever (bench 2026-12-16,
+ * docs/radio-runtime.md). The port builds it with csl_tx_free_at() from
+ * the driver's time left (cc110l_toff_left_us()) and the clock read after
+ * it, which the host tests compile as well. */
 uint64_t csl_port_tx_free_at(void);
+
+static inline uint64_t csl_tx_free_at(uint64_t now, uint32_t left_us) {
+    return left_us == 0u ? 0u : now + left_us;
+}
 
 /* Airtime charged in the last hour (src/airtime.h), for the admission of
  * a transaction. */

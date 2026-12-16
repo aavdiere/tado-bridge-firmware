@@ -160,10 +160,18 @@ bool csl_port_send_cca_busy(void) {
 static uint64_t own_tx_end, air_end_bound;
 static bool     own_tx_any;
 static unsigned free_at_asks;
+/* As the real port (src/radio_csl.c): the driver's time left, then the
+ * clock, through the same csl_tx_free_at(). clock_creep_us: the clock
+ * moves on by this much before each read, as it does on the bridge
+ * between csl_step()'s now and the port's call (0: virtual time stands). */
+static uint32_t clock_creep_us;
 
 uint64_t csl_port_tx_free_at(void) {
     free_at_asks++;
-    return own_tx_any ? own_tx_end + PSA_TOFF_US : 0u;
+    now_us += clock_creep_us;
+    uint64_t end  = own_tx_any ? own_tx_end + PSA_TOFF_US : 0u;
+    uint32_t left = end > now_us ? (uint32_t)(end - now_us) : 0u;
+    return csl_tx_free_at(now_us, left);
 }
 
 void csl_port_report(const struct csl_report *r) {
@@ -332,6 +340,7 @@ static void reset(void) {
     own_tx_end   = 0;
     own_tx_any   = false;
     free_at_asks = 0;
+    clock_creep_us = 0;
 }
 
 static struct device *add_device(struct device *d, uint8_t tag, uint64_t first_sample, int ppm) {
@@ -2606,6 +2615,99 @@ static void test_toff(void) {
     CHECK(listen_at >= ack_end + PSA_TOFF_US);
 }
 
+/* csl_step() calls and the virtual time they took until the next report
+ * (with ACKs delivered as in run_until()); max: give up after that many. */
+static unsigned steps_to_report(unsigned max) {
+    unsigned r0 = n_reports, steps = 0;
+    while (n_reports == r0 && steps < max) {
+        if (ack.pending && now_us >= ack.end_us) {
+            ack.pending = false;
+            (void)csl_on_frame(ack.frame, MAC_ACK_LEN, ack.crc_ok, ack.end_us);
+        }
+        uint32_t wait = csl_step();
+        steps++;
+        uint64_t next = now_us + (wait == UINT32_MAX ? 1000000u : wait);
+        if (ack.pending && ack.end_us < next) {
+            next = ack.end_us > now_us ? ack.end_us : now_us;
+        }
+        now_us = next;
+    }
+    return steps;
+}
+
+/* Toff with a clock that runs between csl_step()'s now and the port's
+ * answer, as on the bridge (bench 2026-12-16, docs/radio-runtime.md: a
+ * port that answered "now plus nothing left" put every listen off for
+ * ever, 27,000 "listens moved for toff" a minute and no downlink). With no
+ * transmission of ours within PSA_TOFF_US, queued downlinks go out within
+ * a bounded number of steps and no listen is moved for Toff; our own
+ * trains are kept PSA_TOFF_US apart by the schedule alone; only an
+ * Enhanced ACK of ours between set up and listen moves one, once. */
+static void test_toff_clock_runs(void) {
+    CHECK_EQ(csl_tx_free_at(123456u, 0u), 0u);
+    CHECK_EQ(csl_tx_free_at(123456u, 7u), 123463u);
+
+    reset();
+    clock_creep_us = 3u;
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    uint32_t w0 = csl_stats()->toff_waits;
+    /* Nothing sent yet: the first train (a full one, ~250 wake-up frames). */
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    unsigned steps = steps_to_report(2000u);
+    CHECK(steps < 2000u);
+    CHECK_EQ(n_reports, 1);
+    if (n_reports != 1) {
+        return; /* listens put off for ever: the rest cannot run */
+    }
+    CHECK_EQ(reports[0].outcome, CSL_DELIVERED);
+    CHECK_EQ(csl_stats()->toff_waits, w0);
+    CHECK(csl_anchor_known(d.eui));
+
+    /* Ten downlinks queued at once (the bench's case), anchored trains:
+     * all go out, each train PSA_TOFF_US or more after the last frame. */
+    for (uint16_t id = 2; id < 12; id++) {
+        CHECK(csl_enqueue_data(d.eui, body, sizeof body, id, 0, CSL_KEY_NETWORK));
+    }
+    unsigned s0 = n_sent;
+    for (unsigned k = 0; k < 10; k++) {
+        steps = steps_to_report(500u);
+        CHECK(steps < 500u);
+        if (steps >= 500u) {
+            return;
+        }
+        CHECK_EQ(reports[n_reports - 1].outcome, CSL_DELIVERED);
+    }
+    CHECK_EQ(n_reports, 11);
+    CHECK_EQ(csl_stats()->toff_waits, w0);
+    for (unsigned i = s0 + 1; i < n_sent; i++) {
+        if (mac_classify(sent[i - 1].frame, sent[i - 1].len) == MAC_DATA) {
+            CHECK(sent[i].start_us - sent[i - 1].end_us >= PSA_TOFF_US);
+        }
+    }
+
+    /* Our last frame long past, a second idle: no move either. */
+    now_us += 1000000u;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 12, 0, CSL_KEY_NETWORK));
+    CHECK(steps_to_report(500u) < 500u);
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(csl_stats()->toff_waits, w0);
+
+    /* An Enhanced ACK of ours just before the listen: moved once, then sent. */
+    now_us += 1000000u;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 13, 0, CSL_KEY_NETWORK));
+    (void)csl_step();           /* set up */
+    uint32_t wait = csl_step(); /* the time to its listen */
+    CHECK(wait > 1000u && !csl_idle());
+    own_tx_end       = now_us + wait - 500u;
+    uint64_t ack_end = own_tx_end;
+    CHECK(steps_to_report(500u) < 500u);
+    CHECK_EQ(reports[n_reports - 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[n_reports - 1].attempt, 1);
+    CHECK_EQ(csl_stats()->toff_waits, w0 + 1u);
+    CHECK(listen_at >= ack_end + PSA_TOFF_US);
+}
+
 /* Ton (#82, G5): from the first wake-up frame's start to the frame's end at
  * most PSA_TON_PLAN_US, for full trains and broadcasts of every length up
  * to MAC_FRAME_MAX, and for an anchored train whose guard reached half a
@@ -2712,6 +2814,7 @@ int main(void) {
     test_deferral();
 #if RADIO_PSA
     test_toff();
+    test_toff_clock_runs();
     test_ton_cap();
 #endif
     return TEST_REPORT(TEST_NAME);

@@ -206,8 +206,13 @@ bool csl_port_send_cca_busy(void) {
     return cca_refused;
 }
 
+/* src/csl.h contract: 0 when no Toff is left. The time left first, then
+ * the clock: a later clock only moves the answer later, never earlier than
+ * the end of Toff. Same time base: now64() extends timebase_us(), which
+ * the driver's Toff uses. */
 uint64_t csl_port_tx_free_at(void) {
-    return now64() + cc110l_toff_left_us();
+    uint32_t left = cc110l_toff_left_us();
+    return csl_tx_free_at(now64(), left);
 }
 
 uint32_t csl_port_airtime_used_us(void) {
