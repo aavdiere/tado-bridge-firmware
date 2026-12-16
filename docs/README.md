@@ -52,6 +52,7 @@ Citations such as `freedo/docs/PROTOCOL.md:1305` are relative to a working folde
 
 ## Project decisions
 
+- Neighbor Solicitation answer is within the answer rule (owner, 2026-12-16, #88): the bridge may answer an IPv6 Neighbor Solicitation sent to the solicited-node multicast address (NS to NA, and ICMPv6 Echo to us) when the target or destination is the bridge's own address and the frame is secured with our network key (key-holders only); this counts as addressed to our EUI-64 under the hard rule in `CLAUDE.md` and rule 4 of `test-bench.md`. Owner: "The rule is acceptable to me". `fw-reviewer` judged it within the rule intent [D]; a non-reset valve could not pair without the answer (2026-12-15 first real pairing, #88 body) [V]. Code: `src/icmp6.c`:175-215 [D].
 - Real-device pairing and bench room (owner, 2026-12-15, #63): a real tado device, a VA02 valve (home 1, zone 1), is paired on the bench; the bench room holds both VA02 valves (the spare and this one). Result: `test-bench-p10.md`, "Real device 2026-12-15".
 - Reboots without waiting for airtime (owner, 2026-12-15): the owner allows one-off `d/reboot` of the bench bridge for a test without waiting for the airtime budget to recover.
 - Free rein on the bench server (owner, 2026-12-15): Claude may change the bench tanoclo server, its database and the test devices as needed; the `CLAUDE.md` hard rules (channel 26, no commit of keys or dumps, SWD pins, option bytes) stay.
