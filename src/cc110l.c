@@ -1153,8 +1153,13 @@ static bool rx_back_from_isr(void) {
  *     the about 85 us from the frame's end to t0 that the 1 % mode's
  *     median of 226 us implies (docs/open-questions.md status item 2,
  *     minus 65 us of SPI and 75 us of ramp), the ACK starts about 0.72 ms
- *     after the frame, at most about 0.84 ms: inside the device's 0-1 ms
- *     (freedo docs/PROTOCOL.md:2070-2072). To be measured with the SDR.
+ *     after the frame, at most about 0.84 ms: inside the owner's 1 ms
+ *     target (docs/radio.md "ACK timing"), and inside what devices are
+ *     seen to accept: our 1 % ACKs at 0.23 ms and the stock coordinator's
+ *     at 1.50-1.99 ms (n=56, docs/open-questions.md row 16 [V]). freedo
+ *     says the device waits 0-1 ms (freedo docs/PROTOCOL.md:2070-2072);
+ *     the stock measurement contradicts that upper end (conflict recorded
+ *     in docs/radio-runtime.md). To be measured with the SDR.
  * The interrupt runs about 0.56 ms instead of 0.07 ms for such an ACK:
  * the radio task, the net task and the ENC28J60 interrupt (EXTI2, same
  * priority) wait that long; no interrupt above priority 5 is enabled
