@@ -697,10 +697,17 @@ Run `run-1216d-psa` (`~/ib01-captures/run-1216d-psa/notes.txt`:1-48; RTT log, SD
 | :--- | ---: | ---: |
 | Airtime total | 63.6 s, 15.6 s/h | 125.3 s, 9.97 s/h |
 | Highest rolling hour | not recorded | 14.5 s |
-| RA periodic | 8.7 s/h | 4.4 s/h |
+| RA periodic | 9.1/h, 8.7 s/h | 4.8/h, 4.4 s/h |
+| Server answer | 22.6/h, 2.77 s/h | 21.2/h, 2.40 s/h |
+| Zone relay | 16.7/h, 2.25 s/h | 13.3/h, 1.57 s/h |
+| Zone answer | 16.2/h, 1.44 s/h | 12.8/h, 1.21 s/h |
+| Enhanced ACK | 54.5/h, 0.36 s/h | 47.0/h, 0.31 s/h |
+| z/extui | 2 in 4.07 h, 189 ms | 2 in 12.5 h, 1018 ms |
+| Unicast RA | not built | 3 in 12.5 h, 350 ms |
+| Retries (inside the kinds) | 2.0/h, 0.75 s/h | 1.7/h, 0.50 s/h |
 | First-attempt no-ACK, per hour | 1.5 (6 of 221) | 1.4 (18 of 575) |
 
-Per-kind airtime other than RA periodic is not in the run notes, so it is not compared here; the total fell by 36 % and RA periodic by half (`~/ib01-captures/run-1216d-psa/notes.txt`:54). The other kinds were not summed per hour for this run.
+Per kind (count per hour, airtime per hour) from `python3 -I tools/bench/rttsum.py ~/ib01-captures/run-1216d-psa/rtt.log --from 2026-12-16T14:23:43Z --to 2026-12-17T02:54:00Z` (751 minute lines; "all" row: srv ans 265/30057 ms, zone ans 160/15149, zone relay 166/19619, extui 2/1018, RA per 60/55260, uni 3/350, ack 588/3903, retries 21/6256) against the S2 table above. Every kind was delivered (0 final failures); the downlink counts per hour stay within the valves' own variation, and the airtime fell mainly by RA periodic (half as many advertisements). Trains capped by Ton (G5): 66 in the run (the `link: totals: polite access` line, 3 at 14:24Z, 66 at 02:57Z), listens moved for Toff 4.
 
 **PSA counters [V]** (`~/ib01-captures/run-1216d-psa/notes.txt`:55): dialogue ACKs 214, dialogue over 4 s 0; another device inside Toff 18 (all between 15 and 18Z), ACKs refused for Toff 18; frames refused for Toff 0, for Ton 0. Heap free 11824, minimum 8568, constant.
 
