@@ -310,6 +310,34 @@ enum cc110l_ack_toff {
 enum cc110l_ack_toff cc110l_ack_toff(void);
 #endif
 
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* The Frame Pending follow-up in a dialogue (#76, owner decision
+ * 2026-12-17: the dialogue reading of src/psa.h PSA_TON_DLG_US extended to
+ * it; RADIO_PSA and RADIO_FP_COALESCE builds only).
+ *   cc110l_tx_followup(): cc110l_tx_start_cca() for the coordinator's
+ *     follow-up Data frame (src/csl.c fp_start(), the only caller through
+ *     src/radio_csl.c, CSL_SEND_FOLLOWUP). Within PSA_TOFF_US of our last
+ *     transmission it goes, where every other frame of the task gets
+ *     CC_TX_TOFF, only if it continues a dialogue: a unicast Data frame,
+ *     not a pairing one (TXGATE_PAIRING), to the device our last
+ *     transmission was to, the last Data frame of ours in that dialogue
+ *     carried Frame Pending, and from the dialogue's start to this frame's
+ *     end at most PSA_TON_DLG_US. It then continues that dialogue (same
+ *     device, same start), so that our Enhanced ACKs to the device's next
+ *     frames keep the dialogue reading. Everything else as
+ *     cc110l_tx_start_cca(): gate, Ton, the listen's last sample, airtime.
+ *   cc110l_followup_toff_left_us(): cc110l_toff_left_us() for such a frame
+ *     to dst of len bytes keyed within lead_us (plus
+ *     CC110L_FOLLOWUP_SLACK_US) from now: 0 if the dialogue would let it
+ *     go then, else the Toff left. Task context.
+ *   cc110l_followups_in_dialogue(): follow-ups sent within Toff under the
+ *     dialogue reading since boot. */
+#define CC110L_FOLLOWUP_SLACK_US 10000u
+enum cc110l_tx_result cc110l_tx_followup(const uint8_t *frame, size_t len, unsigned flags);
+uint32_t cc110l_followup_toff_left_us(const uint8_t dst[MAC_EUI_LEN], size_t len, uint32_t lead_us);
+uint32_t cc110l_followups_in_dialogue(void);
+#endif
+
 /* The same for a frame that answers a received one, which the transmit
  * gate needs to see: the Enhanced Beacon answering a Beacon Request
  * (answered: the request's first 16 bytes; flags: TXGATE_PAIRING; #19).

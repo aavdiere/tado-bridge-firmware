@@ -58,7 +58,9 @@
  *   - in a RADIO_PSA build: PSA_TOFF_US since our last transmission ended,
  *     unless the frame continues a transmission (< PSA_TDISREGARD_US after
  *     our last frame, a train) within PSA_TON_US, or is an Enhanced ACK in
- *     a dialogue (cc110l_ack_prepare(), PSA_TON_DLG_US); a listen before
+ *     a dialogue (cc110l_ack_prepare(), PSA_TON_DLG_US), or, in a
+ *     RADIO_FP_COALESCE build, the Frame Pending follow-up in a dialogue
+ *     (cc110l_tx_followup(), owner decision 2026-12-17); a listen before
  *     the Enhanced ACK (cc110l_ack_fire_from_isr()).
  * The bytes that go into the TX FIFO are the driver's own copy of the
  * approved frame. */
@@ -826,6 +828,41 @@ enum cc110l_ack_toff cc110l_ack_toff(void) {
 }
 #endif
 
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* The Frame Pending follow-up in a dialogue (src/cc110l.h
+ * cc110l_tx_followup(), owner decision 2026-12-17, #76). Task context.
+ *   dlg_fp: the last Data frame of ours in the dialogue (dlg_valid) carried
+ *     Frame Pending; written with dlg_valid by tx_begin() after its STX,
+ *     cleared by cc110l_ack_prepare() when its ACK opens a dialogue.
+ *   dlg_followups: follow-ups sent within Toff under the dialogue reading.
+ * CC_TX_FOLLOWUP: cc110l_tx_followup()'s mark on the flags it hands to
+ * tx_begin(), which takes it off before the transmit gate sees them. */
+static bool     dlg_fp;
+static uint32_t dlg_followups;
+#define CC_TX_FOLLOWUP 0x8000u
+_Static_assert((TXGATE_PAIRING & CC_TX_FOLLOWUP) == 0u, "the mark is no gate flag");
+
+/* A follow-up Data frame to dst of len bytes, keyed by at_us, continues the
+ * dialogue of our last transmission: the same device, after a Data frame of
+ * ours with Frame Pending, and its end (at most PSA_SETUP_US from the
+ * check to the STX, then its airtime charge, ramp included) within
+ * PSA_TON_DLG_US of the dialogue's start. Read only while our last
+ * transmission ended less than PSA_TOFF_US ago, when dlg_valid and
+ * dlg_start_us hold for it (above); at_us is then less than PSA_TON_DLG_US
+ * plus PSA_TOFF_US and a lead past dlg_start_us, far from a wrap, and a
+ * difference that did wrap would read as far over the bound. */
+static bool followup_in_dialogue(const uint8_t dst[MAC_EUI_LEN], size_t len, uint32_t at_us) {
+    return dlg_valid && dlg_fp && memcmp(dlg_peer, dst, MAC_EUI_LEN) == 0
+           && (uint32_t)(at_us - dlg_start_us)
+                  <= PSA_TON_DLG_US - PSA_SETUP_US - AIRTIME_FRAME_US(len);
+}
+_Static_assert(PSA_SETUP_US + AIRTIME_FRAME_US(255u) < PSA_TON_DLG_US, "no wrap in the bound");
+
+uint32_t cc110l_followups_in_dialogue(void) {
+    return dlg_followups;
+}
+#endif
+
 /* The polite access rules for a frame of len bytes about to start at now
  * (src/psa.h, G4, G5, G7): CC_TX_OK and *extra_us, the gap since our last
  * frame to be charged with it (a continued transmission), or why not.
@@ -879,6 +916,12 @@ tx_begin(const uint8_t *frame, size_t len, const uint8_t *answered, unsigned fla
     if (!RADIO_TX_ALLOWED) {
         return CC_TX_DISABLED;
     }
+#if RADIO_PSA && RADIO_FP_COALESCE
+    /* cc110l_tx_followup()'s frame (its mark off before the gate). */
+    bool followup = (flags & CC_TX_FOLLOWUP) != 0u;
+    bool fu_dlg   = false;
+    flags &= ~CC_TX_FOLLOWUP;
+#endif
     /* From here the interrupt sends nothing. If it has just sent an Enhanced
      * ACK, or an earlier frame has not been reported done, that frame is
      * still on the air: SIDLE would cut it, and SFTX is dropped until the
@@ -918,6 +961,23 @@ tx_begin(const uint8_t *frame, size_t len, const uint8_t *answered, unsigned fla
     bool     cont  = false;
     if (rules) {
         enum cc110l_tx_result rule = psa_check(&last, timebase_us(), len, &extra, &cont);
+#if RADIO_PSA && RADIO_FP_COALESCE
+        /* The dialogue reading for the Frame Pending follow-up (owner
+         * decision 2026-12-17, src/cc110l.h cc110l_tx_followup()): a frame
+         * Toff refuses goes if it is cc110l_tx_followup()'s, a unicast
+         * Data frame not for pairing, and continues the dialogue with its
+         * destination (bytes 3-10, src/mac.h; the gate has just approved
+         * the frame). Nothing else changes: Ton (a new transmission of one
+         * frame), the listen's last sample and the charge below. */
+        if (rule == CC_TX_TOFF && followup && !(flags & TXGATE_PAIRING)) {
+            enum mac_class k = mac_classify(frame, len);
+            if ((k == MAC_DATA || k == MAC_DATA_PENDING)
+                && followup_in_dialogue(frame + 3, len, timebase_us())) {
+                fu_dlg = true;
+                rule   = CC_TX_OK;
+            }
+        }
+#endif
         if (rule != CC_TX_OK) {
             return rule;
         }
@@ -984,11 +1044,24 @@ tx_begin(const uint8_t *frame, size_t len, const uint8_t *answered, unsigned fla
      * destination, from the start of its transmission (a train's first
      * wake-up). A new transmission of the task always starts PSA_TOFF_US
      * or more after our last one (psa_check()), so it never continues an
-     * earlier dialogue. Anything else belongs to none. */
+     * earlier dialogue; the one exception is the Frame Pending follow-up
+     * that the dialogue let go (fu_dlg, RADIO_FP_COALESCE builds), which
+     * continues it. Anything else belongs to none. */
     {
         enum mac_class k = mac_classify(tx.buf + 1, len);
         dlg_valid        = k == MAC_DATA || k == MAC_DATA_PENDING;
-        if (dlg_valid) {
+#if RADIO_FP_COALESCE
+        /* A follow-up let go by the dialogue continues it: the same device
+         * (followup_in_dialogue()), the same start. */
+        bool opens = dlg_valid && !fu_dlg;
+        dlg_fp     = k == MAC_DATA_PENDING;
+        if (fu_dlg) {
+            dlg_followups++;
+        }
+#else
+        bool opens = dlg_valid;
+#endif
+        if (opens) {
             memcpy(dlg_peer, tx.buf + 1 + 3, MAC_EUI_LEN);
             dlg_start_us = trans_start_us;
         }
@@ -1005,6 +1078,22 @@ enum cc110l_tx_result cc110l_tx_start(const uint8_t *frame, size_t len, unsigned
 enum cc110l_tx_result cc110l_tx_start_cca(const uint8_t *frame, size_t len, unsigned flags) {
     return tx_begin(frame, len, NULL, flags, true);
 }
+
+#if RADIO_PSA && RADIO_FP_COALESCE
+enum cc110l_tx_result cc110l_tx_followup(const uint8_t *frame, size_t len, unsigned flags) {
+    return tx_begin(frame, len, NULL, flags | CC_TX_FOLLOWUP, true);
+}
+
+uint32_t
+cc110l_followup_toff_left_us(const uint8_t dst[MAC_EUI_LEN], size_t len, uint32_t lead_us) {
+    uint32_t left = cc110l_toff_left_us();
+    if (left != 0u
+        && followup_in_dialogue(dst, len, timebase_us() + lead_us + CC110L_FOLLOWUP_SLACK_US)) {
+        return 0u;
+    }
+    return left;
+}
+#endif
 
 enum cc110l_tx_result cc110l_tx_answer(const uint8_t *frame,
                                        size_t         len,
@@ -1160,6 +1249,9 @@ enum cc110l_tx_result cc110l_ack_prepare(const uint8_t a[MAC_ACK_LEN],
         ack_toff_why = CC_ACK_TOFF_DIALOGUE;
     } else {
         dlg_valid = true;
+#if RADIO_FP_COALESCE
+        dlg_fp = false; /* no Data frame of ours in it yet */
+#endif
         memcpy(dlg_peer, a + 3, MAC_EUI_LEN);
         dlg_start_us = timebase_us() - AIRTIME_FRAME_US(255u);
     }

@@ -36,7 +36,8 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
          test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt test_anchor_err test_csl_guard test_csl_steer test_txkind \
          test_icmp6 test_cca test_csl_psa test_cc110l_psa test_airtime_psa test_link_psa \
-         test_radio_csl test_radio_csl_psa test_csl_fp test_csl_fp_psa test_radio_csl_fp
+         test_radio_csl test_radio_csl_psa test_csl_fp test_csl_fp_psa test_radio_csl_fp \
+         test_cc110l_fp_psa
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -217,6 +218,13 @@ test_radio_csl_fp_SRCS := $(test_radio_csl_SRCS)
 test_radio_csl_fp_DEPS := $(test_radio_csl_DEPS)
 test_radio_csl_fp_CFLAGS := $(test_radio_csl_CFLAGS)
 test_radio_csl_fp_FP := 1
+# The driver with it, in a PSA build: the follow-up's dialogue reading
+# (owner decision 2026-12-17, src/cc110l.h cc110l_tx_followup()).
+test_cc110l_fp_psa_MAIN := test_cc110l.c
+test_cc110l_fp_psa_SRCS := $(test_cc110l_SRCS)
+test_cc110l_fp_psa_DEPS := $(test_cc110l_DEPS)
+test_cc110l_fp_psa_PSA := 1
+test_cc110l_fp_psa_FP := 1
 # S2-1 (#68): the anchor error's minute summary and its lines.
 test_anchor_err_SRCS := anchor_err.c
 # S3-1 (#72): the short train's guard (header only).

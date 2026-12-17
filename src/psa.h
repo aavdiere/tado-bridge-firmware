@@ -73,7 +73,11 @@ _Static_assert(!(RADIO_PSA && TXGATE_NET_ON_PROTECTED),
  *     or our ACK to it), it ended less than PSA_TOFF_US before, and the
  *     dialogue, from the start of its first frame (ours or the device's)
  *     to the end of this ACK, stays within PSA_TON_DLG_US
- *     (src/cc110l.c cc110l_ack_prepare()). Every other transmission keeps
+ *     (src/cc110l.c cc110l_ack_prepare()). Owner decision 2026-12-17
+ *     (#76): in a RADIO_FP_COALESCE build the Frame Pending follow-up Data
+ *     frame to the device that has just ACKed our Frame Pending frame is
+ *     part of the same dialogue, under the same 4 s bound
+ *     (src/cc110l.h cc110l_tx_followup()). Every other transmission keeps
  *     PSA_TOFF_US after our last one, dialogue ACK included. V3.3.1 does
  *     not define "dialogue"; a lab could take the strict reading
  *     (docs/polite-access-plan.md, Decisions item 2).

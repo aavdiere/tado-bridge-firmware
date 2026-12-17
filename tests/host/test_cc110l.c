@@ -2017,6 +2017,155 @@ static void test_dialogue(void) {
     check_clean();
 }
 
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* The Frame Pending follow-up in a dialogue (src/cc110l.h
+ * cc110l_tx_followup(); owner decision 2026-12-17, #76): within Toff only
+ * the marked frame, a unicast Data frame not for pairing, to the device
+ * of the dialogue, after a Data frame of ours to it with Frame Pending,
+ * and within PSA_TON_DLG_US of the dialogue's start; it continues the
+ * dialogue, so that the device's next frame still gets our ACK in it, and
+ * Toff after the dialogue holds back everything else. */
+static size_t data_frame_fp(uint8_t *out, const uint8_t *dst, size_t body_len) {
+    uint8_t body[MAC_DATA_MAX_DGRAM];
+    for (size_t i = 0; i < sizeof body; i++) {
+        body[i] = (uint8_t)(i * 5u + 3u);
+    }
+    return mac_build_data(&key, out, MAC_FRAME_MAX, true, 10, dst, own, 2, body, body_len);
+}
+
+/* Our Data frame with Frame Pending opens a dialogue, the device's frames
+ * every 20 ms get our ACKs in it, until the time is 60-80 ms before
+ * t0 + lim; returns t0, the dialogue's start (the Data frame's stamp). */
+static uint32_t followup_dialogue_until(const uint8_t *dfp,
+                                        size_t         nfp,
+                                        const uint8_t *ackf,
+                                        const uint8_t *up,
+                                        uint32_t       lim) {
+    toff_pass();
+    CHECK_EQ((cc110l_tx_start)(dfp, nfp, 0), CC_TX_OK);
+    uint32_t t0 = tx_start_us;
+    finish_frame();
+    while ((uint32_t)(timebase_us() - t0) + 20000u < lim - 60000u) {
+        delay_us(20000u);
+        DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_DIALOGUE);
+        dlg_fire();
+    }
+    return t0;
+}
+
+/* Until 7 ms after the charged end of our last frame, of n bytes: the
+ * device's Enhanced ACK to it (about 6.3 ms after its end) is over. */
+static void past_ack(size_t n) {
+    uint32_t at = tx_start_us + AIRTIME_FRAME_US(n) + 7000u;
+    delay_us((uint32_t)(at - timebase_us()));
+}
+
+static void test_followup(void) {
+    uint8_t w[MAC_WAKE_LEN], dfp[MAC_FRAME_MAX], dn[MAC_FRAME_MAX], dx[MAC_FRAME_MAX];
+    uint8_t ackf[MAC_ACK_LEN], up[MAC_FRAME_MAX];
+    wake_frame(w);
+    size_t nfp = data_frame_fp(dfp, device, 20);
+    size_t nn  = data_frame(dn, device, own, 20);
+    size_t nx  = data_frame(dx, another, own, 20);
+    CHECK(nfp > 0 && nn > 0 && nx > 0);
+    CHECK(data_frame(up, own, device, 10) > 0); /* the device to us */
+    CHECK(mac_ack_for_data(ackf, up, own, 0));
+    model_init();
+    wait_minutes(62);
+    uint32_t n0 = cc110l_followups_in_dialogue();
+
+    /* Our Data frame with Frame Pending; 7 ms later (the device's ACK has
+     * ended) every other frame of the task is refused for Toff: unmarked,
+     * to another device, a wake-up frame, a pairing frame. */
+    toff_pass();
+    CHECK_EQ((cc110l_tx_start)(dfp, nfp, 0), CC_TX_OK);
+    uint32_t data_end = tx_start_us + AIRTIME_FRAME_US(nfp);
+    finish_frame();
+    past_ack(nfp);
+    CHECK_EQ((cc110l_tx_start)(dn, nn, 0), CC_TX_TOFF);
+    CHECK_EQ(cc110l_tx_start_cca(dn, nn, 0), CC_TX_TOFF);
+    CHECK_EQ(cc110l_tx_followup(dx, nx, 0), CC_TX_TOFF);
+    CHECK_EQ(cc110l_tx_followup(w, sizeof w, 0), CC_TX_TOFF);
+    CHECK(cc110l_tx_followup(dn, nn, TXGATE_PAIRING) != CC_TX_OK);
+    CHECK(cc110l_toff_left_us() > 80000u);
+    CHECK(cc110l_followup_toff_left_us(another, nx, 0u) > 80000u);
+    CHECK_EQ(cc110l_followup_toff_left_us(device, nn, 1500u), 0u);
+    CHECK_EQ(cc110l_followups_in_dialogue(), n0);
+    /* The follow-up goes, within Toff of our Data frame. */
+    CHECK_EQ(cc110l_tx_followup(dn, nn, 0), CC_TX_OK);
+    CHECK((uint32_t)(tx_start_us - data_end) < 10000u);
+    finish_frame();
+    CHECK_EQ(cc110l_followups_in_dialogue(), n0 + 1u);
+    /* It had no Frame Pending: no second one. */
+    past_ack(nn);
+    CHECK_EQ(cc110l_tx_followup(dn, nn, 0), CC_TX_TOFF);
+    CHECK(cc110l_followup_toff_left_us(device, nn, 0u) > 0u);
+    /* The device's own frame 20 ms after its ACK: our ACK continues the
+     * dialogue. */
+    delay_us(13000u);
+    DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_DIALOGUE);
+    dlg_fire();
+    uint32_t dlg_end = tx_start_us + AIRTIME_FRAME_US(MAC_ACK_LEN);
+    /* Toff after the dialogue for every new transmission. */
+    delay_us(30000u);
+    CHECK_EQ((cc110l_tx_start)(w, sizeof w, 0), CC_TX_TOFF);
+    CHECK_EQ(cc110l_tx_followup(dn, nn, 0), CC_TX_TOFF);
+    toff_pass();
+    CHECK((uint32_t)(timebase_us() - dlg_end) >= PSA_TOFF_US);
+    CHECK_EQ((cc110l_tx_start)(w, sizeof w, 0), CC_TX_OK);
+    finish_frame();
+    CHECK_EQ(cc110l_followups_in_dialogue(), n0 + 1u);
+
+    /* A chain: a follow-up with Frame Pending lets the next one go, also
+     * with an ACK of ours to the device between them. */
+    toff_pass();
+    CHECK_EQ((cc110l_tx_start)(dfp, nfp, 0), CC_TX_OK);
+    finish_frame();
+    past_ack(nfp);
+    CHECK_EQ(cc110l_tx_followup(dfp, nfp, 0), CC_TX_OK);
+    finish_frame();
+    past_ack(nfp);
+    delay_us(13000u);
+    DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_DIALOGUE);
+    dlg_fire();
+    delay_us(10000u);
+    CHECK_EQ(cc110l_tx_followup(dn, nn, 0), CC_TX_OK);
+    finish_frame();
+    CHECK_EQ(cc110l_followups_in_dialogue(), n0 + 3u);
+
+    /* A dialogue the device's frame opens (our ACK after Toff) holds no
+     * Data frame of ours with Frame Pending: no follow-up in it. */
+    toff_pass();
+    DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_NONE);
+    dlg_fire();
+    delay_us(10000u);
+    CHECK_EQ(cc110l_tx_followup(dn, nn, 0), CC_TX_TOFF);
+    CHECK(cc110l_followup_toff_left_us(device, nn, 0u) > 0u);
+
+    /* The 4 s bound: the follow-up's check up to lim after the dialogue's
+     * start, so that its end stays within PSA_TON_DLG_US (the query with
+     * CC110L_FOLLOWUP_SLACK_US more); past it, refused although Toff is
+     * the only rule in the way. */
+    uint32_t lim = PSA_TON_DLG_US - PSA_SETUP_US - AIRTIME_FRAME_US(nn);
+    uint32_t t0  = followup_dialogue_until(dfp, nfp, ackf, up, lim);
+    delay_us((uint32_t)(t0 + lim - CC110L_FOLLOWUP_SLACK_US - 2000u - timebase_us()));
+    CHECK_EQ(cc110l_followup_toff_left_us(device, nn, 0u), 0u);
+    delay_us(4000u);
+    CHECK(cc110l_followup_toff_left_us(device, nn, 0u) > 0u); /* within the slack */
+    delay_us((uint32_t)(t0 + lim - 1000u - timebase_us()));
+    CHECK(cc110l_toff_left_us() > 0u);
+    CHECK_EQ(cc110l_tx_followup(dn, nn, 0), CC_TX_OK);
+    CHECK((uint32_t)(tx_start_us + AIRTIME_FRAME_US(nn) - t0) <= PSA_TON_DLG_US);
+    finish_frame();
+    t0 = followup_dialogue_until(dfp, nfp, ackf, up, lim);
+    delay_us((uint32_t)(t0 + lim + 500u - timebase_us()));
+    CHECK(cc110l_toff_left_us() > 0u);
+    CHECK_EQ(cc110l_tx_followup(dn, nn, 0), CC_TX_TOFF);
+    CHECK_EQ(cc110l_followups_in_dialogue(), n0 + 4u);
+    check_clean();
+}
+#endif
+
 /* The listen before the Enhanced ACK (#83, G6): PSA builds wait
  * ACK_CCA_SETTLE_US for a valid RSSI, then read it for ACK_CCA_LISTEN_US;
  * busy or past the deadline, nothing is sent and the chip keeps receiving.
@@ -2126,6 +2275,9 @@ int main(void) {
     test_final_cca();
     test_psa_rules();
     test_dialogue();
+#if RADIO_PSA && RADIO_FP_COALESCE
+    test_followup();
+#endif
     test_ack_listen();
     test_random();
     return TEST_REPORT(TEST_NAME);
