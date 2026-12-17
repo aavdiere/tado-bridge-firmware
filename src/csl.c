@@ -190,12 +190,14 @@ static struct {
      * the transaction in flight is that follow-up (its Data frame started
      * at data_us); chain, the follow-ups in a row since the last frame
      * delivered behind a train; counter, the frame counter g.frame was
-     * sealed with (fp_reseal()). */
+     * sealed with (fp_reseal()); dst, the device that ACKed, which queue
+     * nb must still belong to when the follow-up starts. */
     struct {
         bool     armed, active;
         uint8_t  nb, chain;
         uint32_t counter;
         uint64_t ack_end_us, data_us;
+        uint8_t  dst[MAC_EUI_LEN];
     } fp;
 #endif
 } g;
@@ -1233,6 +1235,7 @@ fp_arm(uint8_t idx, uint64_t ack_end_us, bool had_fp, bool eligible, bool after_
     g.fp.armed      = true;
     g.fp.nb         = idx;
     g.fp.ack_end_us = ack_end_us;
+    memcpy(g.fp.dst, n->dst, MAC_EUI_LEN);
 }
 
 /* Set up the follow-up of queue i's head job: no backoff, a listen of
@@ -1279,7 +1282,12 @@ static bool fp_try(uint64_t now, uint64_t from) {
     if (lst < g.fp.ack_end_us + CSL_FP_SETTLE_US) {
         lst = g.fp.ack_end_us + CSL_FP_SETTLE_US;
     }
-    bool ok = n->used && n->head != JOB_NONE && fp_eligible(&g.jobs[n->head])
+    /* The queue is still the device's: it cannot empty and pass to another
+     * device before this (no API drops an eligible head job but
+     * csl_flush(), which disarms), but a frame without a train goes only to
+     * the device that has just ACKed. */
+    bool ok = n->used && n->head != JOB_NONE && memcmp(n->dst, g.fp.dst, MAC_EUI_LEN) == 0
+              && fp_eligible(&g.jobs[n->head])
               && lst + CSL_FP_LISTEN_US <= g.fp.ack_end_us + CSL_FP_WINDOW_US;
     if (ok) {
         uint64_t used = csl_port_airtime_used_us();
