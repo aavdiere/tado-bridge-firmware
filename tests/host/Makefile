@@ -12,6 +12,10 @@ MBEDTLS := $(ROOT)/vendor/mbedtls
 # from the repository root runs them all as a 1 % duty cycle build), in its
 # own output directory. The channel-26 programs are always built with 0.
 RADIO_PSA ?= 1
+# Frame Pending coalescing (cmake option RADIO_FP_COALESCE, #76, src/csl.h):
+# every program is compiled with it (default 0, as the firmware).
+# Channel-26 programs always 0.
+RADIO_FP_COALESCE ?= 0
 OUT     := $(ROOT)/build/host-tests$(if $(filter 1,$(RADIO_PSA)),-psa)
 
 CFLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror -Wundef -Wshadow -Wconversion \
@@ -249,6 +253,7 @@ $(OUT)/test_%: $$(or $$(test_$$*_MAIN),test_$$*.c) test.h drv_model.h vectors_fr
 	    -DRADIO_ALLOW_CH26=$(if $(filter 26,$(test_$*_CH)),1,0) \
 	    -DSERVER_MODE_TADO=$(or $(test_$*_MODE),0) \
 	    -DRADIO_PSA=$(if $(filter 26,$(test_$*_CH)),0,$(or $(test_$*_PSA),$(RADIO_PSA))) \
+	    -DRADIO_FP_COALESCE=$(if $(filter 26,$(test_$*_CH)),0,$(or $(test_$*_FP),$(RADIO_FP_COALESCE))) \
 	    $(if $(filter 26,$(test_$*_CH)),-I$(CH26_PROVISION)) \
 	    -DTEST_NAME='"test_$*"' \
 	    $< $(addprefix $(SRC)/,$(test_$*_SRCS)) $(AES_OBJS) -lm -o $@

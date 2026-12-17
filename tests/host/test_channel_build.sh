@@ -74,6 +74,19 @@ cc fail "not for a channel-26 build" airtime.c -DRADIO_NET_CHANNEL=26 -DRADIO_AL
 cc fail "RADIO_PSA comes from the build" airtime.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0
 cc fail "RADIO_PSA must be 0 or 1" airtime.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=2
 
+# Frame Pending coalescing (RADIO_FP_COALESCE, src/csl.h, #76): never in a
+# channel-26 build; a source that includes the coordinator needs it.
+cc pass "" csl.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=1 -DRADIO_FP_COALESCE=0
+cc pass "" csl.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=1 -DRADIO_FP_COALESCE=1
+cc pass "" csl.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=0 -DRADIO_FP_COALESCE=1
+cc pass "" csl.c -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=1 -DRADIO_PSA=0 -DRADIO_FP_COALESCE=0 \
+    -I"$ROOT/tests/host/provision/peer"
+cc fail "not for a channel-26 build" csl.c -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=1 -DRADIO_PSA=0 \
+    -DRADIO_FP_COALESCE=1 -I"$ROOT/tests/host/provision/peer"
+cc fail "RADIO_FP_COALESCE comes from the build" csl.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=1
+cc fail "RADIO_FP_COALESCE must be 0 or 1" csl.c -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 -DRADIO_PSA=1 \
+    -DRADIO_FP_COALESCE=2
+
 # The Makefile: refused at parse time, before anything runs.
 mk() {
     local want="$1" pat="$2"
@@ -82,7 +95,7 @@ mk() {
     # Without the caller's make variables (`make test RADIO_PSA=1` passes
     # its own down, in MAKEFLAGS and the environment): each check names
     # what it builds.
-    env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u RADIO_PSA -u RADIO_NET_CHANNEL -u RADIO_ALLOW_CH26 \
+    env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u RADIO_PSA -u RADIO_NET_CHANNEL -u RADIO_ALLOW_CH26 -u RADIO_FP_COALESCE \
         make -n --no-print-directory -C "$ROOT" clean BUILD_DIR="$T/build" "$@" >"$T/mk.txt" 2>&1 || rc=$?
     if [[ $want == pass && $rc == 0 ]] || [[ $want == fail && $rc != 0 ]]; then
         if [[ -n $pat ]] && ! grep -q -- "$pat" "$T/mk.txt"; then
@@ -104,6 +117,10 @@ mk pass "" RADIO_PSA=1
 mk pass "" RADIO_PSA=0
 mk fail "not for a channel-26 build" RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1 RADIO_PSA=1
 mk fail "RADIO_PSA must be 0 or 1" RADIO_PSA=on
+mk pass "" RADIO_FP_COALESCE=1
+mk pass "" RADIO_FP_COALESCE=0
+mk fail "RADIO_FP_COALESCE=1 is not for a channel-26 build" RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1 RADIO_FP_COALESCE=1
+mk fail "RADIO_FP_COALESCE must be 0 or 1" RADIO_FP_COALESCE=on
 
 # The default access mode (owner decision 2026-12-16, #87): polite spectrum
 # access, except in a channel-26 build. The stamp in the build directory name
@@ -112,7 +129,7 @@ mkpsa() {
     local want="$1"
     shift
     local rc=0
-    env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u RADIO_PSA -u RADIO_NET_CHANNEL -u RADIO_ALLOW_CH26 \
+    env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u RADIO_PSA -u RADIO_NET_CHANNEL -u RADIO_ALLOW_CH26 -u RADIO_FP_COALESCE \
         make -pn --no-print-directory -C "$ROOT" clean BUILD_DIR="$T/build" "$@" >"$T/mk.txt" 2>&1 || rc=$?
     if [[ $rc == 0 ]] && grep -q -- "^DEVICE_STAMP := .*-psa$want-" "$T/mk.txt"; then
         ok
@@ -171,6 +188,9 @@ cm "0-49" -DRADIO_NET_CHANNEL=x
 cm "must be ON or OFF" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=maybe
 cm "not for a channel-26 build" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON -DRADIO_PSA=ON
 cm "RADIO_PSA 'maybe' must be ON or OFF" -DRADIO_PSA=maybe
+cm "RADIO_FP_COALESCE=ON is not for a channel-26 build" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON \
+    -DRADIO_FP_COALESCE=ON
+cm "RADIO_FP_COALESCE 'maybe' must be ON or OFF" -DRADIO_FP_COALESCE=maybe
 # Channel 26 with its opt-in but no pairing target (rule 6). config/local.cmake,
 # if present, may name one, so this check runs only without it.
 if [[ ! -e $ROOT/config/local.cmake ]]; then

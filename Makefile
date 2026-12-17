@@ -40,6 +40,17 @@ endif
 ifeq ($(RADIO_PSA)-$(RADIO_NET_CHANNEL),1-26)
 $(error RADIO_PSA=1 is not for a channel-26 build: the protected channel's rules do not change (CLAUDE.md hard rules))
 endif
+# Frame Pending coalescing (#76, S3-5 trial; src/csl.h, cmake/CMakeLists.txt):
+# 1 sends a device's next queued frame right after its Enhanced ACK to a
+# frame with Frame Pending, without a train. Off by default; refused with
+# channel 26, as RADIO_PSA.
+RADIO_FP_COALESCE	?= 0
+ifeq ($(filter 0 1,$(RADIO_FP_COALESCE)),)
+$(error RADIO_FP_COALESCE must be 0 or 1, not '$(RADIO_FP_COALESCE)')
+endif
+ifeq ($(RADIO_FP_COALESCE)-$(RADIO_NET_CHANNEL),1-26)
+$(error RADIO_FP_COALESCE=1 is not for a channel-26 build: the protected channel's behaviour does not change (CLAUDE.md hard rules))
+endif
 # The image descriptor's fw_version (#24, cmake/CMakeLists.txt FW_VERSION).
 FW_VERSION		?= 0
 # Server mode (P8.1 stage 1, #45; cmake/CMakeLists.txt SERVER_MODE): tanoclo
@@ -61,7 +72,7 @@ DEVICE_LC		:= $(shell echo $(DEVICE) | tr '[:upper:]' '[:lower:]')
 FAMILY			:= $(shell echo $(DEVICE_LC) | cut -c1-7)
 FAMILY_CMAKE	:= cmake/$(FAMILY).cmake
 LINKER_SCRIPT	:= cmake/$(DEVICE_LC).ld
-DEVICE_STAMP	:= $(BUILD_DIR)/.device-$(DEVICE_LC)-$(BUILD_TYPE)-tx$(RADIO_TX_ALLOWED)-ch$(RADIO_NET_CHANNEL)-psa$(RADIO_PSA)-v$(FW_VERSION)-$(SERVER_MODE)$(CA_TAG)
+DEVICE_STAMP	:= $(BUILD_DIR)/.device-$(DEVICE_LC)-$(BUILD_TYPE)-tx$(RADIO_TX_ALLOWED)-ch$(RADIO_NET_CHANNEL)-psa$(RADIO_PSA)-fp$(RADIO_FP_COALESCE)-v$(FW_VERSION)-$(SERVER_MODE)$(CA_TAG)
 OPENCM3_LIB		:= vendor/libopencm3/lib/libopencm3_$(FAMILY).a
 
 .PHONY: all format build cmake clean flash rtt size test identity-tool
@@ -90,12 +101,12 @@ $(BUILD_DIR)/Makefile: cmake/CMakeLists.txt $(FAMILY_CMAKE) $(LINKER_SCRIPT) cma
 		-DDEVICE=$(DEVICE) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
 		-DRADIO_TX_ALLOWED=$(RADIO_TX_ALLOWED) -DFW_VERSION=$(FW_VERSION) \
 		-DRADIO_NET_CHANNEL=$(RADIO_NET_CHANNEL) -DRADIO_ALLOW_CH26=$(RADIO_ALLOW_CH26) \
-		-DRADIO_PSA=$(RADIO_PSA) \
+		-DRADIO_PSA=$(RADIO_PSA) -DRADIO_FP_COALESCE=$(RADIO_FP_COALESCE) \
 		-DSERVER_MODE=$(SERVER_MODE) \
 		$(if $(CA_PATH),-DSERVER_CA_PEM=$(CA_PATH),-USERVER_CA_PEM) cmake/
 
 # Start from a clean build directory whenever DEVICE, BUILD_TYPE,
-# RADIO_TX_ALLOWED, RADIO_NET_CHANNEL, RADIO_PSA, FW_VERSION, SERVER_MODE or
+# RADIO_TX_ALLOWED, RADIO_NET_CHANNEL, RADIO_PSA, RADIO_FP_COALESCE, FW_VERSION, SERVER_MODE or
 # SERVER_CA_PEM changes, so a cached value can never pick the variant
 # (RADIO_ALLOW_CH26 follows from the channel, above)
 $(DEVICE_STAMP):

@@ -168,6 +168,30 @@ else()
 endif()
 
 ################################################################################
+# Frame Pending coalescing (#76, stage S3-5 trial; docs/polite-access-plan.md
+# C4, src/csl.h): ON sends a device's next queued frame right after its
+# Enhanced ACK to a frame with Frame Pending, without a wake-up train. OFF by
+# default; refused for a channel-26 build (CLAUDE.md hard rules; checked
+# again in src/csl.h). Passed to every application source as
+# RADIO_FP_COALESCE=0 or 1. From the top-level Makefile:
+# `make RADIO_FP_COALESCE=1`.
+option(RADIO_FP_COALESCE "Frame Pending coalescing trial: follow-up frames without a train" OFF)
+string(TOUPPER "${RADIO_FP_COALESCE}" fp_on)
+if(fp_on MATCHES "^(1|ON|TRUE|YES)$")
+    set(RADIO_FP_COALESCE_DEF 1)
+elseif(fp_on MATCHES "^(0|OFF|FALSE|NO)$")
+    set(RADIO_FP_COALESCE_DEF 0)
+else()
+    message(FATAL_ERROR "RADIO_FP_COALESCE '${RADIO_FP_COALESCE}' must be ON or OFF (1 or 0)")
+endif()
+if(RADIO_FP_COALESCE_DEF AND RADIO_NET_CHANNEL EQUAL 26)
+    message(FATAL_ERROR "RADIO_FP_COALESCE=ON is not for a channel-26 build: the protected channel's behaviour does not change (CLAUDE.md hard rules)")
+endif()
+if(RADIO_FP_COALESCE_DEF)
+    message("Radio: FRAME PENDING COALESCING TRIAL (RADIO_FP_COALESCE=ON)")
+endif()
+
+################################################################################
 # Provisioning (#15): the trust anchor for the server certificate and the
 # pairing target. Device values must not enter git (CLAUDE.md), so they
 # come from config/local.cmake, which is gitignored; template:
@@ -509,6 +533,7 @@ target_compile_definitions(${BINARY} PRIVATE
     RADIO_NET_CHANNEL=${RADIO_NET_CHANNEL}
     RADIO_ALLOW_CH26=${RADIO_ALLOW_CH26_DEF}
     RADIO_PSA=${RADIO_PSA_DEF}
+    RADIO_FP_COALESCE=${RADIO_FP_COALESCE_DEF}
     FW_VERSION=${FW_VERSION}u
     MBEDTLS_CONFIG_FILE="tado_mbedtls_config.h"
 )

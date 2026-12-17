@@ -22,6 +22,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Frame Pending coalescing (#76, S3-5 trial): from the build only, never
+ * for a channel-26 build (the protected channel's behaviour does not
+ * change; CLAUDE.md hard rules), as RADIO_PSA. */
+#ifndef RADIO_FP_COALESCE
+#error \
+    "RADIO_FP_COALESCE comes from the build: CMake option, default OFF (make RADIO_FP_COALESCE=1)"
+#elif RADIO_FP_COALESCE != 0 && RADIO_FP_COALESCE != 1
+#error "RADIO_FP_COALESCE must be 0 or 1"
+#endif
+_Static_assert(!(RADIO_FP_COALESCE && TXGATE_NET_ON_PROTECTED),
+               "Frame Pending coalescing is not for a channel-26 build (CLAUDE.md hard rules)");
+
 /* Timing, from freedo cc1101_bridge.ino:176-199 unless noted. */
 #define CSL_PERIOD_US     1000000u /* devices sample once a second */
 #define CSL_UNIT_US       320u     /* rendezvous and phase unit */
