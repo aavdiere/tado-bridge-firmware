@@ -111,11 +111,13 @@ static void test_drift_lines(void) {
     unsigned                   pos = 0;
     CHECK(!anchor_drift_line(&m, &pos, false, l));
 
-    m.anchored = 5;
-    m.steered  = 4;
-    m.shift_us = 8001;
-    m.no_drift = 1;
-    m.n        = 4;
+    m.anchored            = 5;
+    m.steered             = 4;
+    m.shift_us            = 8001;
+    m.no_drift            = 1;
+    m.wide                = 2;
+    m.drift_kept          = 3;
+    m.n                   = 4;
     const uint8_t slots[] = {0, 3, 17, 63};
     const int16_t mppm[]  = {12110, -3949, -50, 30000};
     memcpy(m.slot, slots, sizeof slots);
@@ -123,8 +125,8 @@ static void test_drift_lines(void) {
     pos = 0;
     CHECK(anchor_drift_line(&m, &pos, false, l));
     CHECK(strcmp(l,
-                 "csl: 60 s phase: short trains 5, steered 4 (mean 2000 us), no drift estimate 1; "
-                 "drift ppm: s0 +12.1 s3 -3.9 s17 -0.1 s63 +30.0")
+                 "csl: 60 s phase: short trains 5, steered 4 (mean 2000 us), no drift estimate 1, "
+                 "wide 2, drift kept 3; drift ppm: s0 +12.1 s3 -3.9 s17 -0.1 s63 +30.0")
           == 0);
     CHECK(!anchor_drift_line(&m, &pos, true, l));
 
@@ -132,11 +134,18 @@ static void test_drift_lines(void) {
      * mean 0. */
     m.anchored = 0;
     m.steered  = 0;
+    m.wide     = 0;
     pos        = 0;
     CHECK(anchor_drift_line(&m, &pos, false, l));
     CHECK(strstr(l, "short trains 0, steered 0 (mean 0 us)") != NULL);
     m.n = 0;
     pos = 0;
+    /* A kept estimate alone (its anchor dropped again within the minute)
+     * still gets the line. */
+    CHECK(anchor_drift_line(&m, &pos, false, l));
+    CHECK(strstr(l, "wide 0, drift kept 3; drift ppm:") != NULL);
+    m.drift_kept = 0;
+    pos          = 0;
     CHECK(!anchor_drift_line(&m, &pos, false, l));
     m.anchored = 1;
     pos        = 0;
@@ -144,8 +153,8 @@ static void test_drift_lines(void) {
     CHECK(!anchor_drift_line(&m, &pos, true, l));
 
     /* The widest: 64 devices at -30.0, counts at their largest. */
-    m.anchored = m.steered = m.shift_us = m.no_drift = UINT32_MAX;
-    m.n                                              = ANCHOR_DRIFT_SLOTS;
+    m.anchored = m.steered = m.shift_us = m.no_drift = m.wide = m.drift_kept = UINT32_MAX;
+    m.n                                                                      = ANCHOR_DRIFT_SLOTS;
     for (unsigned i = 0; i < ANCHOR_DRIFT_SLOTS; i++) {
         m.slot[i] = (uint8_t)(i + 36u); /* two-digit slots */
         m.mppm[i] = -30000;
@@ -169,7 +178,9 @@ static void test_drift_lines(void) {
             CHECK_EQ(shown + rest, ANCHOR_DRIFT_SLOTS);
         }
     }
-    CHECK(shown >= 20u);
+    /* 17 with every count at ten digits (the wide and drift kept counts,
+     * #91, take two devices' room); a real minute's counts are short. */
+    CHECK(shown >= 17u);
     CHECK(!anchor_drift_line(&m, &pos, true, l));
     printf("test_anchor_err: drift, 64 devices: %u shown in 2 lines\n", shown);
 }

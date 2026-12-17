@@ -212,6 +212,8 @@ static void minute_begin(TickType_t now) {
     snap_drift.steered         = cs->steered - drift_last.steered;
     snap_drift.shift_us        = cs->shift_us - drift_last.shift_us;
     snap_drift.no_drift        = cs->no_drift - drift_last.no_drift;
+    snap_drift.wide            = cs->wide - drift_last.wide;
+    snap_drift.drift_kept      = cs->drift_kept - drift_last.drift_kept;
     drift_last                 = *cs;
     snap_drift.n               = 0;
     for (unsigned i = 0; i < CSL_ANCHORS; i++) {

@@ -149,17 +149,19 @@ static int drift_entry(uint8_t slot, int16_t mppm, char *b, size_t cap) {
 bool anchor_drift_line(const struct anchor_drift_minute *m, unsigned *pos, bool last, char *out) {
     int len;
     if (*pos == 0u) {
-        if (m->anchored == 0u && m->n == 0u) {
+        if (m->anchored == 0u && m->n == 0u && m->drift_kept == 0u) {
             return false;
         }
         len = snprintf(out,
                        ANCHOR_ERR_LINE_MAX + 1u,
                        "csl: 60 s phase: short trains %lu, steered %lu (mean %lu us), no drift "
-                       "estimate %lu; drift ppm:",
+                       "estimate %lu, wide %lu, drift kept %lu; drift ppm:",
                        (unsigned long)m->anchored,
                        (unsigned long)m->steered,
                        (unsigned long)(m->steered ? m->shift_us / m->steered : 0u),
-                       (unsigned long)m->no_drift);
+                       (unsigned long)m->no_drift,
+                       (unsigned long)m->wide,
+                       (unsigned long)m->drift_kept);
     } else {
         if (*pos - 1u >= m->n) {
             return false;

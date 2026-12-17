@@ -241,19 +241,18 @@ static struct anchor *dev_evict(void) {
     return best;
 }
 
-/* csl_anchor_store(); returns dev's entry. */
+/* csl_anchor_store(); returns dev's entry. The drift estimate (#91)
+ * starts afresh only when the entry passes to dev from another device (or
+ * was free): it is the rate of the device's crystal, which a dropped or
+ * forgotten anchor (four misses, a device that pairs again) does not
+ * change, only its grid (src/csl_steer.h "Drift"). */
 static struct anchor *anchor_put(const uint8_t dev[MAC_EUI_LEN], uint16_t phase, uint64_t end_us) {
     struct anchor *a = dev_find(dev);
-    /* No anchor before: the drift estimate (#91) starts afresh, also when
-     * the entry was another device's. */
-    bool fresh = !a || a->misses >= CSL_ANCHOR_MISSES;
     if (!a) {
         a = dev_evict();
         memset(a->seqs, 0, sizeof a->seqs); /* another device's */
-        anchor_bind(a, dev);
-    }
-    if (fresh) {
         csl_drift_reset(&g.drift[a - g.anchors]);
+        anchor_bind(a, dev);
     }
     memcpy(a->dev, dev, MAC_EUI_LEN);
     /* A stamp from the future or more than a period old is a missed edge. */
@@ -343,7 +342,12 @@ static uint32_t anchor_guard(const struct anchor *a, uint64_t sample_us, bool wi
 
 /* The wake window of a train on anchor a around its sample (S3-1 guard,
  * #91 phase): csl_steer_window() (src/csl_steer.h) with the device's
- * predicted drift since the anchor's refresh. cap: the longest window
+ * predicted drift since the anchor's refresh, on CSL_STEER_PHASE_US, or
+ * for a wide retry (one miss before it) on CSL_STEER_RETRY_PHASE_US, so
+ * that a first attempt whose sample fell in the dead zone does not put
+ * the retry there as well (src/csl_steer.h "Retry phase"). The guard,
+ * the window's end and the shift's bound (under one step) are the same on
+ * either phase, so are coverage and cost. cap: the longest window
  * (CSL_PSA_SPAN_MAX_US in a PSA build, G5; UINT32_MAX: none); a cut one
  * never starts before the uncut one would, so a sample that schedule()
  * found with the uncut window is found by start() as well. */
@@ -359,12 +363,14 @@ _Static_assert(CSL_GUARD_MAX_US * 2u + CSL_STEER_STEP_US < INT32_MAX, "the windo
 static bool anchor_window(const struct anchor *a,
                           uint64_t             sample,
                           uint32_t             guard,
+                          bool                 wide,
                           uint32_t             cap,
                           uint64_t             from,
                           struct window       *w) {
     const struct csl_drift *d = &g.drift[a - g.anchors];
     int32_t drift = csl_drift_offset_us(d, sample > a->refresh_us ? sample - a->refresh_us : 0u);
-    struct csl_steer_window sw = csl_steer_window(guard, drift, cap);
+    struct csl_steer_window sw =
+        csl_steer_window(guard, drift, cap, wide ? CSL_STEER_RETRY_PHASE_US : CSL_STEER_PHASE_US);
     if (sample < from + sw.lead_us) {
         return false;
     }
@@ -392,7 +398,7 @@ static uint64_t anchor_next_sample(
     }
     /* A window starts at most half a period plus a step before its sample:
      * one more period at most. */
-    while (!anchor_window(a, sample, anchor_guard(a, sample, wide), cap, from, w)) {
+    while (!anchor_window(a, sample, anchor_guard(a, sample, wide), wide, cap, from, w)) {
         sample += CSL_PERIOD_US;
     }
     return sample;
@@ -437,6 +443,7 @@ static void seq_unconfirmed(const struct neighbor *n, const struct job *j) {
             a = &g.anchors[i];
             memset(a, 0, sizeof *a);
             memcpy(a->dev, n->dst, MAC_EUI_LEN);
+            csl_drift_reset(&g.drift[i]);      /* a free entry: none (csl_init()) */
             a->misses     = CSL_ANCHOR_MISSES; /* no anchor */
             a->refresh_us = csl_port_now();
             a->used       = true;
@@ -986,6 +993,7 @@ static void start(unsigned i, uint64_t now, uint64_t from) {
         g.stats.steered += w.shift != 0u;
         g.stats.shift_us += w.shift;
         g.stats.no_drift += !w.drift;
+        g.stats.wide += wide;
         g.stats.capped += w.capped;
     } else {
         g.start_us    = from + lead;
@@ -1362,11 +1370,15 @@ bool csl_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us
         end_us = csl_port_now();
     }
     struct neighbor *n = &g.nb[g.nb_idx];
-    /* The anchor this ACK replaces, for the anchor error (S2-1). */
-    const struct anchor *old  = anchor_find(n->dst);
-    uint64_t             was  = old ? old->sample_us : 0u;
-    uint64_t             then = old ? old->refresh_us : 0u;
-    struct anchor       *a    = anchor_put(n->dst, (uint16_t)(frame[21] | frame[22] << 8), end_us);
+    /* The anchor this ACK replaces, for the anchor error (S2-1); and
+     * whether the device's entry had an anchor that was dropped (four
+     * misses, or forgotten on pairing again), for the drift (#91). */
+    const struct anchor *entry   = dev_find(n->dst);
+    bool                 dropped = entry && entry->misses >= CSL_ANCHOR_MISSES;
+    const struct anchor *old     = dropped ? NULL : entry; /* anchor_find() */
+    uint64_t             was     = old ? old->sample_us : 0u;
+    uint64_t             then    = old ? old->refresh_us : 0u;
+    struct anchor       *a = anchor_put(n->dst, (uint16_t)(frame[21] | frame[22] << 8), end_us);
     /* anchor_put() replaces a stamp from the future or over a period old by
      * now: then the anchor is not the ACK's own either. */
     stamp_ok = stamp_ok && a->refresh_us == end_us;
@@ -1376,17 +1388,26 @@ bool csl_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us
         g.aerr.kind = CSL_AERR_FIRST;
         g.aerr.slot = (uint8_t)(a - g.anchors);
     }
-    /* The device's drift (#91): from this error, if it is one. After a
-     * full train (two misses: the device may have moved its grid) the
-     * estimate starts afresh, as anchor_put() starts it with no anchor
-     * before (a new device, a dropped or forgotten anchor, an entry taken
-     * over). */
-    struct csl_drift *d = &g.drift[a - g.anchors];
-    if (!g.anchored) {
-        csl_drift_reset(d);
-    } else if (g.aerr.kind == CSL_AERR_OK) {
-        csl_drift_add(d, g.aerr.err_us, g.aerr.age_ms);
+    /* The device's drift (#91, src/csl_steer.h "Drift"): from this error,
+     * if it is one; a moved grid is left out and the estimate kept. The
+     * ACK to a full train (two misses: the device may have moved its grid)
+     * gives drift only within 30 ppm of the age (csl_drift_on_grid());
+     * until 2026-12-17 it started the estimate afresh, which left a valve's
+     * next short train and its wide retry unpredicted over a 489 s anchor
+     * (run-1216d-psa, 02:21:53). drift_kept counts the new anchors after
+     * which an estimate stays that was dropped before: the full train's,
+     * the first after a dropped anchor, and a moved grid. */
+    struct csl_drift *d     = &g.drift[a - g.anchors];
+    bool              had   = d->weight_s != 0u;
+    bool              moved = false;
+    if (g.aerr.kind == CSL_AERR_OK) {
+        if (!g.anchored && !csl_drift_on_grid(g.aerr.err_us, g.aerr.age_ms)) {
+            moved = true;
+        } else {
+            moved = csl_drift_add(d, g.aerr.err_us, g.aerr.age_ms) == CSL_DRIFT_MOVED;
+        }
     }
+    g.stats.drift_kept += had && (dropped || !g.anchored || moved);
     /* The device took this seq (or had it already): it is in its history. */
     seq_record(a->seqs, CSL_SEQ_HIST, g.jobs[n->head].seq);
     finish(CSL_DELIVERED);

@@ -429,10 +429,16 @@ void csl_port_report(const struct csl_report *r);
  *   steered: of those, the ones that start earlier for the phase;
  *   shift_us: the sum of those shifts (wraps; the minute log takes the
  *     change);
- *   no_drift: anchored trains with no drift estimate for the device. */
+ *   no_drift: anchored trains with no drift estimate for the device;
+ *   wide: of the anchored trains, the wide retries (one miss before),
+ *     which aim at the retry phase (CSL_STEER_RETRY_PHASE_US);
+ *   drift_kept: Enhanced ACKs whose new anchor kept a drift estimate that
+ *     was dropped before 2026-12-17: an ACK to a full train, the first ACK
+ *     after a dropped or forgotten anchor, an error taken as a moved grid. */
 struct csl_stats {
     uint32_t deferrals, toff_waits, capped;
     uint32_t anchored, steered, shift_us, no_drift;
+    uint32_t wide, drift_kept;
 };
 const struct csl_stats *csl_stats(void);
 
