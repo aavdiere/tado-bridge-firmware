@@ -719,7 +719,7 @@ Per kind (count per hour, airtime per hour) from `python3 -I tools/bench/rttsum.
 
 ## ICMPv6 for our own addresses, unicast and fewer Router Advertisements (#88, #73, #74, #75) [I]
 
-Built 2026-12-16, host-tested, not on the bench yet; needs a `fw-reviewer` verdict before it is flashed (it changes what the bridge transmits). Plan: `docs/polite-access-plan.md`, stage S3 (C2, C3, C6) and #88.
+Built 2026-12-16, host-tested; on the bench in every image since `ec509dc` (runs `run-1216b-psa`, `run-1216c-psa`, `run-1216d-psa`, each with a `fw-reviewer` verdict). In the 12 h of `run-1216d-psa` no device sent a Neighbor Solicitation or Echo Request for us (`link: icmp totals` 0 throughout), 3 unicast advertisements went out, and RA periodic fell from 8.7 to 4.4 s per hour ("PSA bench run S5-1 (#86)") [V]. The proof that a Neighbor Solicitation gets its answer needs a pairing of a device that was not factory-reset (#88, #75). Plan: `docs/polite-access-plan.md`, stage S3 (C2, C3, C6) and #88.
 
 **Why (#88) [V].** In the 2026-12-15 20:35Z pairing window a real valve that had not been factory-reset took our beacon but sent no Router Solicitation (it still had the stock bridge as its router), got our key from the 12 s fallback `d/pair`, then broadcast a Neighbor Solicitation for our link-local address three times, 10 s apart, and got no answer: its 2.04 was never sent and the exchange ended "no progress" (`~/ib01-captures/run-1215/keep/pair-real-notes.txt`, outside git; our firmware answered only Router Solicitations among the ICMPv6 types). Stock answers such a solicitation with a unicast Neighbor Advertisement (`freedo/docs/PROTOCOL.md:1015-1024`).
 
