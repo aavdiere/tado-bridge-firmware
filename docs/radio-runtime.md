@@ -723,6 +723,8 @@ Per kind (count per hour, airtime per hour) from `python3 -I tools/bench/rttsum.
 
 **Enhanced ACK delay on the SDR [V]** (`~/ib01-captures/run-1216d-psa/notes.txt`:65): 71 ACKs, median 715.0 µs, 5-95 % 681.8-722.0 µs, maximum 730.4 µs, none over 1 ms. This agrees with the analysis of "Listen before the Enhanced ACK" (about 0.72 ms [I]). The SDR's sample drops (about 4.6 ms in every second) leave intra-frame timing valid, so a gap between a frame and its ACK is sound (`~/ib01-captures/run-1216d-psa/notes.txt`:59).
 
+**Admission and polite-access counters [V]** (from the 754 minute lines of `~/ib01-captures/run-1216d-psa/rtt.log`, outside git; checked 2026-12-17, not in `notes.txt`): `dropped for airtime 0 jobs, refused 0 frames, 0 acks; acks failed 0` in every line (#67); 656 listens, busy by RSSI 0, deferred 0 (#84, #79); unicast RA totals queued 3, delivered 3, taken 3, NOT taken 0, each VERIFIED (#73).
+
 **Channel 26 [V]** (`~/ib01-captures/run-1216d-psa/notes.txt`:56): 0 transmissions of ours, 0 images, over the whole run (watch26 on the SDR).
 
 **Limits.** The SDR dropped samples, so absolute timing and carrier offsets are not usable. Pulsed-carrier tests (G1) and the threshold against a calibrated source (G2, G8) are outside this bench. Gate table and S5-2: `docs/polite-access-plan.md`, "Stage S5".
