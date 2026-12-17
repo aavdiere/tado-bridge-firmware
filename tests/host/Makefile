@@ -13,8 +13,8 @@ MBEDTLS := $(ROOT)/vendor/mbedtls
 # own output directory. The channel-26 programs are always built with 0.
 RADIO_PSA ?= 1
 # Frame Pending coalescing (cmake option RADIO_FP_COALESCE, #76, src/csl.h):
-# every program is compiled with it (default 0, as the firmware).
-# Channel-26 programs always 0.
+# every program is compiled with it (default 0, as the firmware); the
+# test_<name>_FP programs once more with 1. Channel-26 programs always 0.
 RADIO_FP_COALESCE ?= 0
 OUT     := $(ROOT)/build/host-tests$(if $(filter 1,$(RADIO_PSA)),-psa)
 
@@ -36,7 +36,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
          test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt test_anchor_err test_csl_guard test_csl_steer test_txkind \
          test_icmp6 test_cca test_csl_psa test_cc110l_psa test_airtime_psa test_link_psa \
-         test_radio_csl test_radio_csl_psa
+         test_radio_csl test_radio_csl_psa test_csl_fp test_csl_fp_psa test_radio_csl_fp
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -201,6 +201,22 @@ test_radio_csl_psa_SRCS := $(test_radio_csl_SRCS)
 test_radio_csl_psa_DEPS := $(test_radio_csl_DEPS)
 test_radio_csl_psa_CFLAGS := $(test_radio_csl_CFLAGS)
 test_radio_csl_psa_PSA := 1
+# Frame Pending coalescing (#76, src/csl.h): the coordinator's tests once
+# more as a RADIO_FP_COALESCE=1 build compiles them, in both access modes,
+# and the port with it.
+test_csl_fp_MAIN := test_csl.c
+test_csl_fp_SRCS := $(test_csl_SRCS)
+test_csl_fp_FP := 1
+test_csl_fp_PSA := 0
+test_csl_fp_psa_MAIN := test_csl.c
+test_csl_fp_psa_SRCS := $(test_csl_SRCS)
+test_csl_fp_psa_FP := 1
+test_csl_fp_psa_PSA := 1
+test_radio_csl_fp_MAIN := test_radio_csl.c
+test_radio_csl_fp_SRCS := $(test_radio_csl_SRCS)
+test_radio_csl_fp_DEPS := $(test_radio_csl_DEPS)
+test_radio_csl_fp_CFLAGS := $(test_radio_csl_CFLAGS)
+test_radio_csl_fp_FP := 1
 # S2-1 (#68): the anchor error's minute summary and its lines.
 test_anchor_err_SRCS := anchor_err.c
 # S3-1 (#72): the short train's guard (header only).

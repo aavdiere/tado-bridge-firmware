@@ -87,6 +87,13 @@ struct device {
     unsigned hist_n;
     int      prev_seq; /* seq of the last Data frame heard, -1: none */
     unsigned took, retry_dups, bad_dups;
+    /* 802.15.4 Frame Pending (#76): after its Enhanced ACK to a frame with
+     * Frame Pending the device keeps listening this long (0: it sleeps at
+     * once), until fp_until; a Data frame for it that starts in that time
+     * is taken without a train (fp_taken). */
+    uint32_t fp_listen_us;
+    uint64_t fp_from, fp_until;
+    unsigned fp_taken;
 };
 static struct device *devices[CSL_ANCHORS + 2];
 
@@ -328,8 +335,14 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
             struct device *d = devices[i];
             /* A device takes the Data frame if one of its samples fell
              * inside the train that announced it. */
-            if (!d->lost && memcmp(frame + 3, d->eui, 8) == 0 && train_seq == frame[2]
-                && dev_sampled(d, train_start, s->start_us)) {
+            if (d->lost || memcmp(frame + 3, d->eui, 8) != 0) {
+                continue;
+            }
+            if (train_seq == frame[2] && dev_sampled(d, train_start, s->start_us)) {
+                deliver_ack(d, frame, len, s->end_us);
+            } else if (d->fp_until != 0u && s->start_us >= d->fp_from
+                       && s->start_us <= d->fp_until) {
+                d->fp_taken++;
                 deliver_ack(d, frame, len, s->end_us);
             }
         }
@@ -374,8 +387,13 @@ static void deliver_ack(struct device *d, const uint8_t *data, size_t len, uint6
     uint64_t t      = data_end + ACK_TURN_US + (4u + 4u + 1u + MAC_ACK_LEN + 2u) * BYTE_US;
     uint64_t phase  = (t - dev_last_sample(d, t)) / CSL_UNIT_US;
     d->last_real_us = t - phase * CSL_UNIT_US;
+    d->fp_until     = 0;
     if (d->deaf) {
         return;
+    }
+    if (m.pending && d->fp_listen_us != 0u) {
+        d->fp_from  = t;
+        d->fp_until = t + d->fp_listen_us;
     }
     mac_build_enh_ack(ack.frame, m.seq, own, d->eui, (uint16_t)phase);
     ack.crc_ok  = !d->bad_ack;
@@ -454,6 +472,12 @@ static struct device *add_device(struct device *d, uint8_t tag, uint64_t first_s
     d->first_sample_us    = first_sample;
     d->ppm                = ppm;
     d->prev_seq           = -1;
+#if RADIO_FP_COALESCE
+    /* A RADIO_FP_COALESCE build: devices keep listening after Frame Pending
+     * by default, so that the tests below also run with follow-ups; the
+     * #76 tests set it per device. */
+    d->fp_listen_us = CSL_FP_WINDOW_US;
+#endif
     devices[n_devices++] = d;
     return d;
 }
@@ -579,6 +603,13 @@ static void test_frame_pending(void) {
     CHECK(csl_enqueue_data(d.eui, body, sizeof body, 7, 0, CSL_KEY_NETWORK));
     CHECK(csl_enqueue_data(d.eui, body, sizeof body, 8, 0, CSL_KEY_NETWORK));
     uint64_t t0 = now_us;
+#if RADIO_FP_COALESCE
+    /* #76: the two frames behind the first follow its ACK without a train. */
+    run_until(t0 + 1300000);
+    CHECK_EQ(d.heard, 3);
+    CHECK_EQ(d.fp_taken, 2);
+    CHECK(!d.last_pending);
+#else
     run_until(t0 + 1300000);
     CHECK_EQ(d.heard, 1);
     CHECK(d.last_pending); /* more fragments */
@@ -588,8 +619,23 @@ static void test_frame_pending(void) {
     run_until(t0 + 3300000);
     CHECK_EQ(d.heard, 3);
     CHECK(!d.last_pending); /* the last one */
+#endif
     CHECK_EQ(n_reports, 3);
     CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+    /* Frame Pending on the first two Data frames only, in both builds. */
+    enum mac_class want[3] = {MAC_DATA_PENDING, MAC_DATA_PENDING, MAC_DATA};
+    unsigned       k       = 0;
+    for (unsigned i = 0; i < n_sent; i++) {
+        enum mac_class c = mac_classify(sent[i].frame, sent[i].len);
+        if (c == MAC_DATA || c == MAC_DATA_PENDING) {
+            CHECK(k < 3);
+            if (k < 3) {
+                CHECK_EQ(c, want[k]);
+            }
+            k++;
+        }
+    }
+    CHECK_EQ(k, 3);
 }
 
 static void test_no_ack_retries(void) {
@@ -932,11 +978,24 @@ static void test_two_devices(void) {
     for (unsigned i = 0; i < n_reports; i++) {
         CHECK_EQ(reports[i].outcome, CSL_DELIVERED);
     }
+#if RADIO_FP_COALESCE
+    /* #76: each device's second and third frames follow its first one's
+     * ACK without a train. */
+    CHECK_EQ(a.fp_taken, 2);
+    CHECK_EQ(b.fp_taken, 2);
+    unsigned follows = 0;
+    for (unsigned i = 0; i < n_reports; i++) {
+        follows += reports[i].follow;
+        CHECK(!reports[i].follow || reports[i].wake_frames == 0);
+    }
+    CHECK_EQ(follows, 4);
+#else
     /* With both anchors known the trains alternate: each device's sample
      * comes round before the other's next one. */
     CHECK(reports[2].anchored && reports[3].anchored);
     CHECK(memcmp(reports[2].dst, reports[3].dst, 8) != 0);
     CHECK(memcmp(reports[4].dst, reports[5].dst, 8) != 0);
+#endif
 }
 
 /* Anchored trains keep covering the device's sample with a clock error and
@@ -2673,8 +2732,25 @@ static void test_anchor_index(void) {
     CHECK(!csl_anchor_known(x.eui));
     CHECK(csl_anchor_known(eui[CSL_ANCHORS]));
     unsigned first = n_sent, r0 = n_reports;
+#if RADIO_FP_COALESCE
+    /* #76: the second frame would follow the first without a train; here
+     * X sleeps after its ACK, so it falls back to the train on X's new
+     * anchor, which this test is about. */
+    x.fp_listen_us = 0;
+#endif
     run_until(now_us + 1500000);
+#if RADIO_FP_COALESCE
+    /* And the follow-up's miss (r1: the trained attempt's report). */
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK_EQ(reports[r0 + 1].id, 3);
+    CHECK(reports[r0 + 1].follow);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_NO_ACK);
+    CHECK(!reports[r0 + 1].final);
+    unsigned r1 = r0 + 2, a1 = 2;
+#else
     CHECK_EQ(n_reports, r0 + 1);
+    unsigned r1 = r0 + 1, a1 = 1;
+#endif
     CHECK_EQ(reports[r0].id, 2);
     CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
     CHECK_EQ(reports[r0].attempt, 1);
@@ -2683,11 +2759,11 @@ static void test_anchor_index(void) {
     CHECK(csl_anchor_known(x.eui));
     first = n_sent;
     run_until(now_us + 1500000);
-    CHECK_EQ(n_reports, r0 + 2);
-    CHECK_EQ(reports[r0 + 1].id, 3);
-    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
-    CHECK_EQ(reports[r0 + 1].attempt, 1);
-    CHECK(reports[r0 + 1].anchored);
+    CHECK_EQ(n_reports, r1 + 1);
+    CHECK_EQ(reports[r1].id, 3);
+    CHECK_EQ(reports[r1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r1].attempt, a1);
+    CHECK(reports[r1].anchored);
     CHECK(count_class(MAC_WAKEUP, first) < 30);
     CHECK_EQ(x.heard, 3);
 
@@ -3108,6 +3184,15 @@ static void test_airtime_ceiling(void) {
     for (unsigned i = s0 + 1; i < n_sent; i++) {
         enum mac_class c = mac_classify(sent[i].frame, sent[i].len);
         if (c == MAC_DATA || c == MAC_DATA_PENDING || c == MAC_BROADCAST) {
+#if RADIO_FP_COALESCE
+            /* #76: a follow-up comes right after a Data frame with Frame
+             * Pending to the same device, without a train. */
+            if (mac_classify(sent[i - 1].frame, sent[i - 1].len) == MAC_DATA_PENDING
+                && memcmp(sent[i - 1].frame + 3, sent[i].frame + 3, 8) == 0
+                && sent[i].start_us <= sent[i - 1].end_us + CSL_FP_WINDOW_US) {
+                continue;
+            }
+#endif
             struct mac_wakeup w;
             CHECK(mac_parse_wakeup(sent[i - 1].frame, sent[i - 1].len, &w));
             CHECK_EQ(w.rendezvous, 0);
@@ -3656,6 +3741,417 @@ static void test_ton_cap(void) {
 }
 #endif
 
+/* --- Frame Pending coalescing (#76, src/csl.h) --------------------------------
+ * Built with RADIO_FP_COALESCE=1 (test_csl_fp, test_csl_fp_psa) and without
+ * (every other test_csl program): without, no frame ever goes without a
+ * train, whatever the device does. */
+
+#if RADIO_FP_COALESCE
+/* Run in 100 us steps until n reports have come (or max_us has passed). */
+static void run_fine_to_reports(unsigned n, uint64_t max_us) {
+    uint64_t end = now_us + max_us;
+    while (n_reports < n && now_us < end) {
+        run_until(now_us + 100u);
+    }
+}
+
+/* The Enhanced ACK's end for a Data frame s, as deliver_ack() puts it. */
+static uint64_t ack_end_of(const struct sent *s) {
+    return s->end_us + ACK_TURN_US + (4u + 4u + 1u + MAC_ACK_LEN + 2u) * BYTE_US;
+}
+
+#endif
+
+/* Frame Pending only while another frame for the same device waits; with
+ * the option off no frame follows without a train, with it on the frame
+ * behind follows the ACK. */
+static void test_fp_when_queued(void) {
+    reset();
+    struct device a, b;
+    add_device(&a, 0xA0, 250000, 0);
+    add_device(&b, 0xB0, 700000, 0);
+    a.fp_listen_us = CSL_FP_WINDOW_US; /* would take a follow-up in either build */
+    b.fp_listen_us = CSL_FP_WINDOW_US;
+    /* One frame each for two devices: no Frame Pending, no follow-up. */
+    CHECK(csl_enqueue_data(a.eui, body, sizeof body, 1, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(b.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, 2);
+    CHECK_EQ(count_class(MAC_DATA, 0), 2);
+    CHECK_EQ(count_class(MAC_DATA_PENDING, 0), 0);
+    CHECK_EQ(a.fp_taken + b.fp_taken, 0);
+#if RADIO_FP_COALESCE
+    CHECK_EQ(csl_stats()->fp_pairs, 0);
+    CHECK(!reports[0].follow && !reports[1].follow);
+#endif
+    /* Two for a: the first carries Frame Pending. */
+    unsigned s0 = n_sent, r0 = n_reports;
+    CHECK(csl_enqueue_data(a.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(a.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 2);
+    unsigned i1 = data_index(s0), i2 = data_index(i1 + 1u);
+    CHECK(i2 < n_sent);
+    if (i2 >= n_sent) {
+        return;
+    }
+    CHECK_EQ(mac_classify(sent[i1].frame, sent[i1].len), MAC_DATA_PENDING);
+    CHECK_EQ(mac_classify(sent[i2].frame, sent[i2].len), MAC_DATA);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0 + 1].attempt, 1);
+#if RADIO_FP_COALESCE
+    CHECK_EQ(i2, i1 + 1u); /* no wake-up frame between */
+    CHECK(reports[r0 + 1].follow);
+    CHECK_EQ(reports[r0 + 1].wake_frames, 0);
+    CHECK_EQ(a.fp_taken, 1);
+    CHECK_EQ(csl_stats()->fp_pairs, 1);
+    CHECK_EQ(csl_stats()->fp_ok, 1);
+    CHECK_EQ(csl_stats()->fp_miss, 0);
+#else
+    /* Option off: behind its own train, although the device listened. */
+    struct mac_wakeup w;
+    CHECK(mac_parse_wakeup(sent[i2 - 1].frame, sent[i2 - 1].len, &w));
+    CHECK_EQ(w.rendezvous, 0);
+    CHECK(reports[r0 + 1].anchored);
+    CHECK_EQ(a.fp_taken, 0);
+    /* And never in a stream of frames to one device. */
+    for (uint16_t id = 10; id < 20; id++) {
+        CHECK(csl_enqueue_data(a.eui, body, sizeof body, id, 0, CSL_KEY_NETWORK));
+    }
+    unsigned s1 = n_sent;
+    run_until(now_us + 20000000);
+    for (unsigned i = s1 + 1u; i < n_sent; i++) {
+        enum mac_class c = mac_classify(sent[i].frame, sent[i].len);
+        if (c == MAC_DATA || c == MAC_DATA_PENDING) {
+            CHECK(mac_parse_wakeup(sent[i - 1].frame, sent[i - 1].len, &w));
+            CHECK_EQ(w.rendezvous, 0);
+        }
+    }
+    CHECK_EQ(a.fp_taken, 0);
+    CHECK_EQ(n_reports, r0 + 12);
+#endif
+}
+
+#if RADIO_FP_COALESCE
+/* The follow-up: right after the ACK (1 %: settle, listen, frame), or
+ * PSA_TOFF_US after our Data frame (PSA: the dialogue reading covers our
+ * ACKs only); a listen with the last sample before it; its report; the
+ * anchor left as the trained ACK placed it. */
+static void test_fp_follow(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    unsigned s0 = n_sent, r0 = n_reports, l0 = listens, c0 = cca_sends;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 1500000);
+    CHECK_EQ(n_reports, r0 + 2);
+    unsigned i1 = data_index(s0), i2 = data_index(i1 + 1u);
+    CHECK_EQ(i2, i1 + 1u);
+    if (i2 != i1 + 1u || n_reports != r0 + 2) {
+        return;
+    }
+    uint64_t ack_end = ack_end_of(&sent[i1]);
+    uint64_t data_at = sent[i2].start_us - TX_SETUP_US; /* the port's call */
+    CHECK_EQ(listens, l0 + 2);
+    CHECK_EQ(cca_sends, c0 + 2); /* the train's first frame, the follow-up */
+    CHECK_EQ(listen_at + CSL_FP_LISTEN_US, data_at);
+    CHECK(listen_at >= ack_end + CSL_FP_SETTLE_US);
+#if RADIO_PSA
+    CHECK(listen_at >= charged_end(&sent[i1]) + PSA_TOFF_US);
+    CHECK(listen_at < charged_end(&sent[i1]) + PSA_TOFF_US + 100u);
+#else
+    CHECK_EQ(listen_at, ack_end + CSL_FP_SETTLE_US);
+#endif
+    CHECK(data_at + CSL_FP_LISTEN_US <= ack_end + CSL_FP_WINDOW_US);
+    const struct csl_report *f = &reports[r0 + 1];
+    CHECK_EQ(f->id, 3);
+    CHECK_EQ(f->outcome, CSL_DELIVERED);
+    CHECK(f->final && f->follow && !f->anchored);
+    CHECK_EQ(f->attempt, 1);
+    CHECK_EQ(f->wake_frames, 0);
+    CHECK_EQ(f->follow_us, data_at - ack_end);
+    CHECK_EQ(f->anchor.kind, CSL_AERR_NONE);
+    CHECK_EQ(f->air_us, AIRTIME_FRAME_US(sent[i2].len));
+    CHECK(!reports[r0].follow && reports[r0].anchored);
+    CHECK_EQ(d.fp_taken, 1);
+    CHECK_EQ(d.took, 3);
+    CHECK_EQ(d.bad_dups, 0);
+    /* Seq and counter as any frame: the next ones. */
+    CHECK_EQ(sent[i2].frame[2], (uint8_t)(sent[i1].frame[2] + 1u));
+    CHECK_EQ(csl_counter(), 1003);
+    CHECK_EQ(csl_stats()->fp_pairs, 1);
+    CHECK_EQ(csl_stats()->fp_ok, 1);
+    /* The anchor stays usable: the next frame's short train is taken. */
+    CHECK(csl_anchor_known(d.eui));
+    r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 2000000);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    CHECK(reports[r0].anchored && !reports[r0].follow);
+    CHECK_EQ(reports[r0].attempt, 1);
+}
+
+/* A device that sleeps despite Frame Pending: the follow-up gets no ACK and
+ * the frame goes behind a train at once, with its seq, as attempt 2, with
+ * no anchor miss; its three trained attempts are all still there. */
+static void test_fp_fallback(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    d.fp_listen_us = 0;
+    anchor_device(&d, 1);
+    uint32_t wide0 = csl_stats()->wide;
+    unsigned s0 = n_sent, r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 3);
+    if (n_reports != r0 + 3) {
+        return;
+    }
+    CHECK_EQ(reports[r0].outcome, CSL_DELIVERED);
+    const struct csl_report *m = &reports[r0 + 1], *t = &reports[r0 + 2];
+    CHECK_EQ(m->id, 3);
+    CHECK(m->follow && !m->final);
+    CHECK_EQ(m->outcome, CSL_NO_ACK);
+    CHECK_EQ(m->attempt, 1);
+    CHECK_EQ(t->id, 3);
+    CHECK_EQ(t->outcome, CSL_DELIVERED);
+    CHECK(!t->follow && t->anchored);
+    CHECK_EQ(t->attempt, 2);
+    CHECK_EQ(csl_stats()->wide, wide0); /* the follow-up's miss is no anchor miss */
+    unsigned i1 = data_index(s0), i2 = data_index(i1 + 1u), i3 = data_index(i2 + 1u);
+    CHECK(i3 < n_sent);
+    if (i3 >= n_sent) {
+        return;
+    }
+    CHECK_EQ(i2, i1 + 1u);
+    CHECK(i3 > i2 + 1u); /* behind a train */
+    CHECK_EQ(sent[i3].frame[2], sent[i2].frame[2]); /* same seq */
+    /* No retry gap: the train goes on the device's next sample. */
+    CHECK(sent[i3].start_us - sent[i2].end_us < CSL_RETRY_GAP_US);
+    CHECK_EQ(csl_stats()->fp_pairs, 1);
+    CHECK_EQ(csl_stats()->fp_ok, 0);
+    CHECK_EQ(csl_stats()->fp_miss, 1);
+    CHECK_EQ(csl_stats()->fp_no_ack, 1);
+    CHECK_EQ(d.took, 3);
+    CHECK_EQ(d.bad_dups, 0);
+
+    /* Deaf after the pair's first frame: the follow-up and three trained
+     * attempts, then the frame is dropped. */
+    r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
+    run_fine_to_reports(r0 + 2u, 3000000u); /* 4 delivered, 5's follow-up missed */
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK(reports[r0 + 1].follow);
+    d.deaf = true;
+    run_until(now_us + 20000000);
+    CHECK_EQ(n_reports, r0 + 2 + CSL_ATTEMPTS);
+    const struct csl_report *last = &reports[n_reports - 1];
+    CHECK_EQ(last->id, 5);
+    CHECK(last->final && !last->follow);
+    CHECK_EQ(last->outcome, CSL_NO_ACK);
+    CHECK_EQ(last->attempt, CSL_ATTEMPTS + 1u);
+    CHECK_EQ(csl_free_jobs(), CSL_JOB_POOL);
+}
+
+/* The second of two frames queued back to back, while the first waits for
+ * its listen: the first is sealed again with Frame Pending, same seq and
+ * counter, and the second follows. Too close to the listen: not resealed. */
+static void test_fp_reseal(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    /* The device's next sample 600 ms ahead. */
+    now_us = dev_last_sample(&d, now_us) + 400000u;
+    unsigned s0 = n_sent, r0 = n_reports;
+    uint32_t ctr = csl_counter();
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    (void)csl_step();
+    uint32_t wait = csl_step();
+    CHECK(wait > CSL_FP_RESEAL_US && !csl_idle());
+    CHECK_EQ(csl_counter(), ctr + 1u);
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    CHECK_EQ(csl_stats()->fp_resealed, 1);
+    CHECK_EQ(csl_counter(), ctr + 1u);
+    run_until(now_us + 1500000);
+    CHECK_EQ(n_reports, r0 + 2);
+    unsigned i1 = data_index(s0), i2 = data_index(i1 + 1u);
+    CHECK_EQ(i2, i1 + 1u);
+    if (i2 != i1 + 1u) {
+        return;
+    }
+    uint8_t         pt[MAC_FRAME_MAX];
+    struct mac_data m;
+    CHECK_EQ(mac_open_data(&key, sent[i1].frame, sent[i1].len, pt, sizeof pt, &m), MAC_OPEN_OK);
+    CHECK(m.pending);
+    CHECK_EQ(m.counter, ctr);
+    CHECK(reports[r0 + 1].follow);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(csl_counter(), ctr + 2u);
+
+    /* Within CSL_FP_RESEAL_US of the listen: left as it is. */
+    now_us = dev_last_sample(&d, now_us) + 400000u;
+    s0 = n_sent;
+    r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    (void)csl_step();
+    wait = csl_step();
+    CHECK(wait > CSL_FP_RESEAL_US);
+    now_us += wait - CSL_FP_RESEAL_US + 1u;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
+    CHECK_EQ(csl_stats()->fp_resealed, 1);
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 2);
+    i1 = data_index(s0);
+    i2 = data_index(i1 + 1u);
+    CHECK(i2 < n_sent && i2 > i1 + 1u); /* behind its own train */
+    CHECK_EQ(mac_classify(sent[i1].frame, sent[i1].len), MAC_DATA);
+    CHECK(!reports[r0 + 1].follow);
+}
+
+/* Toff and the follow-up. PSA: an Enhanced ACK of ours after the device's
+ * ACK (a dialogue ACK to its next uplink) moves Toff past the follow-up's
+ * listen: not sent then (busy), the frame goes behind a train, and nothing
+ * of ours starts within Toff of that ACK. 1 %: no Toff, but our ACK on the
+ * air during the follow-up's listen makes it busy. */
+static void test_fp_toff(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    unsigned r0 = n_reports, s0 = n_sent;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_fine_to_reports(r0 + 1u, 1500000u);
+    CHECK_EQ(n_reports, r0 + 1);
+    CHECK(!csl_idle()); /* the follow-up is set up */
+#if RADIO_PSA
+    uint64_t our_ack = now_us + 20000u;
+#else
+    uint64_t our_ack = now_us + CSL_FP_SETTLE_US + 300u; /* inside its listen */
+#endif
+    own_ack_ends(our_ack);
+    run_until(now_us + 3000000);
+    CHECK_EQ(csl_stats()->fp_pairs, 1);
+    CHECK_EQ(csl_stats()->fp_miss, 1);
+    CHECK_EQ(csl_stats()->fp_busy, 1);
+#if !RADIO_PSA
+    /* The busy listen's report (not logged by the port, not final). */
+    CHECK_EQ(n_reports, r0 + 3);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_BUSY);
+    CHECK(reports[r0 + 1].follow && !reports[r0 + 1].final);
+    CHECK_EQ(reports[r0 + 1].follow_us, 0);
+    CHECK_EQ(busy_pkt, 1);
+    r0++;
+#else
+    CHECK_EQ(csl_stats()->toff_waits, 1);
+#endif
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK_EQ(reports[r0 + 1].id, 3);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK(!reports[r0 + 1].follow && reports[r0 + 1].anchored);
+    CHECK_EQ(reports[r0 + 1].attempt, 1); /* a busy listen is no attempt */
+    unsigned i1 = data_index(s0);
+    for (unsigned i = i1 + 1u; i < n_sent; i++) {
+#if RADIO_PSA
+        CHECK(sent[i].start_us - TX_SETUP_US >= our_ack + PSA_TOFF_US);
+#else
+        CHECK(sent[i].start_us > our_ack);
+#endif
+    }
+}
+
+/* Held past its window (flash work, csl_hold()): the follow-up counts as
+ * late and the frame goes behind a train. While it may still go, the
+ * coordinator is not idle (no flash work before it); afterwards it is. */
+static void test_fp_late(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    unsigned r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    /* Up to the ACK's arrival, without the step that would set the
+     * follow-up up. */
+    while (!(ack.pending && now_us >= ack.end_us) && now_us < 20000000u + 5000000u) {
+        uint32_t wait = csl_step();
+        uint64_t next = wait == UINT32_MAX ? now_us + 1000u : now_us + (wait ? wait : 0u);
+        if (ack.pending && ack.end_us < next) {
+            next = ack.end_us;
+        }
+        now_us = next;
+    }
+    CHECK(ack.pending);
+    ack.pending = false;
+    CHECK(csl_on_frame(ack.frame, MAC_ACK_LEN, ack.crc_ok, ack.end_us));
+    CHECK_EQ(n_reports, r0 + 1);
+    uint64_t ack_end = ack.end_us;
+    csl_hold(true);
+    CHECK(!csl_idle() && csl_busy() && !csl_quiet_for(1000u));
+    CHECK_EQ(csl_step(), UINT32_MAX);
+    now_us = ack_end + CSL_FP_WINDOW_US - 1u;
+    CHECK(!csl_idle());
+    now_us = ack_end + CSL_FP_WINDOW_US;
+    CHECK(csl_idle() && !csl_busy());
+    csl_hold(false);
+    run_until(now_us + 3000000);
+    CHECK_EQ(csl_stats()->fp_miss, 1);
+    CHECK_EQ(csl_stats()->fp_late, 1);
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK(!reports[r0 + 1].follow && reports[r0 + 1].anchored);
+    CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+    CHECK_EQ(reports[r0 + 1].attempt, 1);
+}
+
+/* At most CSL_FP_CHAIN_MAX follow-ups in a row; a pairing job neither
+ * follows nor is followed. */
+static void test_fp_chain_and_pairing(void) {
+    reset();
+    struct device d;
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    unsigned r0 = n_reports;
+    for (uint16_t id = 2; id < 2u + CSL_FP_CHAIN_MAX + 2u; id++) {
+        CHECK(csl_enqueue_data(d.eui, body, sizeof body, id, 0, CSL_KEY_NETWORK));
+    }
+    run_until(now_us + 5000000);
+    CHECK_EQ(n_reports, r0 + CSL_FP_CHAIN_MAX + 2u);
+    unsigned follows = 0;
+    for (unsigned i = r0; i < n_reports; i++) {
+        CHECK_EQ(reports[i].outcome, CSL_DELIVERED);
+        follows += reports[i].follow;
+    }
+    CHECK_EQ(follows, CSL_FP_CHAIN_MAX);
+    CHECK(!reports[n_reports - 1].follow);
+    CHECK_EQ(csl_stats()->fp_pairs, CSL_FP_CHAIN_MAX + 1u);
+    CHECK_EQ(csl_stats()->fp_ok, CSL_FP_CHAIN_MAX);
+    CHECK_EQ(csl_stats()->fp_chain_cut, 1);
+
+    reset();
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, CSL_JOB_PAIRING, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 6000000);
+    CHECK_EQ(n_reports, r0 + 3);
+    for (unsigned i = r0; i < n_reports; i++) {
+        CHECK_EQ(reports[i].outcome, CSL_DELIVERED);
+        CHECK(!reports[i].follow);
+    }
+    CHECK_EQ(csl_stats()->fp_pairs, 0);
+    CHECK_EQ(d.fp_taken, 0);
+}
+#endif
+
 int main(void) {
     ccm_set_key(&key, v_key.p);
     test_bootstrap_then_anchored();
@@ -3707,6 +4203,15 @@ int main(void) {
     test_toff();
     test_toff_clock_runs();
     test_ton_cap();
+#endif
+    test_fp_when_queued();
+#if RADIO_FP_COALESCE
+    test_fp_follow();
+    test_fp_fallback();
+    test_fp_reseal();
+    test_fp_toff();
+    test_fp_late();
+    test_fp_chain_and_pairing();
 #endif
     return TEST_REPORT(TEST_NAME);
 }

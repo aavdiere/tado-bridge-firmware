@@ -78,6 +78,11 @@ int main(void) {
         (unsigned long)(AIRTIME_BUDGET_US / 1000000u),
         PSA_CCA_BUSY_DBM);
 #endif
+#if RADIO_FP_COALESCE
+    /* The Frame Pending coalescing trial (#76, src/csl.h). */
+    LOG("tado-bridge: FRAME PENDING COALESCING TRIAL (RADIO_FP_COALESCE 1): a device's next "
+        "frame follows its Enhanced ACK without a train");
+#endif
     LOG("tado-bridge: pairing %s%s",
         !RADIO_TX_ALLOWED ? "off (receive-only image): the pair button opens no window"
                           : "in a window the owner opens (button, server), for ",

@@ -172,10 +172,14 @@ struct anchor_err_minute radio_aerr;
  * minute's counters and clears them, so every 60 s figure covers the same
  * 60 s however late its step is written; totals are read when their step runs.
  * One step is at most two lines. Radio task, in quiet(). A PSA build has one
- * step more (11: its Toff lines); the last step is the wake train phase's
- * (#91). */
-#define MINUTE_STEPS (12u + RADIO_PSA)
+ * step more (11: its Toff lines), and so has a RADIO_FP_COALESCE build (its
+ * Frame Pending line, #76, after the PSA step); the last step is the wake
+ * train phase's (#91). */
+#define MINUTE_STEPS (12u + RADIO_PSA + RADIO_FP_COALESCE)
 #define STEP_PHASE   (MINUTE_STEPS - 1u)
+#if RADIO_FP_COALESCE
+#define STEP_FP (11u + RADIO_PSA)
+#endif
 _Static_assert(CSL_ANCHORS <= ANCHOR_DRIFT_SLOTS, "every anchor's estimate fits the minute");
 _Static_assert((MINUTE_STEPS * MINUTE_SLOT_MS) < 60000u, "the report ends within its minute");
 static struct counters            snap;
@@ -508,6 +512,23 @@ static void minute_step(unsigned step) {
             (unsigned long)snap.ack_dlg,
             (unsigned long)snap.ack_dlg_long,
             (unsigned long)snap.ack_toff_other);
+    }
+#endif
+#if RADIO_FP_COALESCE
+    if (step == STEP_FP) {
+        /* Frame Pending coalescing (#76, src/csl.h): pairs whose second
+         * frame was due without a train, and what became of it. */
+        const struct csl_stats *cs = csl_stats();
+        LOG("link: fp totals: pairs %lu, follow-ups acked without a train %lu, missed (fell "
+            "back) %lu: no ack %lu, busy %lu, late %lu; chain cut %lu, resealed %lu",
+            (unsigned long)cs->fp_pairs,
+            (unsigned long)cs->fp_ok,
+            (unsigned long)cs->fp_miss,
+            (unsigned long)cs->fp_no_ack,
+            (unsigned long)cs->fp_busy,
+            (unsigned long)cs->fp_late,
+            (unsigned long)cs->fp_chain_cut,
+            (unsigned long)cs->fp_resealed);
     }
 #endif
 }

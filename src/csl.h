@@ -24,7 +24,8 @@
 
 /* Frame Pending coalescing (#76, S3-5 trial): from the build only, never
  * for a channel-26 build (the protected channel's behaviour does not
- * change; CLAUDE.md hard rules), as RADIO_PSA. */
+ * change; CLAUDE.md hard rules), as RADIO_PSA. Details below, "Frame
+ * Pending coalescing". */
 #ifndef RADIO_FP_COALESCE
 #error \
     "RADIO_FP_COALESCE comes from the build: CMake option, default OFF (make RADIO_FP_COALESCE=1)"
@@ -125,6 +126,47 @@ _Static_assert(!(RADIO_FP_COALESCE && TXGATE_NET_ON_PROTECTED),
      - CSL_PSA_SLACK_US)
 #define CSL_AIRTIME_RECHECK_US  10000000u
 #define CSL_AIRTIME_LIFETIME_US 93000000u
+
+/* Frame Pending coalescing (C4, S3-5, #76; docs/polite-access-plan.md),
+ * a trial behind the build option RADIO_FP_COALESCE (cmake option, default
+ * OFF; `make RADIO_FP_COALESCE=1`). With 0 nothing below is compiled in and
+ * the coordinator is the same code as before.
+ *
+ * A Data frame carries Frame Pending while another frame for its device
+ * waits behind it (build_frame(), unchanged; freedo
+ * docs/PROTOCOL.md:1556-1559). With 1, after the device's Enhanced ACK to
+ * such a frame the next frame of its queue follows without a wake-up train
+ * (802.15.4 Frame Pending: the device keeps its receiver on): a listen of
+ * CSL_FP_LISTEN_US, no backoff, then the Data frame, as soon as the radio
+ * task gets to it and no earlier than our polite-access Toff allows (PSA
+ * builds: PSA_TOFF_US after our Data frame, src/psa.h; the dialogue
+ * reading covers our Enhanced ACKs only, owner decision 2026-12-16, so
+ * the follow-up waits for Toff and goes about 95 ms after the device's
+ * ACK). It is not tried, and the frame goes the normal way, if its Data
+ * frame could not start within CSL_FP_WINDOW_US of the device's ACK end,
+ * if it does not fit the hour's airtime, or after CSL_FP_CHAIN_MAX
+ * follow-ups in a row to the device. Not for pairing jobs.
+ * A follow-up whose ACK does not come is retried behind a train at once
+ * (no retry gap), with its seq, and does not use one of the CSL_ATTEMPTS
+ * trained attempts; it is no anchor miss. Its ACK refreshes nothing of
+ * the anchor (what phase a device reports while it waits for a pending
+ * frame is not known) and gives no anchor error.
+ * If a frame for the device is queued while that device's transaction
+ * waits for its listen (ST_WAIT, nothing on the air) and at least
+ * CSL_FP_RESEAL_US before it, the waiting frame is sealed again with
+ * Frame Pending (same seq and counter: the first sealing never left the
+ * chip), so that the second of two downlinks queued back to back joins
+ * the first. */
+#define CSL_FP_LISTEN_US 1000u
+#define CSL_FP_WINDOW_US 150000u
+#define CSL_FP_CHAIN_MAX 4u
+#define CSL_FP_RESEAL_US 5000u
+/* The follow-up's listen starts no earlier than this after the device's
+ * ACK ends: the chip stays in RX after a packet (MCSM1 RXOFF_MODE 11,
+ * src/radio_bringup.c) and its RSSI is valid again at most 229.6 us after
+ * (docs/radio-runtime.md "Listen before the Enhanced ACK (#83)"); before
+ * that it still reads the ACK's level, and the listen would be busy. */
+#define CSL_FP_SETTLE_US 500u
 
 /* A retry on the anchor: CSL_WIDE_GUARD_FACTOR (src/csl_guard.h). */
 _Static_assert(CSL_GUARD_MAX_US == CSL_PERIOD_US / 2u, "the guard is at most half a period");
@@ -428,6 +470,13 @@ struct csl_report {
      * no key, abandoned, no airtime). */
     uint32_t              air_us;
     struct csl_anchor_err anchor; /* CSL_AERR_NONE unless delivered with an ACK */
+#if RADIO_FP_COALESCE
+    /* A Frame Pending follow-up without a train (#76): its Data frame
+     * started follow_us after the end of the device's Enhanced ACK to the
+     * frame before (0 for every other report). */
+    bool     follow;
+    uint32_t follow_us;
+#endif
 };
 /* Every attempt and every dropped job is reported, after the fact. */
 void csl_port_report(const struct csl_report *r);
@@ -451,6 +500,20 @@ struct csl_stats {
     uint32_t deferrals, toff_waits, capped;
     uint32_t anchored, steered, shift_us, no_drift;
     uint32_t wide, drift_kept;
+#if RADIO_FP_COALESCE
+    /* Frame Pending coalescing (#76), totals:
+     *   fp_pairs: a frame with Frame Pending ACKed while its device's next
+     *     frame waited, so a follow-up was due;
+     *   fp_ok: follow-ups ACKed without a train;
+     *   fp_miss: follow-ups that fell back to the normal path, by reason:
+     *     fp_no_ack (sent, no or a bad ACK, or the send failed), fp_busy
+     *     (listen busy, or Toff moved it), fp_late (could not start within
+     *     CSL_FP_WINDOW_US, the job went, or no airtime);
+     *   fp_resealed: frames sealed again with Frame Pending in ST_WAIT;
+     *   fp_chain_cut: pairs not followed up for CSL_FP_CHAIN_MAX.
+     * fp_pairs = fp_ok + fp_miss + fp_chain_cut once nothing is in flight. */
+    uint32_t fp_pairs, fp_ok, fp_miss, fp_no_ack, fp_busy, fp_late, fp_resealed, fp_chain_cut;
+#endif
 };
 const struct csl_stats *csl_stats(void);
 

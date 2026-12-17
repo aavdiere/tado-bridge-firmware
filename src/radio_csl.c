@@ -249,6 +249,9 @@ uint32_t csl_port_airtime_used_us(void) {
 _Static_assert(LBT_SAMPLE_US + 30u < CCA_GAP_MAX_US, "a stable RSSI read fits between samples");
 _Static_assert(CSL_LBT_LISTEN_US >= 10u * CCA_MIN_US,
                "a listen on time is far longer than the minimum");
+/* The Frame Pending follow-up's listen (#76, src/csl.h): shorter, still
+ * several times the minimum CCA interval. */
+_Static_assert(CSL_FP_LISTEN_US >= 5u * CCA_MIN_US, "a follow-up's listen is a real listen");
 
 static uint32_t   lbt_edges;
 static bool       lbt_busy;
@@ -358,6 +361,24 @@ void csl_port_report(const struct csl_report *r) {
     if (r->outcome == CSL_BUSY && !r->final) {
         return; /* a busy listen is retried 20 ms later; the outcome gets its line */
     }
+#if RADIO_FP_COALESCE
+    if (r->follow) {
+        /* A Frame Pending follow-up without a train (#76): its Data frame's
+         * start after the device's ACK, for the device's listen window. */
+        LOG("tx: datagram %u seq %02x attempt %u: %s%s, frame pending follow-up, no train, "
+            "%lu us after the ack%s",
+            (unsigned)r->id,
+            r->seq,
+            (unsigned)r->attempt,
+            outcome_name[r->outcome],
+            r->final ? "" : ", will retry",
+            (unsigned long)r->follow_us,
+            r->outcome == CSL_TX_FAILED || r->outcome == CSL_NO_KEY
+                ? cc110l_tx_verdict() == TXGATE_OK ? "" : " (transmit gate refused)"
+                : "");
+        return;
+    }
+#endif
     LOG("tx: datagram %u seq %02x attempt %u: %s%s, %u wake frames, %s train%s",
         (unsigned)r->id,
         r->seq,

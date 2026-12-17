@@ -57,7 +57,11 @@
  *   listen's verdict in the same step with the listen's last sample
  *   (CSL_SEND_CCA); in a RADIO_PSA build (src/psa.h) no listen starts
  *   within PSA_TOFF_US of our last transmission (csl_port_tx_free_at())
- *   and a train is cut to CSL_PSA_SPAN_MAX_US. */
+ *   and a train is cut to CSL_PSA_SPAN_MAX_US.
+ * - Frame Pending coalescing (#76, RADIO_FP_COALESCE builds only, csl.h):
+ *   after the Enhanced ACK to a frame with Frame Pending, the device's next
+ *   frame follows without a train (freedo's coordinator, as stock, sends
+ *   every frame behind a train). */
 #include "csl.h"
 
 #include "airtime.h"
@@ -76,6 +80,19 @@ _Static_assert(CSL_NEIGHBORS <= 255u, "queue index fits");
 _Static_assert(CSL_BODY_MAX >= MAC_DATA_MAX_DGRAM, "a job holds a full datagram");
 
 enum { KIND_DATA, KIND_BROADCAST };
+
+#if RADIO_FP_COALESCE
+/* Internal job flag (#76): a follow-up of this job went (or may have gone)
+ * on the air without a train; its trained attempts are CSL_ATTEMPTS more. */
+#define JOB_FOLLOWED 0x80u
+_Static_assert(((CSL_JOB_MORE | CSL_JOB_PAIRING | CSL_JOB_PENDING | CSL_JOB_HIGH) & JOB_FOLLOWED)
+                   == 0u,
+               "the internal flag is free");
+/* A follow-up can happen in a PSA build: its Data frame fits the window
+ * after Toff from our Data frame's end (the device's ACK ends after it). */
+_Static_assert(!RADIO_PSA || PSA_TOFF_US + CSL_FP_LISTEN_US + 20000u < CSL_FP_WINDOW_US,
+               "the follow-up window outlasts Toff");
+#endif
 
 /* born: when the job was queued, in units of 2^20 us (1.05 s) of
  * csl_port_now(), for CSL_AIRTIME_LIFETIME_US; it wraps after 19 hours,
@@ -167,6 +184,20 @@ static struct {
     uint8_t  frame_len;
 
     struct csl_stats stats;
+#if RADIO_FP_COALESCE
+    /* Frame Pending coalescing (#76, csl.h): armed, a follow-up is due for
+     * queue nb, whose device's Enhanced ACK ended at ack_end_us; active,
+     * the transaction in flight is that follow-up (its Data frame started
+     * at data_us); chain, the follow-ups in a row since the last frame
+     * delivered behind a train; counter, the frame counter g.frame was
+     * sealed with (fp_reseal()). */
+    struct {
+        bool     armed, active;
+        uint8_t  nb, chain;
+        uint32_t counter;
+        uint64_t ack_end_us, data_us;
+    } fp;
+#endif
 } g;
 
 const struct csl_stats *csl_stats(void) {
@@ -545,6 +576,10 @@ static void pool_init(void) {
     g.cursor      = 0;
     g.state       = ST_IDLE;
     g.pair_credit = false;
+#if RADIO_FP_COALESCE
+    g.fp.armed  = false;
+    g.fp.active = false;
+#endif
 }
 
 void csl_init(const struct csl_config *cfg) {
@@ -620,6 +655,10 @@ static struct neighbor *nb_find(const uint8_t dst[MAC_EUI_LEN], bool create) {
     return free_slot;
 }
 
+#if RADIO_FP_COALESCE
+static void fp_reseal(const uint8_t dst[MAC_EUI_LEN], unsigned flags);
+#endif
+
 static bool enqueue(const uint8_t  dst[MAC_EUI_LEN],
                     uint8_t        kind,
                     const uint8_t *body,
@@ -670,7 +709,15 @@ bool csl_enqueue_data(const uint8_t  dst[MAC_EUI_LEN],
     if (memcmp(dst, bcast_dst, MAC_EUI_LEN) == 0 || memcmp(dst, g.cfg.own, MAC_EUI_LEN) == 0) {
         return false;
     }
+#if RADIO_FP_COALESCE
+    if (!enqueue(dst, KIND_DATA, body, len, MAC_DATA_MAX_DGRAM, id, flags, key)) {
+        return false;
+    }
+    fp_reseal(dst, flags);
+    return true;
+#else
     return enqueue(dst, KIND_DATA, body, len, MAC_DATA_MAX_DGRAM, id, flags, key);
+#endif
 }
 
 bool csl_enqueue_broadcast(
@@ -757,6 +804,13 @@ static unsigned drop_where(unsigned queues, bool (*match)(const struct job *)) {
                 /* Set up, nothing on the air: end it. Its counter stays
                  * used (csl_take_seq_counter()). */
                 g.state = ST_IDLE;
+#if RADIO_FP_COALESCE
+                if (g.fp.active) { /* a follow-up whose job goes: not sent */
+                    g.fp.active = false;
+                    g.stats.fp_miss++;
+                    g.stats.fp_late++;
+                }
+#endif
                 if (j->flags & CSL_JOB_PAIRING) {
                     mbedtls_platform_zeroize(g.frame, sizeof g.frame);
                 }
@@ -847,6 +901,13 @@ report(const struct neighbor *n, const struct job *j, enum csl_outcome outcome, 
         .air_us      = g.air_us,
         .anchor      = g.aerr,
     };
+#if RADIO_FP_COALESCE
+    if (g.fp.active && outcome != CSL_ABANDONED) {
+        r.follow = true;
+        r.follow_us =
+            g.fp.data_us > g.fp.ack_end_us ? (uint32_t)(g.fp.data_us - g.fp.ack_end_us) : 0u;
+    }
+#endif
     memcpy(r.dst, n->dst, MAC_EUI_LEN);
     csl_port_report(&r);
 }
@@ -868,7 +929,39 @@ static void drop_datagram(struct neighbor *n, enum csl_outcome outcome) {
 }
 
 /* End the transaction in flight. */
+#if RADIO_FP_COALESCE
+/* A follow-up (#76) is counted, and its job, once a follow-up went or may
+ * have gone as an attempt (anything but a busy listen, which is none),
+ * gets its CSL_ATTEMPTS trained attempts on top (JOB_FOLLOWED). The
+ * transaction's own end is finish_txn(), which reads g.fp.active for the
+ * report, the retry gap and the attempts. */
+static void finish_txn(enum csl_outcome outcome);
+
 static void finish(enum csl_outcome outcome) {
+    if (g.fp.active) {
+        struct job *j = &g.jobs[g.nb[g.nb_idx].head];
+        if (outcome == CSL_DELIVERED) {
+            g.stats.fp_ok++;
+        } else {
+            g.stats.fp_miss++;
+            if (outcome == CSL_BUSY) {
+                g.stats.fp_busy++;
+            } else {
+                g.stats.fp_no_ack++;
+            }
+            if (outcome != CSL_BUSY || j->busy + 1u >= CSL_LBT_BUSY_MAX) {
+                j->flags |= JOB_FOLLOWED;
+            }
+        }
+    }
+    finish_txn(outcome);
+    g.fp.active = false;
+}
+
+static void finish_txn(enum csl_outcome outcome) {
+#else
+static void finish(enum csl_outcome outcome) {
+#endif
     struct neighbor *n   = &g.nb[g.nb_idx];
     struct job      *j   = &g.jobs[n->head];
     uint64_t         now = csl_port_now();
@@ -897,12 +990,24 @@ static void finish(enum csl_outcome outcome) {
         return;
     }
     j->busy = 0;
+#if RADIO_FP_COALESCE
+    if (outcome == CSL_NO_KEY
+        || j->attempts >= CSL_ATTEMPTS + ((j->flags & JOB_FOLLOWED) ? 1u : 0u)) {
+        drop_datagram(n, outcome);
+        return;
+    }
+    report(n, j, outcome, false);
+    /* A follow-up that got no ACK: the device most likely slept; its train
+     * goes on the next sample (csl.h "Frame Pending coalescing"). */
+    n->not_before = now + (g.fp.active ? 0u : CSL_RETRY_GAP_US);
+#else
     if (outcome == CSL_NO_KEY || j->attempts >= CSL_ATTEMPTS) {
         drop_datagram(n, outcome);
         return;
     }
     report(n, j, outcome, false);
     n->not_before = now + CSL_RETRY_GAP_US;
+#endif
 }
 
 /* Seal the head job of n into g.frame. */
@@ -972,6 +1077,9 @@ static void start(unsigned i, uint64_t now, uint64_t from) {
         finish(CSL_NO_KEY);
         return;
     }
+#if RADIO_FP_COALESCE
+    g.fp.counter = g.counter - 1u; /* build_frame() took it */
+#endif
 
     uint32_t       lead = csl_port_random() % CSL_LBT_SLOTS * CSL_LBT_SLOT_US + CSL_LBT_LISTEN_US;
     bool           wide = false;
@@ -1096,6 +1204,97 @@ static uint64_t airtime_wait(struct neighbor *n, uint64_t now) {
     return n->not_before;
 }
 
+#if RADIO_FP_COALESCE
+/* --- Frame Pending coalescing (#76, csl.h) ----------------------------------- */
+/* A job that may follow another without a train, and be followed: a
+ * unicast Data frame, not part of pairing. */
+static bool fp_eligible(const struct job *j) {
+    return j->kind == KIND_DATA && !(j->flags & CSL_JOB_PAIRING);
+}
+
+/* The Enhanced ACK of queue idx's device ended at ack_end_us and closed a
+ * frame with Frame Pending (had_fp) that was eligible (eligible), sent
+ * behind a train (after_follow false) or as a follow-up: arm the next
+ * frame's follow-up, if the queue still holds one that may follow. */
+static void
+fp_arm(uint8_t idx, uint64_t ack_end_us, bool had_fp, bool eligible, bool after_follow) {
+    if (!after_follow) {
+        g.fp.chain = 0;
+    }
+    const struct neighbor *n = &g.nb[idx];
+    if (!had_fp || !eligible || !n->used || n->head == JOB_NONE || !fp_eligible(&g.jobs[n->head])) {
+        return;
+    }
+    g.stats.fp_pairs++;
+    if (g.fp.chain >= CSL_FP_CHAIN_MAX) {
+        g.stats.fp_chain_cut++; /* the next one goes behind a train */
+        return;
+    }
+    g.fp.armed      = true;
+    g.fp.nb         = idx;
+    g.fp.ack_end_us = ack_end_us;
+}
+
+/* Set up the follow-up of queue i's head job: no backoff, a listen of
+ * CSL_FP_LISTEN_US from listen_us, then the Data frame alone (send_data()). */
+static void fp_start(unsigned i, uint64_t listen_us) {
+    struct neighbor *n = &g.nb[i];
+    struct job      *j = &g.jobs[n->head];
+
+    g.nb_idx      = (uint8_t)i;
+    g.cursor      = (uint8_t)((i + 1u) % CSL_NEIGHBORS);
+    g.sent        = 0;
+    g.air_us      = 0;
+    g.aerr.kind   = CSL_AERR_NONE;
+    g.saw_invalid = false;
+    g.anchored    = false;
+    n->air_wait   = false;
+    g.fp.active   = true;
+    g.fp.data_us  = 0;
+    g.fp.chain++;
+    j->attempts++;
+    if (!build_frame(n, j)) {
+        g.state = ST_WAIT; /* finish() expects a transaction */
+        finish(CSL_NO_KEY);
+        return;
+    }
+    g.fp.counter  = g.counter - 1u;
+    g.listen_us   = listen_us;
+    g.start_us    = listen_us + CSL_FP_LISTEN_US;
+    g.wake_end_us = g.start_us; /* no train */
+    g.deadline_us = g.wake_end_us + CSL_ACK_WINDOW_US + CSL_TXN_MARGIN_US;
+    g.state       = ST_WAIT;
+}
+
+/* The follow-up that is due (g.fp.armed): set up if its Data frame can
+ * start within CSL_FP_WINDOW_US of the device's ACK and it fits the hour's
+ * airtime as an anchored downlink would (AIRTIME_ADMIT_HIGH_US, the cost
+ * of one frame of MAC_FRAME_MAX bytes: no train); else it is a miss and
+ * the job goes the normal way. No listen before from (Toff) or before
+ * CSL_FP_SETTLE_US after the ACK. True if set up. */
+static bool fp_try(uint64_t now, uint64_t from) {
+    g.fp.armed           = false;
+    struct neighbor *n   = &g.nb[g.fp.nb];
+    uint64_t         lst = from > now ? from : now;
+    if (lst < g.fp.ack_end_us + CSL_FP_SETTLE_US) {
+        lst = g.fp.ack_end_us + CSL_FP_SETTLE_US;
+    }
+    bool ok = n->used && n->head != JOB_NONE && fp_eligible(&g.jobs[n->head])
+              && lst + CSL_FP_LISTEN_US <= g.fp.ack_end_us + CSL_FP_WINDOW_US;
+    if (ok) {
+        uint64_t used = csl_port_airtime_used_us();
+        ok = used + pair_reserve() + AIRTIME_FRAME_US(MAC_FRAME_MAX) <= AIRTIME_ADMIT_HIGH_US;
+    }
+    if (!ok) {
+        g.stats.fp_miss++;
+        g.stats.fp_late++;
+        return false;
+    }
+    fp_start(g.fp.nb, lst);
+    return true;
+}
+#endif
+
 /* Pick the neighbour whose train starts first, round-robin on a tie
  * (freedo cslScheduleNext), among those whose transaction fits the hour's
  * airtime. Returns the wait until a queue becomes ready when none is. */
@@ -1123,6 +1322,12 @@ static uint32_t schedule(uint64_t now) {
     uint64_t free_at = csl_port_tx_free_at();
     if (free_at > from) {
         from = free_at;
+    }
+#endif
+#if RADIO_FP_COALESCE
+    /* A follow-up goes first: the device listens for it now. */
+    if (g.fp.armed && fp_try(now, from)) {
+        return 0;
     }
 #endif
     for (unsigned step = 0; step < CSL_NEIGHBORS; step++) {
@@ -1220,6 +1425,13 @@ static void toff_wait(struct neighbor *n, struct job *j, uint64_t free_at) {
     }
     n->not_before = free_at;
     g.stats.toff_waits++;
+#if RADIO_FP_COALESCE
+    if (g.fp.active) { /* an ACK of ours came first: the job goes the normal way */
+        g.fp.active = false;
+        g.stats.fp_miss++;
+        g.stats.fp_busy++;
+    }
+#endif
 }
 #endif
 
@@ -1227,6 +1439,26 @@ static void toff_wait(struct neighbor *n, struct job *j, uint64_t free_at) {
 static void send_data(void) {
     struct neighbor *n = &g.nb[g.nb_idx];
     struct job      *j = &g.jobs[n->head];
+#if RADIO_FP_COALESCE
+    if (g.fp.active) {
+        /* A follow-up: the Data frame alone, first after its listen, with
+         * the listen's last sample (CSL_SEND_CCA). */
+        g.fp.data_us = csl_port_now();
+        if (!port_send(g.frame, g.frame_len, tx_flags(j) | CSL_SEND_CCA)) {
+            if (csl_port_send_cca_busy()) {
+                finish(CSL_BUSY);
+                return;
+            }
+            seq_unconfirmed(n, j); /* part of it may have gone out */
+            finish(CSL_TX_FAILED);
+            return;
+        }
+        g.data_sent_us  = csl_port_now();
+        g.window_end_us = g.data_sent_us + CSL_ACK_WINDOW_US;
+        g.state         = ST_ACK;
+        return;
+    }
+#endif
     if (g.sent == 0 || !send_wake(n, j, 0)) {
         finish(CSL_TX_FAILED);
         return;
@@ -1251,6 +1483,50 @@ static uint32_t until(uint64_t t, uint64_t now) {
     return t > now ? (uint32_t)(t - now) : 0u;
 }
 
+#if RADIO_FP_COALESCE
+/* A frame for dst was just queued (csl.h "Frame Pending coalescing"): if
+ * dst's transaction waits for its listen, at least CSL_FP_RESEAL_US away,
+ * and its frame has no Frame Pending, seal it again with it. Same seq and
+ * counter: nothing of the transaction has been on the air, so the first
+ * sealing never was (a retry, or a busy listen, seals again with the same
+ * counter too). Not for pairing. */
+static void fp_reseal(const uint8_t dst[MAC_EUI_LEN], unsigned flags) {
+    if (g.state != ST_WAIT || (flags & CSL_JOB_PAIRING)) {
+        return;
+    }
+    struct neighbor *n = &g.nb[g.nb_idx];
+    struct job      *j = &g.jobs[n->head];
+    if (memcmp(n->dst, dst, MAC_EUI_LEN) != 0 || n->count < 2u || !fp_eligible(j)
+        || mac_classify(g.frame, g.frame_len) != MAC_DATA
+        || until(g.listen_us, csl_port_now()) < CSL_FP_RESEAL_US) {
+        return;
+    }
+    const struct ccm_key *k = g.cfg.key[j->key];
+    if (!k || !k->set) {
+        return;
+    }
+    uint8_t f[MAC_FRAME_MAX];
+    size_t  len = mac_build_data(
+        k, f, sizeof f, true, j->seq, n->dst, g.cfg.own, g.fp.counter, j->body, j->len);
+    if (len != 0u && len == g.frame_len) {
+        memcpy(g.frame, f, len);
+        g.stats.fp_resealed++;
+    }
+}
+
+/* A follow-up whose listen would start too late for the window: not
+ * started, no attempt, nothing reported (as toff_wait()); the job goes the
+ * normal way. */
+static void fp_too_late(struct job *j) {
+    g.state   = ST_IDLE;
+    g.counter = g.counter_before;
+    j->attempts--;
+    g.fp.active = false;
+    g.stats.fp_miss++;
+    g.stats.fp_late++;
+}
+#endif
+
 uint32_t csl_step(void) {
     uint64_t now = csl_port_now();
     if (g.state == ST_IDLE) {
@@ -1271,6 +1547,12 @@ uint32_t csl_step(void) {
             if (now < g.listen_us) {
                 return until(g.listen_us, now);
             }
+#if RADIO_FP_COALESCE
+            if (g.fp.active && now + CSL_FP_LISTEN_US > g.fp.ack_end_us + CSL_FP_WINDOW_US) {
+                fp_too_late(j);
+                return 0;
+            }
+#endif
 #if RADIO_PSA
             {
                 uint64_t free_at = csl_port_tx_free_at();
@@ -1340,7 +1622,13 @@ uint32_t csl_step(void) {
             if (now < g.window_end_us) {
                 return until(g.window_end_us, now);
             }
+#if RADIO_FP_COALESCE
+            if (!g.fp.active) { /* a follow-up's miss says nothing of the anchor */
+                anchor_miss(n);
+            }
+#else
             anchor_miss(n);
+#endif
             seq_unconfirmed(n, &g.jobs[n->head]); /* the ACK may be what was lost (#66 review L2) */
             finish(g.saw_invalid ? CSL_BAD_ACK : CSL_NO_ACK);
             return 0;
@@ -1370,6 +1658,21 @@ bool csl_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us
         end_us = csl_port_now();
     }
     struct neighbor *n = &g.nb[g.nb_idx];
+#if RADIO_FP_COALESCE
+    if (g.fp.active) {
+        /* A follow-up's ACK (#76): the seq is the device's; the anchor stays
+         * as the last trained ACK placed it. */
+        struct anchor *fa = nb_dev(n);
+        if (fa) {
+            seq_record(fa->seqs, CSL_SEQ_HIST, g.jobs[n->head].seq);
+        }
+        bool    fp_had = mac_classify(g.frame, g.frame_len) == MAC_DATA_PENDING;
+        uint8_t idx    = g.nb_idx;
+        finish(CSL_DELIVERED);
+        fp_arm(idx, end_us, fp_had, true, true);
+        return true;
+    }
+#endif
     /* The anchor this ACK replaces, for the anchor error (S2-1); and
      * whether the device's entry had an anchor that was dropped (four
      * misses, or forgotten on pairing again), for the drift (#91). */
@@ -1410,7 +1713,18 @@ bool csl_on_frame(const uint8_t *frame, size_t len, bool crc_ok, uint64_t end_us
     g.stats.drift_kept += had && (dropped || !g.anchored || moved);
     /* The device took this seq (or had it already): it is in its history. */
     seq_record(a->seqs, CSL_SEQ_HIST, g.jobs[n->head].seq);
+#if RADIO_FP_COALESCE
+    {
+        /* Before finish(), which wipes a pairing job's frame. */
+        bool    fp_had = mac_classify(g.frame, g.frame_len) == MAC_DATA_PENDING;
+        bool    elig   = fp_eligible(&g.jobs[n->head]);
+        uint8_t idx    = g.nb_idx;
+        finish(CSL_DELIVERED);
+        fp_arm(idx, end_us, fp_had, elig, false);
+    }
+#else
     finish(CSL_DELIVERED);
+#endif
     return true;
 }
 
@@ -1418,9 +1732,21 @@ bool csl_may_ack(void) {
     return g.state != ST_WAKE && g.state != ST_ACK;
 }
 
+#if RADIO_FP_COALESCE
+/* A follow-up is due and still may start: csl_quiet_for() and csl_idle()
+ * treat it as a transaction set up (no flash work, no beacon before it). */
+static bool fp_due(void) {
+    return g.fp.armed && csl_port_now() < g.fp.ack_end_us + CSL_FP_WINDOW_US;
+}
+#endif
+
 bool csl_quiet_for(uint32_t us) {
     if (g.state == ST_IDLE) {
+#if RADIO_FP_COALESCE
+        return !fp_due();
+#else
         return true;
+#endif
     }
     return g.state == ST_WAIT && until(g.listen_us, csl_port_now()) >= us;
 }
@@ -1431,7 +1757,11 @@ bool csl_busy(void) {
 }
 
 bool csl_idle(void) {
+#if RADIO_FP_COALESCE
+    return g.state == ST_IDLE && !fp_due();
+#else
     return g.state == ST_IDLE;
+#endif
 }
 
 void csl_hold(bool on) {
