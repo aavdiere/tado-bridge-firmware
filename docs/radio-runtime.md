@@ -721,6 +721,8 @@ Step 1 of #92, offline SDR and RTT analysis of 2026-12-17 (`run-1216d-psa` all, 
 
 **Reading [I]** (:9): stock does the same after an uplink and its devices miss about 0.35 %, while valve B misses 7-8.5 % and even 2.9 % without a recent uplink. The cause points to valve B's unit or placement, not to our delay or train. Step 2 (a Frame Pending trial) needs a bench trial; step 3 (swap the two valves) needs the owner. #92 stays open.
 
+**Step 3 (2026-12-17T20:06:59Z) [V]:** the owner moved both loose valves to different places; tanoclo identify (queued until the valve's next uplink, delivered 20:05:47Z) showed which physical valve is slot 1 (valve B). In tanoclo's log valve B reported "Mount/Contact Fault" 2 times in 24 h, valve A none, both lying loose. The run continues on `51c3848-psa`; result later.
+
 ## PSA bench run S5-1 (#86) [V]
 
 Run `run-1216d-psa` (`~/ib01-captures/run-1216d-psa/notes.txt`:1-48; RTT log, SDR and scripts in `~/ib01-captures/run-1216d-psa/`, outside git). Image `cdc1548-psa` (sha256 `8d160349464b93ab0d16b15c285cd20b1a6c6c744c8b49fc90a12a0993b19a28`, `RADIO_PSA 1`, channel 16, wake train phase of #91; `fw-reviewer` SAFE) (`~/ib01-captures/run-1216d-psa/notes.txt`:5-6), put on the bench by OTA (confirmed at 60 s, no rollback) (`~/ib01-captures/run-1216d-psa/notes.txt`:26-28). 2 valves on tanoclo, 1 boot, 2026-12-16 14:22:30Z to 2026-12-17 02:54Z; RTT 14:23:43Z to 02:58:01Z, 12.57 h (`~/ib01-captures/run-1216d-psa/notes.txt`:49).
