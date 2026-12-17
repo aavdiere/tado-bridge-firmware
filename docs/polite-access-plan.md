@@ -210,8 +210,26 @@ Milestone proposal: **"Airtime: polite access and traffic cuts"**. Stage 1 belon
 
 ### Stage S5: verify and decide the default
 
-19. **S5-1 PSA bench run.** `fw-reviewer` verdict, then 12 h on 2 valves with `RADIO_PSA=1` on channel 16. Acceptance: each gate G1-G9 marked closed [V], closed [D] or open; delivery per kind against the S2 baseline; nothing of ours on channel 26 (SDR).
-20. **S5-2 Default decision.** Acceptance: if every gate is closed, flip the default to 1 with the evidence in `README.md` "Project decisions"; otherwise record which gates stay open and keep 0. Expected: 0 (G2, G8 not measurable; G6 uncertain). **Status 2026-12-16: the owner decided the default is 1 without waiting (commit `eab8561`, #87), knowing G2, G6 and G8 are open and the dialogue reading rests on an undefined term (compliance risk, `README.md` "Project decisions"). S4 is flashed on the bench and the 12 h run `run-1216d-psa` (S5-1, #86) is in progress until 2026-12-17 02:54Z; the gate table is to be marked from its results. #87 stays open until the end-of-run report in #86.**
+19. **S5-1 PSA bench run.** `fw-reviewer` verdict, then 12 h on 2 valves with `RADIO_PSA=1` on channel 16. Acceptance: each gate G1-G9 marked closed [V], closed [D] or open; delivery per kind against the S2 baseline; nothing of ours on channel 26 (SDR). **Status 2026-12-17: run done (`run-1216d-psa`, `cdc1548-psa`, 12.57 h, 2 valves, channel 16); report `radio-runtime.md`, "PSA bench run S5-1 (#86)" [V]. 636 of 636 delivered; no-ack first attempts 1.4 an hour against 1.5; airtime 9.97 s/h against 15.6; 0 of ours on channel 26. Gate table below. Per-kind airtime is compared for RA periodic and the total only (the other kinds were not summed), so #86 stays open for that.**
+20. **S5-2 Default decision.** Acceptance: if every gate is closed, flip the default to 1 with the evidence in `README.md` "Project decisions"; otherwise record which gates stay open and keep 0. Expected: 0 (G2, G8 not measurable; G6 uncertain). **Status 2026-12-16: the owner decided the default is 1 without waiting (commit `eab8561`, #87), knowing G2, G6 and G8 are open and the dialogue reading rests on an undefined term (compliance risk, `README.md` "Project decisions"). S4 is flashed on the bench and the 12 h run `run-1216d-psa` (S5-1, #86) is in progress until 2026-12-17 02:54Z; the gate table is to be marked from its results. #87 stays open until the end-of-run report in #86.** **Decided by the owner on 2026-12-16 (commit `0bb62c5`, `README.md` "Project decisions"); closed with the S5-1 report (#87). The default image `0bb62c5` (sha256 `2c91b70e...`, identical to `cdc1548-psa` apart from the build hash, `fw-reviewer` SAFE) has been on the bench since 2026-12-17 03:01:56Z by OTA, boot confirmed (reported by the main session; not in the run notes).**
+
+**Gate table after S5-1 (2026-12-17).** Source of every [V]: `~/ib01-captures/run-1216d-psa/notes.txt`.
+
+| Gate | Result | Reason |
+| :--- | :--- | :--- |
+| G1 dense CCA | Open (design built [I]) | Host tests `test_cca`, `test_first_frame_cca()`, `test_final_cca()` pass; the run shows no refused or deferred frame by RSSI, but a pulsed carrier source is needed to test it and the bench lacks one |
+| G2 threshold | Open | -88 dBm built (`PSA_CCA_BUSY_DBM`); not verifiable without a calibrated source; the busy-by-RSSI rate over the 12 h is not in the notes |
+| G3 deferral | Closed [D] by construction | Host test `test_deferral()`; the run notes carry no deferral counts, so no [V] |
+| G4 Toff_min | Closed [V] under the dialogue reading | Dialogue ACKs 214, dialogue over 4 s 0, ACKs of another device inside Toff refused 18, frames refused for Toff 0 (notes:55). The compliance risk of the reading stays (Decisions item 2) |
+| G5 Ton_max | Closed [D], the SDR check of the span is open | Host test `test_ton_cap()`; full-train deliveries 63 (notes:50), frames refused for Ton 0 (notes:55); how many trains were capped was not summed |
+| G6 CCA before the ACK | ACK delay closed [V]; compliance open | Enhanced ACK delay median 715.0 µs, 5-95 % 681.8-722.0, max 730.4, none over 1 ms (n 71, notes:65). CCA compliance is still a reading, see Decisions item 2 and the dialogue decision |
+| G7 span charge | Closed [D] by construction | Host tests; airtime 9.97 s/h, maximum rolling hour 14.5 s of 90 s (notes:54) is no check of the charge itself |
+| G8 sensitivity | Open | Not verifiable on this bench |
+| G9 dead time | Closed [D] by construction | Host tests, 0.1-0.3 ms by design [I]; no measurement in the run |
+| G10 declarations | Closed [D] | `radio-runtime.md`, "Declarations (G10, #85)" |
+| Channel 26 | Closed [V] | Ours 0, images 0 (notes:56) |
+
+By the rule of the default, G1, G2, G6 and G8 are not closed [V]; the owner set the default to 1 regardless on 2026-12-16 (#87).
 
 ## Decisions (owner acceptance 2026-12-15)
 

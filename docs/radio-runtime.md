@@ -678,6 +678,38 @@ Anchor error (S2-1): slot 0 median +98 µs (-264 to +7266), slot 1 median -570 �
 
 **For the owner, on the bench.** The Enhanced ACK and the beacon paths are not touched (`tools/ack-path-diff.sh` against `5032188`, both modes), so PB8's ACK and beacon timing need no new scope run. To measure: (1) with the SDR (`rf-bench`), the place of each first-attempt short train's sample after its frame's preamble start (the #91 analysis again): it should gather at 3.6 ms, ±0.5 ms, with none at 1250-1950 µs; (2) from the RTT, first-attempt short-train misses per hour, against 5.1 an hour before (3.5 of them in the zone); (3) the `csl: 60 s phase` line: the valves' estimates near their known drift (+11 to +15 ppm and −2 to −9 ppm), steered close to every short train, no drift estimate only after a reboot or a re-pair; (4) the airtime of short trains in the S2-2 lines, about one frame more at most.
 
+**Bench result of the steering (run-1216d-psa, `cdc1548-psa`, 12.57 h) [V]** (`~/ib01-captures/run-1216d-psa/notes.txt`:49-65, outside git). Steering works: of 225 delivered first attempts placed on the SDR, none lies in the 1250-1950 µs zone; the sample's median is 3551 µs after the frame's preamble start (5-95 % 3274-3846 µs; target 3600 µs) (`~/ib01-captures/run-1216d-psa/notes.txt`:60). **The issue's acceptance (at most 0.5 misses an hour) is not met:** 18 first-attempt misses in 575 short trains, 1.4 an hour, 3.1 % (S2 baseline 1.5 an hour, 6 of 221; run-1216c-psa 8.6 an hour) (`~/ib01-captures/run-1216d-psa/notes.txt`:51). Placement of the misses by rf-bench (`~/ib01-captures/run-1216d-psa/notes.txt`:61-63):
+- 17 of the 18 are on one valve (valve B, slot 1, drift -3.3 ppm, RSSI -54 dBm): 17 of 318, 5.3 %, against valve A 1 of 257, 0.4 % (Fisher p 4e-4). Those misses sit at normal phase, 2900-4030 µs, with no dependence on the anchor's age; nothing on the air separates them from that valve's hits, and the valve did not answer. They are not elevated after a delivery to that valve: 4 of 131 within 5 s.
+- One miss (02:21:53) is at a phase-zone edge (about 2100 µs): the drift estimate had been reset by a full train at 02:13:45, the anchor was 489 s old (-3.4 ppm over it is -1.66 ms uncorrected), and the wide retry was steered to the same phase and missed too; the full train followed.
+- The earlier class "1-4 s after a delivery" (above) does not stand out per valve in this run: 4 of 131 within 5 s for the valve with the misses. In total 11 of the 18 came 0.6-4.1 s after a delivery and 7 (0.56 an hour) at 13.6-279 s (`~/ib01-captures/run-1216d-psa/notes.txt`:52), but they are mostly that one valve's, which has no more misses after a delivery than otherwise.
+- The SDR dropped samples (about 4.6 ms in every second, -4637 ppm against the bridge), so only timing inside a train is valid; the placement is calibrated against the RTT anchor (offset -342 µs, 38 ACKs) (`~/ib01-captures/run-1216d-psa/notes.txt`:59).
+- Phase line: 599 short trains, all steered, 6 without a drift estimate (after the boot); drift +10.5 to +13.1 ppm (slot 0) and -7.1 to -1.7 ppm (slot 1) (`~/ib01-captures/run-1216d-psa/notes.txt`:50).
+
+**Leads [I]** (`~/ib01-captures/run-1216d-psa/notes.txt`:64): (a) after a drift reset, steer from the centre of the guard, or keep the last estimate, instead of the bare anchor grid; (b) give the wide retry a different phase from the first attempt. Neither explains the 17 misses of one valve at normal phase; that is an open question (#91 stays open). Bench check of 2026-12-17 in "PSA bench run S5-1 (#86)" below.
+
+## PSA bench run S5-1 (#86) [V]
+
+Run `run-1216d-psa` (`~/ib01-captures/run-1216d-psa/notes.txt`:1-48; RTT log, SDR and scripts in `~/ib01-captures/run-1216d-psa/`, outside git). Image `cdc1548-psa` (sha256 `8d160349464b93ab0d16b15c285cd20b1a6c6c744c8b49fc90a12a0993b19a28`, `RADIO_PSA 1`, channel 16, wake train phase of #91; `fw-reviewer` SAFE) (`~/ib01-captures/run-1216d-psa/notes.txt`:5-6), put on the bench by OTA (confirmed at 60 s, no rollback) (`~/ib01-captures/run-1216d-psa/notes.txt`:26-28). 2 valves on tanoclo, 1 boot, 2026-12-16 14:22:30Z to 2026-12-17 02:54Z; RTT 14:23:43Z to 02:58:01Z, 12.57 h (`~/ib01-captures/run-1216d-psa/notes.txt`:49).
+
+**Delivery [V]** (`~/ib01-captures/run-1216d-psa/notes.txt`:50-56): 636 datagrams, 636 delivered, 0 final failures; 20 retries; 63 full-train deliveries. First attempts on a short train without ACK: 18 of 575, 1.4 an hour (3.1 %), against the S2 baseline 1.5 an hour (6 of 221, "S2 baseline of the 4 h run" above): equal within the counts. Detail and placement in "Wake train phase (#91)" above.
+
+| | S2 baseline (4.07 h, 1 % build) | run-1216d-psa (12.57 h, PSA) |
+| :--- | ---: | ---: |
+| Airtime total | 63.6 s, 15.6 s/h | 125.3 s, 9.97 s/h |
+| Highest rolling hour | not recorded | 14.5 s |
+| RA periodic | 8.7 s/h | 4.4 s/h |
+| First-attempt no-ACK, per hour | 1.5 (6 of 221) | 1.4 (18 of 575) |
+
+Per-kind airtime other than RA periodic is not in the run notes, so it is not compared here; the total fell by 36 % and RA periodic by half (`~/ib01-captures/run-1216d-psa/notes.txt`:54). The other kinds were not summed per hour for this run.
+
+**PSA counters [V]** (`~/ib01-captures/run-1216d-psa/notes.txt`:55): dialogue ACKs 214, dialogue over 4 s 0; another device inside Toff 18 (all between 15 and 18Z), ACKs refused for Toff 18; frames refused for Toff 0, for Ton 0. Heap free 11824, minimum 8568, constant.
+
+**Enhanced ACK delay on the SDR [V]** (`~/ib01-captures/run-1216d-psa/notes.txt`:65): 71 ACKs, median 715.0 µs, 5-95 % 681.8-722.0 µs, maximum 730.4 µs, none over 1 ms. This agrees with the analysis of "Listen before the Enhanced ACK" (about 0.72 ms [I]). The SDR's sample drops (about 4.6 ms in every second) leave intra-frame timing valid, so a gap between a frame and its ACK is sound (`~/ib01-captures/run-1216d-psa/notes.txt`:59).
+
+**Channel 26 [V]** (`~/ib01-captures/run-1216d-psa/notes.txt`:56): 0 transmissions of ours, 0 images, over the whole run (watch26 on the SDR).
+
+**Limits.** The SDR dropped samples, so absolute timing and carrier offsets are not usable. Pulsed-carrier tests (G1) and the threshold against a calibrated source (G2, G8) are outside this bench. Gate table and S5-2: `docs/polite-access-plan.md`, "Stage S5".
+
 ## ICMPv6 for our own addresses, unicast and fewer Router Advertisements (#88, #73, #74, #75) [I]
 
 Built 2026-12-16, host-tested, not on the bench yet; needs a `fw-reviewer` verdict before it is flashed (it changes what the bridge transmits). Plan: `docs/polite-access-plan.md`, stage S3 (C2, C3, C6) and #88.
