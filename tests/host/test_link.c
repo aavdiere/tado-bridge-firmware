@@ -5,6 +5,7 @@
 
 #include "airtime.h"
 #include "csl.h"
+#include "drv_model.h"
 #include "extui.h"
 #include "icmp6.h"
 #include "lowpan.h"
@@ -113,8 +114,17 @@ bool csl_port_listen_busy(void) {
 bool csl_port_send_cca_busy(void) {
     return false;
 }
-uint64_t csl_port_tx_free_at(void) {
-    return 0; /* Toff (PSA builds): tests/host/test_csl.c */
+/* The driver's rules for frames of ours (tests/host/drv_model.h, #90):
+ * Toff from the last frame's charged end, as csl_port_tx_free_at() of
+ * src/radio_csl.c gives it (a PSA build only asks), and the Toff and Ton
+ * refusals, which none of these tests should meet. Test Toff itself:
+ * tests/host/test_csl.c. */
+static struct drv_model drv;
+uint64_t                csl_port_tx_free_at(void) {
+#if !RADIO_PSA
+    CHECK(!"csl_port_tx_free_at() in a 1 % build");
+#endif
+    return drv_free_at(&drv, now_us);
 }
 /* Data frames, for the z/extui requests (#65 step 2), and the Enhanced ACK
  * of the device auto_ack names (none: nobody answers, as before). */
@@ -139,6 +149,14 @@ void csl_port_report(const struct csl_report *r) {
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     /* The same rules the driver applies. */
     CHECK_EQ(txgate_check_frame(&radio, own, sim_pan, frame, len, NULL, flags), TXGATE_OK);
+    bool     cont  = false;
+    uint32_t extra = 0;
+    enum drv_result rule = drv_check(&drv, now_us, len, &cont, &extra);
+    CHECK_EQ(rule, DRV_OK);
+    if (rule != DRV_OK) {
+        return false;
+    }
+    drv_task_sent(&drv, now_us, len, cont);
     now_us += 4000;
     switch (mac_classify(frame, len)) {
         case MAC_WAKEUP:
@@ -1753,7 +1771,11 @@ static void test_pair_jobs_end_with_window(uint32_t *now_ms) {
     size_t n = mac_build_broadcast(&pk, f, sizeof f, false, 41, joiner, 61, rs, sizeof rs);
     CHECK_EQ(link_on_frame(f, n, true, now_us, *now_ms), LINK_RX_PAIRING);
     uint32_t dq = link_stats()->dpair_queued;
-    run_ms(now_ms, PAIR_DPAIR_DELAY_MS + 100);
+    /* The d/pair queued and its first attempt sent. In a PSA build the
+     * exchange's advertisement pair, which d/pair waits for (#88), and the
+     * d/pair keep Toff before each of their trains (#90: this stub's
+     * driver): about 0.2 s later. */
+    run_ms(now_ms, PAIR_DPAIR_DELAY_MS + 100 + (RADIO_PSA ? 3u * PSA_TOFF_US / 1000u : 0u));
     CHECK_EQ(link_stats()->dpair_queued, dq + 1u);
     CHECK(link_pair_frames_queued()); /* the d/pair, no ACK: in its retry gap */
     /* An advertisement pair held for airtime as well. */

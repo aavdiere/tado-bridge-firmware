@@ -31,13 +31,14 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_relay_ch26 test_session_req test_ws_ping test_report test_etag test_config_get \
          test_cloud_guard test_members test_members_tado test_zone test_extui test_devlist \
          test_uplink_hold test_link_ch26 test_minute_slots test_log_fmt test_anchor_err test_csl_guard test_csl_steer test_txkind \
-         test_icmp6 test_cca test_csl_psa test_cc110l_psa test_airtime_psa test_link_psa
+         test_icmp6 test_cca test_csl_psa test_cc110l_psa test_airtime_psa test_link_psa \
+         test_radio_csl test_radio_csl_psa
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
 test_lowpan_SRCS := lowpan.c mac.c ccm.c
 test_txgate_SRCS := txgate.c mac.c ccm.c
-test_csl_SRCS := csl.c txgate.c mac.c ccm.c
+test_csl_SRCS := csl.c txgate.c mac.c ccm.c cca.c
 test_relay_SRCS := relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
 test_link_SRCS := link.c icmp6.c txkind.c zone.c extui.c members.c pair.c pair_found.c pair_remote.c coap.c relay.c msgq.c lowpan.c csl.c txgate.c mac.c ccm.c
 # The zone plane (#65): the decision whether a device's context-0 push gets
@@ -183,6 +184,19 @@ test_airtime_psa_PSA := 1
 test_link_psa_MAIN := test_link.c
 test_link_psa_SRCS := $(test_link_SRCS)
 test_link_psa_PSA := 1
+# The coordinator's port as the firmware builds it (#90): src/radio_csl.c
+# with the coordinator, against a model of the driver (drv_model.h) and the
+# stand-ins of shim/ for the kernel and libopencm3 headers it includes.
+# Its C is built for the target without -Wconversion (cmake/CMakeLists.txt
+# adds it for C++ only), so not here either: test_<name>_CFLAGS.
+test_radio_csl_SRCS := radio_csl.c csl.c cca.c anchor_err.c txgate.c mac.c ccm.c
+test_radio_csl_DEPS := shim/FreeRTOS.h shim/task.h shim/libopencm3/stm32/gpio.h
+test_radio_csl_CFLAGS := -Ishim -Wno-conversion
+test_radio_csl_psa_MAIN := test_radio_csl.c
+test_radio_csl_psa_SRCS := $(test_radio_csl_SRCS)
+test_radio_csl_psa_DEPS := $(test_radio_csl_DEPS)
+test_radio_csl_psa_CFLAGS := $(test_radio_csl_CFLAGS)
+test_radio_csl_psa_PSA := 1
 # S2-1 (#68): the anchor error's minute summary and its lines.
 test_anchor_err_SRCS := anchor_err.c
 # S3-1 (#72): the short train's guard (header only).
@@ -229,8 +243,8 @@ $(OUT)/sha256.o: $(MBEDTLS)/library/sha256.c mbedtls_host_config.h | $(OUT)
 	$(CC) $(MBEDTLS_CFLAGS) -c $< -o $@
 
 .SECONDEXPANSION:
-$(OUT)/test_%: $$(or $$(test_$$*_MAIN),test_$$*.c) test.h vectors_freedo.h Makefile $(CH26_PROVISION)/provision.h $$(addprefix $(SRC)/,$$(test_$$*_SRCS)) $$(test_$$*_DEPS) $(wildcard $(SRC)/*.h $(SRC)/boot/*.h) $(AES_OBJS) | $(OUT)
-	$(CC) $(CFLAGS) -DRADIO_TX_ALLOWED=$(if $(test_$*_TX),$(test_$*_TX),1) \
+$(OUT)/test_%: $$(or $$(test_$$*_MAIN),test_$$*.c) test.h drv_model.h vectors_freedo.h Makefile $(CH26_PROVISION)/provision.h $$(addprefix $(SRC)/,$$(test_$$*_SRCS)) $$(test_$$*_DEPS) $(wildcard $(SRC)/*.h $(SRC)/boot/*.h) $(AES_OBJS) | $(OUT)
+	$(CC) $(CFLAGS) $(test_$*_CFLAGS) -DRADIO_TX_ALLOWED=$(if $(test_$*_TX),$(test_$*_TX),1) \
 	    -DRADIO_NET_CHANNEL=$(or $(test_$*_CH),16) \
 	    -DRADIO_ALLOW_CH26=$(if $(filter 26,$(test_$*_CH)),1,0) \
 	    -DSERVER_MODE_TADO=$(or $(test_$*_MODE),0) \

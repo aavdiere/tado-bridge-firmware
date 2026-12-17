@@ -439,17 +439,21 @@ static void test_frames(void) {
 /* freedo's request and beacon (tado/beacon_test.go:62, 90): the beacon goes
  * out only through cc110l_tx_answer(), as a pairing frame answering that
  * request, on the test channel; the driver's copy is wiped afterwards. */
+/* An Enhanced Beacon of a bridge, the Beacon Request it answers, and the
+ * joiner that sent it (also the dialogue test's, #90). */
+static const uint8_t bridge[8] = {0x09, 0xa1, 0xce, 0xfa, 0x07, 0xc5, 0x1b, 0x00};
+static const uint8_t joiner[8] = {0x0b, 0xb1, 0xce, 0xfa, 0x07, 0xc5, 0x1b, 0x00};
+static const uint8_t ebr[27]   = {
+    0x0b, 0xe8, 0x7b, 0xff, 0xff, 0xff, 0xff, 0x0b, 0xb1, 0xce, 0xfa, 0x07, 0xc5, 0x1b,
+    0x00, 0x04, 0x58, 0x14, 0x63, 0xf9, 0x01, 0x47, 0xed, 0x74, 0xca, 0xf1, 0xbd,
+};
+static const uint8_t eb[32] = {
+    0x18, 0xec, 0x59, 0xcd, 0xab, 0x0b, 0xb1, 0xce, 0xfa, 0x07, 0xc5,
+    0x1b, 0x00, 0x09, 0xa1, 0xce, 0x08, 0x5a, 0x08, 0x64, 0xb7, 0x71,
+    0x9c, 0x19, 0xe3, 0x42, 0x85, 0xc9, 0xcd, 0xed, 0x7e, 0xc2,
+};
+
 static void test_beacon(void) {
-    static const uint8_t bridge[8] = {0x09, 0xa1, 0xce, 0xfa, 0x07, 0xc5, 0x1b, 0x00};
-    static const uint8_t ebr[27]   = {
-        0x0b, 0xe8, 0x7b, 0xff, 0xff, 0xff, 0xff, 0x0b, 0xb1, 0xce, 0xfa, 0x07, 0xc5, 0x1b,
-        0x00, 0x04, 0x58, 0x14, 0x63, 0xf9, 0x01, 0x47, 0xed, 0x74, 0xca, 0xf1, 0xbd,
-    };
-    static const uint8_t eb[32] = {
-        0x18, 0xec, 0x59, 0xcd, 0xab, 0x0b, 0xb1, 0xce, 0xfa, 0x07, 0xc5,
-        0x1b, 0x00, 0x09, 0xa1, 0xce, 0x08, 0x5a, 0x08, 0x64, 0xb7, 0x71,
-        0x9c, 0x19, 0xe3, 0x42, 0x85, 0xc9, 0xcd, 0xed, 0x7e, 0xc2,
-    };
     model_init();
     bring_up(TXGATE_TEST_CHANNEL);
     cc110l_set_identity(bridge);
@@ -1778,10 +1782,15 @@ static void dlg_fire(void) {
 }
 
 /* ACKs to the device every step_us from now until one is refused (PSA) or
- * 400 have gone (1 %); returns the time of the refused prepare, and the
- * end of the last ACK sent in *last_end. */
-static uint32_t dlg_chain(const uint8_t *ackf, const uint8_t *up, uint32_t step_us, uint32_t *last_end) {
+ * 400 have gone (1 %); returns the time of the refused prepare, the end of
+ * the last ACK sent in *last_end, and how many went in *sent. */
+static uint32_t dlg_chain(const uint8_t *ackf,
+                          const uint8_t *up,
+                          uint32_t       step_us,
+                          uint32_t      *last_end,
+                          unsigned      *sent) {
     for (unsigned i = 0; i < 400u; i++) {
+        *sent = i;
         delay_us(step_us);
         uint32_t              t = timebase_us();
         CHECK((cc110l_tx_verify_channel)());
@@ -1801,7 +1810,24 @@ static uint32_t dlg_chain(const uint8_t *ackf, const uint8_t *up, uint32_t step_
         *last_end = tx_start_us + AIRTIME_FRAME_US(MAC_ACK_LEN);
     }
     CHECK(!RADIO_PSA);
+    *sent = 400u;
     return timebase_us();
+}
+
+/* The same chain, n ACKs, then one more whose interrupt comes late_us after
+ * its prepare; returns that ACK's end. */
+static uint32_t dlg_chain_late(
+    const uint8_t *ackf, const uint8_t *up, uint32_t step_us, unsigned n, uint32_t late_us) {
+    for (unsigned i = 0; i <= n; i++) {
+        delay_us(step_us);
+        CHECK((cc110l_tx_verify_channel)());
+        CHECK_EQ(cc110l_ack_prepare(ackf, up), CC_TX_OK);
+        if (i == n) {
+            delay_us(late_us);
+        }
+        dlg_fire();
+    }
+    return tx_start_us + AIRTIME_FRAME_US(MAC_ACK_LEN);
 }
 
 static void test_dialogue(void) {
@@ -1888,7 +1914,8 @@ static void test_dialogue(void) {
     uint32_t t_open = timebase_us();
     DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_NONE);
     dlg_fire();
-    uint32_t t_ref = dlg_chain(ackf, up, 20000u, &last_end);
+    unsigned n_sent = 0;
+    uint32_t t_ref  = dlg_chain(ackf, up, 20000u, &last_end, &n_sent);
     if (RADIO_PSA) {
 #if RADIO_PSA
         uint32_t x = PSA_TON_DLG_US - ACK_DLG_TAIL_US - AIRTIME_FRAME_US(255u);
@@ -1906,6 +1933,23 @@ static void test_dialogue(void) {
         delay_us(50000u);
         DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_DIALOGUE);
         dlg_fire();
+
+        /* The interrupt sends a prepared ACK up to ACK_VERIFY_MAX_US after
+         * the read-back before its prepare: the last ACK the dialogue
+         * takes, sent 49 ms after its prepare, still ends within 4 s of
+         * the start of the device's first frame (fw-reviewer of 5032188,
+         * #90: the check above sends each ACK at once, so a tail without
+         * ACK_VERIFY_MAX_US passed it). The same dialogue again, whose
+         * length is known now: its ACKs at once up to the last one. */
+        toff_pass();
+        t_open = timebase_us();
+        DLG_EXPECT(CC_TX_OK, CC_ACK_TOFF_NONE);
+        dlg_fire();
+        CHECK(n_sent > 1u);
+        uint32_t late_end = dlg_chain_late(ackf, up, 20000u, n_sent - 1u, ACK_VERIFY_MAX_US - 1000u);
+        CHECK(late_end - (t_open - AIRTIME_FRAME_US(255u)) <= PSA_TON_DLG_US);
+        delay_us(20000u);
+        DLG_EXPECT(CC_TX_TOFF, CC_ACK_TOFF_LONG);
     }
 
     /* A dialogue our train opens: counted from the train's first wake-up
@@ -1928,7 +1972,7 @@ static void test_dialogue(void) {
     delay_us(1000u);
     CHECK_EQ((cc110l_tx_start)(dn, dnn, 0), CC_TX_OK); /* continues the train */
     finish_frame();
-    t_ref = dlg_chain(ackf, up, 20000u, &last_end);
+    t_ref = dlg_chain(ackf, up, 20000u, &last_end, &n_sent);
     if (RADIO_PSA) {
 #if RADIO_PSA
         uint32_t x = PSA_TON_DLG_US - ACK_DLG_TAIL_US;
@@ -1938,6 +1982,28 @@ static void test_dialogue(void) {
         CHECK(last_end - train0 <= PSA_TON_DLG_US);
     }
     (void)t_ref; /* a 1 % build looks at none of it */
+
+    /* An Enhanced Beacon belongs to no dialogue either: its joiner's frame
+     * 30 ms after it gets no ACK within Toff (fw-reviewer of 5032188,
+     * #90). */
+    {
+        uint8_t upj[MAC_FRAME_MAX], ackj[MAC_ACK_LEN];
+        CHECK(data_frame(upj, bridge, joiner, 10) > 0); /* the joiner to the bridge */
+        CHECK(mac_ack_for_data(ackj, upj, bridge, 0));
+        toff_pass();
+        cc110l_set_identity(bridge);
+        CHECK_EQ(cc110l_tx_answer(eb, sizeof eb, ebr, TXGATE_PAIRING), CC_TX_OK);
+        finish_frame();
+        delay_us(30000u);
+        CHECK((cc110l_tx_verify_channel)());
+        CHECK_EQ(cc110l_ack_prepare(ackj, upj), RADIO_PSA ? CC_TX_TOFF : CC_TX_OK);
+#if RADIO_PSA
+        CHECK_EQ(cc110l_ack_toff(), CC_ACK_TOFF_OTHER);
+#else
+        dlg_fire();
+#endif
+        cc110l_set_identity(own);
+    }
 
     /* An ACK prepared outside a dialogue and never sent changes nothing:
      * our last transmission is still the one before. */

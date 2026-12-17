@@ -9,6 +9,7 @@
 
 #include "coap.h"
 #include "csl.h"
+#include "drv_model.h"
 #include "extui.h"
 #include "lowpan.h"
 #include "relay.h"
@@ -68,14 +69,24 @@ bool csl_port_listen_busy(void) {
 bool csl_port_send_cca_busy(void) {
     return false;
 }
-uint64_t csl_port_tx_free_at(void) {
-    return 0; /* never asked: no PSA in a channel-26 build */
+/* The driver's rules for frames of ours (tests/host/drv_model.h, #90) as
+ * a channel-26 build has them, always 1 % mode: nothing refused for Toff
+ * or Ton, a new transmission within PSA_TOFF_US counted as a close start,
+ * and Toff never asked. */
+static struct drv_model drv;
+uint64_t                csl_port_tx_free_at(void) {
+    CHECK(!"csl_port_tx_free_at() in a 1 % build (channel 26)");
+    return 0;
 }
 void csl_port_report(const struct csl_report *r) {
     link_on_report(r);
 }
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     CHECK_EQ(txgate_check_frame(&radio, own, MAC_PAN_TADO, frame, len, NULL, flags), TXGATE_OK);
+    bool     cont  = false;
+    uint32_t extra = 0;
+    CHECK_EQ(drv_check(&drv, now_us, len, &cont, &extra), DRV_OK);
+    drv_task_sent(&drv, now_us, len, cont);
     now_us += 4000;
     enum mac_class c = mac_classify(frame, len);
     if (c == MAC_DATA || c == MAC_DATA_PENDING) {

@@ -8,6 +8,7 @@
 #include "relay.h"
 
 #include "csl.h"
+#include "drv_model.h"
 #include "msgq.h"
 #include "txgate.h"
 
@@ -60,8 +61,16 @@ bool csl_port_listen_busy(void) {
 bool csl_port_send_cca_busy(void) {
     return false;
 }
+/* The driver's rules for frames of ours (tests/host/drv_model.h, #90):
+ * Toff from the last frame's charged end (a PSA build only asks), and the
+ * Toff and Ton refusals, which none of these tests should meet. Test Toff
+ * itself: tests/host/test_csl.c. */
+static struct drv_model drv;
 uint64_t csl_port_tx_free_at(void) {
-    return 0; /* Toff (PSA builds): tests/host/test_csl.c */
+#if !RADIO_PSA
+    CHECK(!"csl_port_tx_free_at() in a 1 % build");
+#endif
+    return drv_free_at(&drv, now_us);
 }
 void csl_port_report(const struct csl_report *r) {
     n_reports++;
@@ -69,6 +78,14 @@ void csl_port_report(const struct csl_report *r) {
 }
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     (void)flags;
+    bool            cont  = false;
+    uint32_t        extra = 0;
+    enum drv_result rule  = drv_check(&drv, now_us, len, &cont, &extra);
+    CHECK_EQ(rule, DRV_OK);
+    if (rule != DRV_OK) {
+        return false;
+    }
+    drv_task_sent(&drv, now_us, len, cont);
     now_us += 4000;
     enum mac_class c = mac_classify(frame, len);
     if ((c == MAC_DATA || c == MAC_DATA_PENDING) && n_data < 32) {
