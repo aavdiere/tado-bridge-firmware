@@ -141,10 +141,10 @@ cm() {
         bad "cmake $*: expected a refusal with '$pat', rc $rc: $(head -c 600 "$T/cm.txt")"
     fi
 }
-# cmp <pattern> <cmake args>: the configure's "Radio:" line names the access
+# cmpsa <pattern> <cmake args>: the configure's "Radio:" line names the access
 # mode it chose (printed before anything later can stop the configure, so the
 # result of the configure does not matter here).
-cmp() {
+cmpsa() {
     local pat="$1"
     shift
     rm -rf "$T/cmake"
@@ -155,11 +155,11 @@ cmp() {
         bad "cmake $*: no '$pat' in: $(head -c 600 "$T/cm.txt")"
     fi
 }
-cmp "POLITE SPECTRUM ACCESS (RADIO_PSA=ON)"
-cmp "POLITE SPECTRUM ACCESS (RADIO_PSA=ON)" -DRADIO_NET_CHANNEL=16
-cmp "(RADIO_PSA=OFF)" -DRADIO_PSA=OFF
-cmp "(RADIO_PSA=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON
-cmp "(RADIO_PSA=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON -DRADIO_PSA=OFF
+cmpsa "POLITE SPECTRUM ACCESS (RADIO_PSA=ON)"
+cmpsa "POLITE SPECTRUM ACCESS (RADIO_PSA=ON)" -DRADIO_NET_CHANNEL=16
+cmpsa "(RADIO_PSA=OFF)" -DRADIO_PSA=OFF
+cmpsa "(RADIO_PSA=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON
+cmpsa "(RADIO_PSA=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON -DRADIO_PSA=OFF
 cm "protected channel" -DRADIO_NET_CHANNEL=26
 cm "protected channel" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=OFF
 cm "for RADIO_NET_CHANNEL=26 only" -DRADIO_ALLOW_CH26=ON
