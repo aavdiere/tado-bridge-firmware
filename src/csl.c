@@ -61,7 +61,8 @@
  * - Frame Pending coalescing (#76, RADIO_FP_COALESCE builds only, csl.h):
  *   after the Enhanced ACK to a frame with Frame Pending, the device's next
  *   frame follows without a train (freedo's coordinator, as stock, sends
- *   every frame behind a train). */
+ *   every frame behind a train); in a PSA build within Toff as part of the
+ *   dialogue (owner decision 2026-12-17). */
 #include "csl.h"
 
 #include "airtime.h"
@@ -88,8 +89,10 @@ enum { KIND_DATA, KIND_BROADCAST };
 _Static_assert(((CSL_JOB_MORE | CSL_JOB_PAIRING | CSL_JOB_PENDING | CSL_JOB_HIGH) & JOB_FOLLOWED)
                    == 0u,
                "the internal flag is free");
-/* A follow-up can happen in a PSA build: its Data frame fits the window
- * after Toff from our Data frame's end (the device's ACK ends after it). */
+/* A follow-up can happen in a PSA build even when the dialogue does not let
+ * it go within Toff (csl_port_fp_free_at()): its Data frame fits the
+ * window after Toff from our Data frame's end (the device's ACK ends after
+ * it). */
 _Static_assert(!RADIO_PSA || PSA_TOFF_US + CSL_FP_LISTEN_US + 20000u < CSL_FP_WINDOW_US,
                "the follow-up window outlasts Toff");
 #endif
@@ -1276,12 +1279,31 @@ static void fp_start(unsigned i, uint64_t listen_us) {
  * the job goes the normal way. No listen before from (Toff) or before
  * CSL_FP_SETTLE_US after the ACK. True if set up. */
 static bool fp_try(uint64_t now, uint64_t from) {
-    g.fp.armed           = false;
-    struct neighbor *n   = &g.nb[g.fp.nb];
-    uint64_t         lst = from > now ? from : now;
+    g.fp.armed         = false;
+    struct neighbor *n = &g.nb[g.fp.nb];
+#if RADIO_PSA
+    /* Not from (Toff after our last transmission): the follow-up is part
+     * of the dialogue with the device (owner decision 2026-12-17), so the
+     * port says when it may go, csl_port_fp_free_at() below. */
+    (void)from;
+    uint64_t lst = now;
+#else
+    uint64_t lst = from > now ? from : now;
+#endif
     if (lst < g.fp.ack_end_us + CSL_FP_SETTLE_US) {
         lst = g.fp.ack_end_us + CSL_FP_SETTLE_US;
     }
+#if RADIO_PSA
+    {
+        /* Its Data frame, of at most MAC_FRAME_MAX bytes (not built yet),
+         * after the listen: within Toff if the dialogue lets it go then,
+         * else at the end of Toff, as any frame. */
+        uint64_t fa = csl_port_fp_free_at(g.fp.dst, MAC_FRAME_MAX, lst + CSL_FP_LISTEN_US);
+        if (fa > lst) {
+            lst = fa;
+        }
+    }
+#endif
     /* The queue is still the device's: it cannot empty and pass to another
      * device before this (no API drops an eligible head job but
      * csl_flush(), which disarms), but a frame without a train goes only to
@@ -1420,6 +1442,18 @@ static bool send_wake(const struct neighbor *n, const struct job *j, uint16_t re
     return port_send(w, sizeof w, tx_flags(j) | (g.sent == 0 ? CSL_SEND_CCA : 0u));
 }
 
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* csl_port_tx_free_at() for the transaction set up; for a follow-up, the
+ * dialogue's answer for its Data frame at its start (g.start_us, or now if
+ * later): csl_port_fp_free_at() (owner decision 2026-12-17). */
+static uint64_t txn_free_at(uint64_t now) {
+    if (g.fp.active) {
+        return csl_port_fp_free_at(g.fp.dst, g.frame_len, g.start_us > now ? g.start_us : now);
+    }
+    return csl_port_tx_free_at();
+}
+#endif
+
 #if RADIO_PSA
 /* Our last transmission (an Enhanced ACK, a beacon) ended less than
  * PSA_TOFF_US ago: the transaction set up does not start; it waits until
@@ -1450,9 +1484,15 @@ static void send_data(void) {
 #if RADIO_FP_COALESCE
     if (g.fp.active) {
         /* A follow-up: the Data frame alone, first after its listen, with
-         * the listen's last sample (CSL_SEND_CCA). */
+         * the listen's last sample (CSL_SEND_CCA); in a PSA build marked as
+         * the follow-up (CSL_SEND_FOLLOWUP), the one frame of the task the
+         * driver may let go within Toff as part of the dialogue. */
+        unsigned fl = tx_flags(j) | CSL_SEND_CCA;
+#if RADIO_PSA
+        fl |= CSL_SEND_FOLLOWUP;
+#endif
         g.fp.data_us = csl_port_now();
-        if (!port_send(g.frame, g.frame_len, tx_flags(j) | CSL_SEND_CCA)) {
+        if (!port_send(g.frame, g.frame_len, fl)) {
             if (csl_port_send_cca_busy()) {
                 finish(CSL_BUSY);
                 return;
@@ -1563,7 +1603,11 @@ uint32_t csl_step(void) {
 #endif
 #if RADIO_PSA
             {
+#if RADIO_FP_COALESCE
+                uint64_t free_at = txn_free_at(now);
+#else
                 uint64_t free_at = csl_port_tx_free_at();
+#endif
                 if (free_at > now) {
                     toff_wait(n, j, free_at);
                     return 0;
@@ -1584,7 +1628,11 @@ uint32_t csl_step(void) {
             }
 #if RADIO_PSA
             {
+#if RADIO_FP_COALESCE
+                uint64_t free_at = txn_free_at(now);
+#else
                 uint64_t free_at = csl_port_tx_free_at();
+#endif
                 if (free_at > now) {
                     toff_wait(n, j, free_at);
                     return 0;

@@ -88,6 +88,12 @@ static void tx_wait_tick(void) {
  * (CC_TX_CCA) is told by csl_port_send_cca_busy() (cca_refused). Kept out
  * of send_frame()'s path for a beacon, whose timing does not change. */
 static bool cca_next, cca_refused;
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* csl_port_send() of the Frame Pending follow-up (CSL_SEND_FOLLOWUP, always
+ * with CSL_SEND_CCA): through cc110l_tx_followup(), which may let it go
+ * within Toff as part of the dialogue (owner decision 2026-12-17, #76). */
+static bool followup_next;
+#endif
 
 bool send_frame(const uint8_t *frame,
                 size_t         len,
@@ -95,6 +101,11 @@ bool send_frame(const uint8_t *frame,
                 unsigned       flags,
                 bool           mark,
                 uint32_t      *stx_us) {
+#if RADIO_PSA && RADIO_FP_COALESCE
+    /* Taken for this frame only, also when it goes no further. */
+    bool followup = followup_next;
+    followup_next = false;
+#endif
     if (!gdo_irq_on) {
         /* The storm guard tripped or a re-init failed: the chip may have
          * reset and is not known to hold our configuration. Nothing goes
@@ -108,10 +119,17 @@ bool send_frame(const uint8_t *frame,
     for (unsigned i = 0; i < 16 && cc110l_tx_expected(); i++) {
         tx_wait_tick();
     }
+#if RADIO_PSA && RADIO_FP_COALESCE
+    enum cc110l_tx_result r = answered   ? cc110l_tx_answer(frame, len, answered, flags)
+                              : followup ? cc110l_tx_followup(frame, len, flags)
+                              : cca_next ? cc110l_tx_start_cca(frame, len, flags)
+                                         : cc110l_tx_start(frame, len, flags);
+#else
     enum cc110l_tx_result r = answered   ? cc110l_tx_answer(frame, len, answered, flags)
                               : cca_next ? cc110l_tx_start_cca(frame, len, flags)
                                          : cc110l_tx_start(frame, len, flags);
-    cca_next                = false;
+#endif
+    cca_next = false;
     if (r == CC_TX_OK) {
         if (mark) {
             board_led(LED_PAIRING, true);
@@ -199,6 +217,10 @@ bool send_frame(const uint8_t *frame,
 bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     cca_refused = false;
     cca_next    = (flags & CSL_SEND_CCA) != 0;
+#if RADIO_PSA && RADIO_FP_COALESCE
+    followup_next = cca_next && (flags & CSL_SEND_FOLLOWUP) != 0;
+    flags &= ~CSL_SEND_FOLLOWUP;
+#endif
     return send_frame(frame, len, NULL, flags & ~CSL_SEND_CCA, false, NULL);
 }
 
@@ -214,6 +236,19 @@ uint64_t csl_port_tx_free_at(void) {
     uint32_t left = cc110l_toff_left_us();
     return csl_tx_free_at(now64(), left);
 }
+
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* The same for the Frame Pending follow-up (src/csl.h): the lead to its
+ * start from a first clock read, the driver's answer for that lead, then
+ * the clock again, as above. */
+uint64_t csl_port_fp_free_at(const uint8_t dst[MAC_EUI_LEN], size_t len, uint64_t start_us) {
+    uint64_t now  = now64();
+    uint64_t lead = start_us > now ? start_us - now : 0u;
+    uint32_t left = cc110l_followup_toff_left_us(
+        dst, len, lead > PSA_TON_DLG_US ? PSA_TON_DLG_US : (uint32_t)lead);
+    return csl_tx_free_at(now64(), left);
+}
+#endif
 
 uint32_t csl_port_airtime_used_us(void) {
     return cc110l_airtime_used_us();

@@ -23,7 +23,14 @@
  *   - cc110l_tx_expected(): an Enhanced ACK or beacon of ours is on the air
  *     from its stamp for its nominal time plus TX_MARGIN_US (2 ms); the
  *     port waits that out, up to 16 ticks, before a frame (CC_TX_BUSY
- *     after that), and a listen that overlaps it is busy.
+ *     after that), and a listen that overlaps it is busy;
+ *   - the dialogue of a PSA build for the Frame Pending follow-up
+ *     (cc110l_tx_followup(), cc110l_followup_toff_left_us(); owner
+ *     decision 2026-12-17, #76): our last Data frame's device and
+ *     transmission start, whether it carried Frame Pending; an ACK of ours
+ *     set with drv_own_frame_ends() belongs to no dialogue (a beacon, or an
+ *     ACK to another device), one set with drv_own_ack_in_dialogue()
+ *     continues it.
  * The checks of the driver that come before these (calibration, PA,
  * registers, the transmit gate) and after (the CCA sample, the hour's
  * airtime) stay with each test. Plain C over a 64-bit virtual clock. */
@@ -38,6 +45,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* src/cc110l.c TX_MARGIN_US; the port's wait for a frame of ours still on
  * the air (src/radio_csl.c send_frame(): 16 ticks of 1 ms). */
@@ -57,6 +65,12 @@ struct drv_model {
     /* PSA: the longest transmission checked for Ton, from its first stamp
      * to a frame's charged end, by the driver's own measure. */
     uint32_t ton_max_us;
+    /* The dialogue (src/cc110l.c dlg_valid, dlg_fp, dlg_peer,
+     * dlg_start_us) and the follow-ups it let go within Toff. */
+    bool     dlg_valid, dlg_fp;
+    uint8_t  dlg_peer[8];
+    uint64_t dlg_start_us;
+    unsigned dlg_followups;
 };
 
 static inline void drv_reset(struct drv_model *m) {
@@ -154,12 +168,48 @@ static inline void drv_task_sent(struct drv_model *m, uint64_t stamp, size_t len
 }
 
 /* An Enhanced ACK (or beacon) of ours, sent by the interrupt, whose charged
- * end is end_us: the test names the end, the model works out its stamp. */
+ * end is end_us: the test names the end, the model works out its stamp. It
+ * belongs to no dialogue the follow-up could continue. */
 static inline void drv_own_frame_ends(struct drv_model *m, uint64_t end_us, size_t len) {
+    m->recent    = true;
+    m->task      = false;
+    m->len       = len;
+    m->stamp_us  = end_us - AIRTIME_FRAME_US(len);
+    m->dlg_valid = false;
+}
+
+/* The same for an Enhanced ACK of ours inside the dialogue (to the device
+ * of our last transmission): the dialogue stays as it is. */
+static inline void drv_own_ack_in_dialogue(struct drv_model *m, uint64_t end_us) {
     m->recent   = true;
     m->task     = false;
-    m->len      = len;
-    m->stamp_us = end_us - AIRTIME_FRAME_US(len);
+    m->len      = MAC_ACK_LEN;
+    m->stamp_us = end_us - AIRTIME_FRAME_US(MAC_ACK_LEN);
+}
+
+/* src/cc110l.c followup_in_dialogue(): a follow-up to dst of len bytes,
+ * checked at at_us, continues the dialogue. */
+static inline bool drv_followup_in_dialogue(const struct drv_model *m,
+                                            const uint8_t          *dst,
+                                            size_t                  len,
+                                            uint64_t                at_us) {
+    return m->dlg_valid && m->dlg_fp && memcmp(m->dlg_peer, dst, 8) == 0
+           && at_us - m->dlg_start_us + PSA_SETUP_US + AIRTIME_FRAME_US(len) <= PSA_TON_DLG_US;
+}
+
+/* The task's frame went out (after drv_task_sent()): the dialogue as
+ * tx_begin() leaves it; in_dlg: a follow-up the dialogue let go. */
+static inline void
+drv_task_frame(struct drv_model *m, const uint8_t *frame, size_t len, bool in_dlg) {
+    enum mac_class k = mac_classify(frame, len);
+    bool           d = k == MAC_DATA || k == MAC_DATA_PENDING;
+    m->dlg_valid     = d;
+    m->dlg_fp        = k == MAC_DATA_PENDING;
+    if (d && !in_dlg) {
+        memcpy(m->dlg_peer, frame + 3, 8);
+        m->dlg_start_us = m->trans_us;
+    }
+    m->dlg_followups += in_dlg;
 }
 
 /* A frame of ours (not the task's) was on the air at some time in

@@ -8,6 +8,9 @@
 #include "cca.h"
 #include "csl_steer.h"
 #include "drv_model.h"
+#if RADIO_PSA && RADIO_FP_COALESCE
+#include "cc110l.h" /* CC110L_FOLLOWUP_SLACK_US */
+#endif
 #include "txgate.h"
 
 #include "test.h"
@@ -40,6 +43,9 @@ struct sent {
     uint64_t start_us, end_us;
     uint8_t  len;
     unsigned flags;
+    /* PSA, RADIO_FP_COALESCE: sent with CSL_SEND_FOLLOWUP, and let go
+     * within Toff by the dialogue (owner decision 2026-12-17). */
+    bool     followup, in_dlg;
     uint8_t  frame[MAC_FRAME_MAX];
 };
 
@@ -199,6 +205,26 @@ uint64_t csl_port_tx_free_at(void) {
     return csl_tx_free_at(now_us, left);
 }
 
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* As src/radio_csl.c: the lead to start_us, the driver's answer
+ * (cc110l_followup_toff_left_us(): 0 if the dialogue lets the follow-up go
+ * by then, CC110L_FOLLOWUP_SLACK_US included), then the clock. */
+static unsigned fp_free_asks;
+
+uint64_t csl_port_fp_free_at(const uint8_t dst[MAC_EUI_LEN], size_t len, uint64_t start_us) {
+    fp_free_asks++;
+    now_us += clock_creep_us;
+    uint64_t lead = start_us > now_us ? start_us - now_us : 0u;
+    uint32_t left = drv_toff_left(&drv, now_us);
+    if (left != 0u
+        && drv_followup_in_dialogue(&drv, dst, len, now_us + lead + CC110L_FOLLOWUP_SLACK_US)) {
+        left = 0;
+    }
+    now_us += clock_creep_us;
+    return csl_tx_free_at(now_us, left);
+}
+#endif
+
 /* The listen, as src/radio_csl.c judges it: the radio task samples the
  * RSSI from the listen's start to its verdict, at most LISTEN_SAMPLE_US
  * apart (its LBT_SAMPLE_US), with one sample at the start and one at the
@@ -283,6 +309,18 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     if (cca) {
         cca_sends++;
     }
+    bool followup = false, in_dlg = false;
+#if RADIO_PSA && RADIO_FP_COALESCE
+    /* The follow-up's mark (src/csl.h CSL_SEND_FOLLOWUP): only with the
+     * listen's last sample, only on a unicast Data frame. */
+    followup = (flags & CSL_SEND_FOLLOWUP) != 0u;
+    flags &= ~CSL_SEND_FOLLOWUP;
+    if (followup) {
+        CHECK(cca);
+        enum mac_class k = mac_classify(frame, len);
+        CHECK(k == MAC_DATA || k == MAC_DATA_PENDING);
+    }
+#endif
     uint64_t busy = drv_busy_until(&drv);
     if (busy > now_us) {
         if (busy - now_us > DRV_BUSY_WAIT_US) {
@@ -297,9 +335,20 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     /* The same rules the real driver applies. */
     static const struct txgate_radio radio = {0x21, 0x32, 0x76, TXGATE_TEST_CHANNEL, 0x22, 0xF8, 0};
     CHECK_EQ(txgate_check_frame(&radio, own, TEST_PAN, frame, len, NULL, flags), TXGATE_OK);
-    bool     cont  = false;
-    uint32_t extra = 0;
-    if (drv_check(&drv, now_us, len, &cont, &extra) != DRV_OK) {
+    bool            cont  = false;
+    uint32_t        extra = 0;
+    enum drv_result rule  = drv_check(&drv, now_us, len, &cont, &extra);
+#if RADIO_PSA && RADIO_FP_COALESCE
+    /* The driver's dialogue reading for the follow-up (src/cc110l.c
+     * tx_begin()): a Toff refusal lifted for it alone. */
+    if (rule == DRV_TOFF && followup && !(flags & TXGATE_PAIRING)
+        && drv_followup_in_dialogue(&drv, frame + 3, len, now_us)) {
+        drv.toff--;
+        rule   = DRV_OK;
+        in_dlg = true;
+    }
+#endif
+    if (rule != DRV_OK) {
         return false;
     }
     if (cca && final_busy) {
@@ -316,10 +365,13 @@ bool csl_port_send(const uint8_t *frame, size_t len, unsigned flags) {
     s->start_us    = now_us + tx_setup_us;
     s->len         = (uint8_t)len;
     s->flags       = flags;
+    s->followup    = followup;
+    s->in_dlg      = in_dlg;
     memcpy(s->frame, frame, len);
     now_us    = s->start_us + (4u + 4u + 1u + len + 2u) * BYTE_US;
     s->end_us = now_us;
     drv_task_sent(&drv, s->start_us, len, cont);
+    drv_task_frame(&drv, frame, len, in_dlg);
     if (stall_at != 0u && n_sent == stall_at) {
         now_us += stall_us;
     }
@@ -449,6 +501,9 @@ static void reset(void) {
     cca_sends    = 0;
     drv_reset(&drv);
     free_at_asks     = 0;
+#if RADIO_PSA && RADIO_FP_COALESCE
+    fp_free_asks     = 0;
+#endif
     listen_gap_us    = 0;
     listen_read_fail = false;
     busy_pkt         = 0;
@@ -3833,10 +3888,10 @@ static void test_fp_when_queued(void) {
 }
 
 #if RADIO_FP_COALESCE
-/* The follow-up: right after the ACK (1 %: settle, listen, frame), or
- * PSA_TOFF_US after our Data frame (PSA: the dialogue reading covers our
- * ACKs only); a listen with the last sample before it; its report; the
- * anchor left as the trained ACK placed it. */
+/* The follow-up: right after the ACK (settle, listen, frame; in a PSA
+ * build within Toff of our Data frame, as part of the dialogue, owner
+ * decision 2026-12-17); a listen with the last sample before it; its
+ * report; the anchor left as the trained ACK placed it. */
 static void test_fp_follow(void) {
     reset();
     struct device d;
@@ -3858,11 +3913,17 @@ static void test_fp_follow(void) {
     CHECK_EQ(cca_sends, c0 + 2); /* the train's first frame, the follow-up */
     CHECK_EQ(listen_at + CSL_FP_LISTEN_US, data_at);
     CHECK(listen_at >= ack_end + CSL_FP_SETTLE_US);
-#if RADIO_PSA
-    CHECK(listen_at >= charged_end(&sent[i1]) + PSA_TOFF_US);
-    CHECK(listen_at < charged_end(&sent[i1]) + PSA_TOFF_US + 100u);
-#else
     CHECK_EQ(listen_at, ack_end + CSL_FP_SETTLE_US);
+#if RADIO_PSA
+    /* About 1.5 ms after the device's ACK, within Toff of our Data frame:
+     * the driver let it go for the dialogue, marked as the follow-up. */
+    CHECK_EQ(data_at - ack_end, CSL_FP_SETTLE_US + CSL_FP_LISTEN_US);
+    CHECK(data_at < charged_end(&sent[i1]) + PSA_TOFF_US);
+    CHECK(sent[i2].followup && sent[i2].in_dlg);
+    CHECK(!sent[i1].followup && !sent[i1].in_dlg);
+    CHECK_EQ(drv.dlg_followups, 1);
+    CHECK_EQ(drv.toff, 0);
+    CHECK(fp_free_asks >= 3u); /* fp_try(), the listen's start, its verdict */
 #endif
     CHECK(data_at + CSL_FP_LISTEN_US <= ack_end + CSL_FP_WINDOW_US);
     const struct csl_report *f = &reports[r0 + 1];
@@ -4015,11 +4076,12 @@ static void test_fp_reseal(void) {
     CHECK(!reports[r0 + 1].follow);
 }
 
-/* Toff and the follow-up. PSA: an Enhanced ACK of ours after the device's
- * ACK (a dialogue ACK to its next uplink) moves Toff past the follow-up's
- * listen: not sent then (busy), the frame goes behind a train, and nothing
- * of ours starts within Toff of that ACK. 1 %: no Toff, but our ACK on the
- * air during the follow-up's listen makes it busy. */
+/* Toff and the follow-up. PSA: a frame of ours outside the dialogue (an
+ * Enhanced ACK to another device, a beacon: own_ack_ends()) after the
+ * device's ACK moves Toff past the follow-up's listen, which the dialogue
+ * does not lift: not sent then (busy), the frame goes behind a train, and
+ * nothing of ours starts within Toff of that frame. 1 %: no Toff, but our
+ * ACK on the air during the follow-up's listen makes it busy. */
 static void test_fp_toff(void) {
     reset();
     struct device d;
@@ -4066,6 +4128,131 @@ static void test_fp_toff(void) {
 #endif
     }
 }
+
+#if RADIO_PSA
+/* Every frame of ours from sent[from] on keeps Toff from the frame before
+ * (or continues it, a train), but a follow-up the dialogue let go: within
+ * Toff, marked as the follow-up, right behind our Data frame with Frame
+ * Pending to the same device. */
+static void check_toff_kept(unsigned from) {
+    for (unsigned i = from + 1u; i < n_sent; i++) {
+        uint64_t at  = sent[i].start_us - TX_SETUP_US;
+        uint64_t end = charged_end(&sent[i - 1u]);
+        uint64_t gap = at > end ? at - end : 0u;
+        if (sent[i].in_dlg) {
+            CHECK(sent[i].followup);
+            CHECK(gap < PSA_TOFF_US);
+            CHECK_EQ(mac_classify(sent[i - 1u].frame, sent[i - 1u].len), MAC_DATA_PENDING);
+            CHECK(memcmp(sent[i].frame + 3, sent[i - 1u].frame + 3, 8) == 0);
+        } else {
+            CHECK(gap < PSA_TDISREGARD_US - PSA_SETUP_US || gap >= PSA_TOFF_US);
+        }
+    }
+}
+
+/* The dialogue reading for the follow-up (owner decision 2026-12-17):
+ *   - a pair for one device and a frame for another queued with it: the
+ *     follow-up goes within Toff, every other frame keeps Toff, nothing is
+ *     refused by the driver;
+ *   - the device's next frame after the follow-up's ACK gets our ACK in
+ *     the dialogue (modelled: drv_own_ack_in_dialogue()); the next frame
+ *     for the device goes behind a train, PSA_TOFF_US after that ACK;
+ *   - a dialogue that would pass PSA_TON_DLG_US: the follow-up is not let
+ *     go within Toff, it waits for Toff as before the decision. */
+static void test_fp_dialogue(void) {
+    reset();
+    struct device d, e;
+    add_device(&d, 0xA0, 250000, 0);
+    add_device(&e, 0xB0, 600000, 0);
+    anchor_device(&d, 1);
+    anchor_device(&e, 2);
+    unsigned s0 = n_sent, r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(e.eui, body, sizeof body, 5, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 4000000);
+    CHECK_EQ(n_reports, r0 + 3);
+    for (unsigned i = r0; i < n_reports; i++) {
+        CHECK_EQ(reports[i].outcome, CSL_DELIVERED);
+        CHECK_EQ(reports[i].follow, reports[i].id == 4);
+    }
+    CHECK_EQ(csl_stats()->fp_ok, 1);
+    CHECK_EQ(drv.dlg_followups, 1);
+    CHECK_EQ(drv.toff + drv.ton + drv.busy, 0);
+    check_toff_kept(s0);
+
+    /* Our ACK to the device's next frame, 20 ms after its ACK to the
+     * follow-up, continues the dialogue; nothing else of ours within Toff
+     * of it. */
+    reset();
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    s0 = n_sent;
+    r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    run_fine_to_reports(r0 + 2u, 2000000u);
+    CHECK_EQ(n_reports, r0 + 2);
+    CHECK(reports[r0 + 1].follow);
+    CHECK_EQ(drv.dlg_followups, 1);
+    unsigned last  = n_sent;
+    uint64_t start = drv.dlg_start_us;
+    uint64_t our   = now_us + 20000u;
+    drv_own_ack_in_dialogue(&drv, our);
+    CHECK(drv.dlg_valid && drv.dlg_start_us == start);
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 4, 0, CSL_KEY_NETWORK));
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 3);
+    CHECK_EQ(reports[r0 + 2].outcome, CSL_DELIVERED);
+    CHECK(!reports[r0 + 2].follow && reports[r0 + 2].anchored);
+    CHECK(last < n_sent);
+    for (unsigned i = last; i < n_sent; i++) {
+        CHECK(!sent[i].in_dlg);
+        CHECK(sent[i].start_us - TX_SETUP_US >= our + PSA_TOFF_US);
+    }
+    CHECK_EQ(drv.toff, 0);
+    check_toff_kept(s0);
+
+    /* A dialogue at its 4 s: the follow-up waits for Toff. Up to the first
+     * frame's ACK, without the step that would set the follow-up up. */
+    reset();
+    add_device(&d, 0xA0, 250000, 0);
+    anchor_device(&d, 1);
+    s0 = n_sent;
+    r0 = n_reports;
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 2, 0, CSL_KEY_NETWORK));
+    CHECK(csl_enqueue_data(d.eui, body, sizeof body, 3, 0, CSL_KEY_NETWORK));
+    while (!(ack.pending && now_us >= ack.end_us) && now_us < 20000000u + 5000000u) {
+        uint32_t wait = csl_step();
+        uint64_t next = wait == UINT32_MAX ? now_us + 1000u : now_us + (wait ? wait : 0u);
+        if (ack.pending && ack.end_us < next) {
+            next = ack.end_us;
+        }
+        now_us = next;
+    }
+    CHECK(ack.pending);
+    ack.pending = false;
+    CHECK(csl_on_frame(ack.frame, MAC_ACK_LEN, ack.crc_ok, ack.end_us));
+    CHECK_EQ(n_reports, r0 + 1);
+    /* The dialogue began (say, the device's uplinks before) so long ago
+     * that a frame keyed within the slack would pass 4 s. */
+    drv.dlg_start_us = now_us + CC110L_FOLLOWUP_SLACK_US + PSA_SETUP_US
+                       + AIRTIME_FRAME_US(MAC_FRAME_MAX) - PSA_TON_DLG_US;
+    run_until(now_us + 3000000);
+    CHECK_EQ(n_reports, r0 + 2);
+    unsigned i1 = data_index(s0), i2 = data_index(i1 + 1u);
+    CHECK_EQ(i2, i1 + 1u);
+    if (i2 == i1 + 1u && n_reports == r0 + 2) {
+        CHECK(reports[r0 + 1].follow);
+        CHECK_EQ(reports[r0 + 1].outcome, CSL_DELIVERED);
+        CHECK(sent[i2].followup && !sent[i2].in_dlg);
+        CHECK(sent[i2].start_us - TX_SETUP_US >= charged_end(&sent[i1]) + PSA_TOFF_US);
+    }
+    CHECK_EQ(drv.dlg_followups, 0);
+    CHECK_EQ(drv.toff, 0);
+    check_toff_kept(s0);
+}
+#endif
 
 /* Held past its window (flash work, csl_hold()): the follow-up counts as
  * late and the frame goes behind a train. While it may still go, the
@@ -4210,6 +4397,9 @@ int main(void) {
     test_fp_fallback();
     test_fp_reseal();
     test_fp_toff();
+#if RADIO_PSA
+    test_fp_dialogue();
+#endif
     test_fp_late();
     test_fp_chain_and_pairing();
 #endif

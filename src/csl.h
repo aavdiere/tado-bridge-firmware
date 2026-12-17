@@ -139,12 +139,14 @@ _Static_assert(!(RADIO_FP_COALESCE && TXGATE_NET_ON_PROTECTED),
  * (802.15.4 Frame Pending: the device keeps its receiver on): a listen of
  * CSL_FP_LISTEN_US, no backoff, then the Data frame, as soon as the radio
  * task gets to it and no earlier than our polite-access Toff allows (PSA
- * builds: PSA_TOFF_US after our Data frame, src/psa.h; the dialogue
- * reading covers our Enhanced ACKs only, owner decision 2026-12-16, so
- * the follow-up waits for Toff and goes about 95 ms after the device's
- * ACK). It is not tried, and the frame goes the normal way, if its Data
- * frame could not start within CSL_FP_WINDOW_US of the device's ACK end,
- * if it does not fit the hour's airtime, or after CSL_FP_CHAIN_MAX
+ * builds, src/psa.h: the follow-up is part of the dialogue with the
+ * device, owner decision 2026-12-17, so it may go within PSA_TOFF_US of
+ * our Data frame, as our Enhanced ACKs in a dialogue may, as long as the
+ * dialogue stays within PSA_TON_DLG_US, csl_port_fp_free_at(); otherwise
+ * it waits for Toff, about 95 ms after the device's ACK, as it did before
+ * the decision). It is not tried, and the frame goes the normal way, if
+ * its Data frame could not start within CSL_FP_WINDOW_US of the device's
+ * ACK end, if it does not fit the hour's airtime, or after CSL_FP_CHAIN_MAX
  * follow-ups in a row to the device. Not for pairing jobs.
  * A follow-up whose ACK does not come is retried behind a train at once
  * (no retry gap), with its seq, and does not use one of the CSL_ATTEMPTS
@@ -412,6 +414,22 @@ uint64_t csl_port_tx_free_at(void);
 static inline uint64_t csl_tx_free_at(uint64_t now, uint32_t left_us) {
     return left_us == 0u ? 0u : now + left_us;
 }
+
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* The Frame Pending follow-up in a dialogue (#76, owner decision
+ * 2026-12-17; src/cc110l.h cc110l_tx_followup()):
+ *   CSL_SEND_FOLLOWUP: csl_port_send() flag, set only by the coordinator's
+ *     follow-up Data frame (send_data() after fp_start()), always with
+ *     CSL_SEND_CCA. The port sends that frame through
+ *     cc110l_tx_followup(), which may let it go within Toff as part of
+ *     the dialogue with dst. Not a TXGATE_ flag.
+ *   csl_port_fp_free_at(): csl_port_tx_free_at() for that frame, to dst,
+ *     of len bytes, keyed at start_us: 0 if the dialogue lets it go then
+ *     (cc110l_followup_toff_left_us()), else as csl_port_tx_free_at().
+ *     Same contract. */
+#define CSL_SEND_FOLLOWUP 0x200u
+uint64_t csl_port_fp_free_at(const uint8_t dst[MAC_EUI_LEN], size_t len, uint64_t start_us);
+#endif
 
 /* Airtime charged in the last hour (src/airtime.h), for the admission of
  * a transaction. */

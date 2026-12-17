@@ -517,8 +517,24 @@ static void minute_step(unsigned step) {
 #if RADIO_FP_COALESCE
     if (step == STEP_FP) {
         /* Frame Pending coalescing (#76, src/csl.h): pairs whose second
-         * frame was due without a train, and what became of it. */
+         * frame was due without a train, and what became of it; in a PSA
+         * build also the follow-ups the driver sent within Toff as part of
+         * the dialogue (owner decision 2026-12-17, src/cc110l.h
+         * cc110l_followups_in_dialogue()). */
         const struct csl_stats *cs = csl_stats();
+#if RADIO_PSA
+        LOG("link: fp totals: pairs %lu, follow-ups acked without a train %lu, missed (fell "
+            "back) %lu: no ack %lu, busy %lu, late %lu; chain cut %lu, resealed %lu; in toff %lu",
+            (unsigned long)cs->fp_pairs,
+            (unsigned long)cs->fp_ok,
+            (unsigned long)cs->fp_miss,
+            (unsigned long)cs->fp_no_ack,
+            (unsigned long)cs->fp_busy,
+            (unsigned long)cs->fp_late,
+            (unsigned long)cs->fp_chain_cut,
+            (unsigned long)cs->fp_resealed,
+            (unsigned long)cc110l_followups_in_dialogue());
+#else
         LOG("link: fp totals: pairs %lu, follow-ups acked without a train %lu, missed (fell "
             "back) %lu: no ack %lu, busy %lu, late %lu; chain cut %lu, resealed %lu",
             (unsigned long)cs->fp_pairs,
@@ -529,6 +545,7 @@ static void minute_step(unsigned step) {
             (unsigned long)cs->fp_late,
             (unsigned long)cs->fp_chain_cut,
             (unsigned long)cs->fp_resealed);
+#endif
     }
 #endif
 }

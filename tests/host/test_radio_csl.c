@@ -115,6 +115,7 @@ static bool     task_active;                   /* the task's frame, until cc110l
 static uint64_t task_end;                      /* its end on the air */
 static bool     rssi_busy, rssi_fail, verify_fail;
 static unsigned starts, starts_cca, aborts, dones, frames_out;
+static unsigned toff_asks; /* cc110l_toff_left_us() and the follow-up's */
 static uint32_t air_us;
 static uint8_t  last_frame[MAC_FRAME_MAX];
 static uint64_t last_stamp;
@@ -126,7 +127,11 @@ bool cc110l_tx_expected(void) {
     return task_active || clk < drv_busy_until(&drv);
 }
 
-static enum cc110l_tx_result tx_begin(const uint8_t *frame, size_t len, unsigned flags, bool cca) {
+/* followup: cc110l_tx_followup()'s frame (PSA, RADIO_FP_COALESCE): a Toff
+ * refusal lifted while the dialogue lets it go (owner decision
+ * 2026-12-17). */
+static enum cc110l_tx_result
+tx_begin(const uint8_t *frame, size_t len, unsigned flags, bool cca, bool followup) {
     if (cc110l_tx_expected()) {
         return CC_TX_BUSY;
     }
@@ -138,6 +143,12 @@ static enum cc110l_tx_result tx_begin(const uint8_t *frame, size_t len, unsigned
     bool            cont  = false;
     uint32_t        extra = 0;
     enum drv_result rule  = drv_check(&drv, clk, len, &cont, &extra);
+    bool            dlg   = false;
+    if (rule == DRV_TOFF && followup && drv_followup_in_dialogue(&drv, frame + 3, len, clk)) {
+        drv.toff--;
+        rule = DRV_OK;
+        dlg  = true;
+    }
     if (rule == DRV_TOFF) {
         return CC_TX_TOFF;
     }
@@ -150,6 +161,7 @@ static enum cc110l_tx_result tx_begin(const uint8_t *frame, size_t len, unsigned
     air_us += AIRTIME_FRAME_US(len) + extra;
     last_stamp = clk;
     drv_task_sent(&drv, last_stamp, len, cont);
+    drv_task_frame(&drv, frame, len, dlg);
     memcpy(last_frame, frame, len);
     task_active = true;
     task_end    = last_stamp + PHY_IDLE_TO_TX_US + (PHY_FRAME_EXTRA_BYTES + len) * PHY_BYTE_US;
@@ -159,12 +171,30 @@ static enum cc110l_tx_result tx_begin(const uint8_t *frame, size_t len, unsigned
 
 enum cc110l_tx_result cc110l_tx_start(const uint8_t *frame, size_t len, unsigned flags) {
     starts++;
-    return tx_begin(frame, len, flags, false);
+    return tx_begin(frame, len, flags, false, false);
 }
 enum cc110l_tx_result cc110l_tx_start_cca(const uint8_t *frame, size_t len, unsigned flags) {
     starts_cca++;
-    return tx_begin(frame, len, flags, true);
+    return tx_begin(frame, len, flags, true, false);
 }
+#if RADIO_PSA && RADIO_FP_COALESCE
+static unsigned starts_fu;
+static uint32_t fu_lead_us; /* the lead of the last cc110l_followup_toff_left_us() */
+enum cc110l_tx_result cc110l_tx_followup(const uint8_t *frame, size_t len, unsigned flags) {
+    starts_fu++;
+    return tx_begin(frame, len, flags, true, true);
+}
+uint32_t cc110l_followup_toff_left_us(const uint8_t dst[MAC_EUI_LEN], size_t len, uint32_t lead_us) {
+    toff_asks++;
+    fu_lead_us    = lead_us;
+    uint32_t left = drv_toff_left(&drv, clk);
+    if (left != 0u
+        && drv_followup_in_dialogue(&drv, dst, len, clk + lead_us + CC110L_FOLLOWUP_SLACK_US)) {
+        return 0u;
+    }
+    return left;
+}
+#endif
 enum cc110l_tx_result cc110l_tx_answer(const uint8_t *frame,
                                        size_t         len,
                                        const uint8_t  answered[MAC_HDR_LEN],
@@ -207,8 +237,7 @@ void cc110l_tx_abort(void) {
     task_active = false;
     aborts++;
 }
-static unsigned toff_asks;
-uint32_t        cc110l_toff_left_us(void) {
+uint32_t cc110l_toff_left_us(void) {
     toff_asks++;
     return drv_toff_left(&drv, timebase_us());
 }
@@ -511,6 +540,60 @@ static void test_listen(void) {
 /* --- The coordinator over this port -------------------------------------------------- */
 static struct ccm_key key;
 
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* The Frame Pending follow-up through the port (owner decision 2026-12-17,
+ * #76): csl_port_fp_free_at() hands the driver the lead to the frame's
+ * start; CSL_SEND_FOLLOWUP with CSL_SEND_CCA, and only then, goes through
+ * cc110l_tx_followup(); the mark is not kept for the next frame. Within
+ * Toff of our Data frame with Frame Pending only the marked frame to the
+ * same device goes. */
+static void test_followup_port(void) {
+    static const uint8_t dev[8]   = {0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xC5, 0x1B, 0x00};
+    static const uint8_t other[8] = {0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xC5, 0x1B, 0x00};
+    static const uint8_t body[20] = {0x60, 1, 2, 3};
+    uint8_t              dfp[MAC_FRAME_MAX], dn[MAC_FRAME_MAX], dx[MAC_FRAME_MAX];
+    size_t nfp = mac_build_data(&key, dfp, sizeof dfp, true, 1, dev, own, 1, body, sizeof body);
+    size_t nn  = mac_build_data(&key, dn, sizeof dn, false, 2, dev, own, 2, body, sizeof body);
+    size_t nx  = mac_build_data(&key, dx, sizeof dx, false, 3, other, own, 3, body, sizeof body);
+    CHECK(nfp > 0 && nn > 0 && nx > 0);
+    reset_world();
+    starts_fu = 0;
+    CHECK(csl_port_send(dfp, nfp, CSL_SEND_CCA)); /* opens the dialogue */
+    clk += 7000u;                                 /* the device's ACK */
+    CHECK_EQ(csl_port_fp_free_at(dev, nn, clk + 1500u), 0u);
+    CHECK(fu_lead_us >= 1400u && fu_lead_us <= 1500u);
+    CHECK(csl_port_fp_free_at(other, nx, clk) > clk);
+    CHECK(csl_port_tx_free_at() > clk);
+    /* Without the mark, or the mark without CSL_SEND_CCA: an ordinary
+     * frame, refused for Toff. */
+    CHECK(!csl_port_send(dn, nn, CSL_SEND_CCA));
+    CHECK(!csl_port_send(dn, nn, CSL_SEND_FOLLOWUP));
+    CHECK_EQ(starts_fu, 0);
+    CHECK_EQ(radio_minute.tx_toff, 2);
+    /* To another device: through cc110l_tx_followup(), refused. */
+    CHECK(!csl_port_send(dx, nx, CSL_SEND_CCA | CSL_SEND_FOLLOWUP));
+    CHECK_EQ(starts_fu, 1);
+    CHECK_EQ(radio_minute.tx_toff, 3);
+    /* The follow-up: within Toff, as part of the dialogue. */
+    CHECK(csl_port_send(dn, nn, CSL_SEND_CCA | CSL_SEND_FOLLOWUP));
+    CHECK_EQ(starts_fu, 2);
+    CHECK_EQ(drv.dlg_followups, 1);
+    CHECK(memcmp(last_frame, dn, nn) == 0);
+    /* Its frame had no Frame Pending: a second one is refused. */
+    clk += 7000u;
+    CHECK(!csl_port_send(dn, nn, CSL_SEND_CCA | CSL_SEND_FOLLOWUP));
+    CHECK_EQ(drv.dlg_followups, 1);
+    /* The mark does not stick: after Toff the next frame goes the
+     * ordinary way. */
+    clk += PSA_TOFF_US + 30000u;
+    unsigned c0 = starts_cca;
+    CHECK(csl_port_send(dx, nx, CSL_SEND_CCA));
+    CHECK_EQ(starts_cca, c0 + 1u);
+    CHECK_EQ(starts_fu, 3);
+    CHECK_EQ(drv.dlg_followups, 1);
+}
+#endif
+
 /* The radio task's loop as far as the coordinator goes: csl_step(), and its
  * wait spent sampling while a listen runs (lbt_listen_spin()), else
  * asleep, at most 100 ms. Steps until n reports more, or max steps.
@@ -617,5 +700,8 @@ int main(void) {
     test_send();
     test_listen();
     test_coordinator_clock_runs();
+#if RADIO_PSA && RADIO_FP_COALESCE
+    test_followup_port();
+#endif
     return TEST_REPORT(TEST_NAME);
 }
