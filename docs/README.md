@@ -31,6 +31,7 @@ Citations such as `freedo/docs/PROTOCOL.md:1305` are relative to a working folde
 | [`server-api.md`](server-api.md) | Bridge-to-server API the firmware must implement. |
 | [`datasheets/cc110l-vs-cc1101.md`](datasheets/cc110l-vs-cc1101.md) | CC110L against CC1101, and what carries over from freedo. Datasheet PDFs and text extracts are kept locally in `datasheets/`, not in git. |
 | [`radio-runtime.md`](radio-runtime.md) | How to drive the CC110L after init: RX, TX, ACKs, wake trains, anchors. |
+| [`frame-pending-trial.md`](frame-pending-trial.md) | Frame Pending coalescing trial (S3-5, C4, #76): design, timing, bench result. |
 | [`tools/read_ib01_system_areas.tcl`](tools/read_ib01_system_areas.tcl) | Read-only OpenOCD script for option bytes, OTP and unique ID. Run alongside `read.sh`. |
 | [`test-bench.md`](test-bench.md) | Bench setup (ST-Link, Ethernet, RTL-SDR), what Claude may do on hardware, protecting the stock network. |
 | [`bench-radio.md`](bench-radio.md) | Bench radio and over-the-air records: channel scan, demodulator, stock network reference, first transmit, pairing, ACK timing, joiner report, P7.1 channel 26 plan (split off `test-bench.md`, 2026-12-15). |
