@@ -721,7 +721,11 @@ Step 1 of #92, offline SDR and RTT analysis of 2026-12-17 (`run-1216d-psa` all, 
 
 **Reading [I]** (:9): stock does the same after an uplink and its devices miss about 0.35 %, while valve B misses 7-8.5 % and even 2.9 % without a recent uplink. The cause points to valve B's unit or placement, not to our delay or train. Step 2 (a Frame Pending trial) needs a bench trial; step 3 (swap the two valves) needs the owner. #92 stays open.
 
-**Step 3 (2026-12-17T20:06:59Z) [V]:** the owner moved both loose valves to different places; tanoclo identify (queued until the valve's next uplink, delivered 20:05:47Z) showed which physical valve is slot 1 (valve B). In tanoclo's log valve B reported "Mount/Contact Fault" 2 times in 24 h, valve A none, both lying loose. The run continues on `51c3848-psa`; result later.
+**Step 3 (2026-12-17T20:06:59Z) [V]:** the owner moved both loose valves to different places; tanoclo identify (queued until the valve's next uplink, delivered 20:05:47Z) showed which physical valve is slot 1 (valve B). In tanoclo's log valve B reported "Mount/Contact Fault" 2 times in 24 h, valve A none, both lying loose. The run continues on `51c3848-psa`.
+
+**Step 3 result [V]** (`~/ib01-captures/pair-1217/notes.txt`:7-14, outside git): overnight 2026-12-17T20:18:42Z to 2026-12-18T08:11:34Z, 712.9 min, 0 reboots, image `51c3848-psa`, both valves at their new places. 726 of 726 delivered. First-attempt short-train misses 6 (0.5 an hour), all valve B: valve A (slot 0) 0 of 294, valve B (slot 1) 6 of 374 (1.60 %); A against B Fisher p = 0.037. Before the move (`run-1217b-psa`): A 1 of 480 (0.21 %), B 18 of 560 (3.21 %); B before against after p = 0.14, no significant change. 5 of the 6 B misses came 0.7-1.9 s after B's own uplink. Retries 6, wide retries 7, full-train deliveries 58, Toff 17 (other devices' ACKs), dialogues 237 (none over 4 s). Drift valve A +10.2 to +14.2 ppm, valve B -6.7 to -2.8 ppm. 0 alerts all night. SDR 12 h in two parts: no frame of ours on channel 26.
+
+**Reading [I]**: the misses follow valve B (the unit), not its place. The sample is small (6 misses), so the rate itself is uncertain. Step 2 (Frame Pending trial) is still open, and the owner decides what to do about valve B. #92 stays open.
 
 ## PSA bench run S5-1 (#86) [V]
 
