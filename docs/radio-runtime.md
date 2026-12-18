@@ -727,6 +727,8 @@ Step 1 of #92, offline SDR and RTT analysis of 2026-12-17 (`run-1216d-psa` all, 
 
 **Reading [I]**: the misses follow valve B (the unit), not its place. The sample is small (6 misses), so the rate itself is uncertain. Step 2 (Frame Pending trial) is still open, and the owner decides what to do about valve B. #92 stays open.
 
+**Close-out (owner, 2026-12-19):** valve B's misses are accepted as a property of that unit; step 2 (Frame Pending trial) is skipped, no firmware change, #92 closed as accepted.
+
 ## PSA bench run S5-1 (#86) [V]
 
 Run `run-1216d-psa` (`~/ib01-captures/run-1216d-psa/notes.txt`:1-48; RTT log, SDR and scripts in `~/ib01-captures/run-1216d-psa/`, outside git). Image `cdc1548-psa` (sha256 `8d160349464b93ab0d16b15c285cd20b1a6c6c744c8b49fc90a12a0993b19a28`, `RADIO_PSA 1`, channel 16, wake train phase of #91; `fw-reviewer` SAFE) (`~/ib01-captures/run-1216d-psa/notes.txt`:5-6), put on the bench by OTA (confirmed at 60 s, no rollback) (`~/ib01-captures/run-1216d-psa/notes.txt`:26-28). 2 valves on tanoclo, 1 boot, 2026-12-16 14:22:30Z to 2026-12-17 02:54Z; RTT 14:23:43Z to 02:58:01Z, 12.57 h (`~/ib01-captures/run-1216d-psa/notes.txt`:49).
