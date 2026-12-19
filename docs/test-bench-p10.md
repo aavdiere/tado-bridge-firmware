@@ -18,6 +18,12 @@ Owner decision 2026-12-10: the bridge may stay on tado's cloud unattended overni
 - **RTT:** the 1 KB up buffer overflows before OpenOCD attaches, so the boot lines between `etag:` and DHCP are lost; the device-list boot lines need a RAM read.
 - **Lessons:** (1) bulk SWD host reads at 480 kHz drop bytes on this bench (one block lost 4 bytes): trust the on-target CRC checks, not a host-side read-back alone. (2) Images above 0x08040000 need the sectors-4-6 install set. (3) `pkill -f` can kill the calling shell, because the pattern matches its own command line; use `pkill -x` or a PID.
 
+## Result of 2026-12-19, #65 closed (UTC) [V]
+
+- **Sync icon:** owner, about 07:55Z, bench image `51c3848-psa` (default build, channel 16): no sync icon on the spare [V, owner].
+- **Zone plane counts:** RTT log `~/ib01-captures/watch-1219/rtt.log` (outside git), since about 01:00Z: 159 context-0 `CON PUT z/s` or `z/p` pushes. 106 were addressed to us and answered `2.04` (`rx: dgram not relayed: ... CON PUT mid ... z/p?lid=1: answer 2.04 queued as datagram N`, each followed by `tx: datagram N ... delivered`). 53 were for another member and forwarded (`forwarded to a member as datagram 65408`); the member's `2.05` ACK came back and was relayed and delivered (log lines 13982-13998, unix 1797666795-1797666800). The minute lines show the `zone ans` and `zone relay` counts [V].
+- **Effect:** the relay path, and the path for a member's answer through us, left open on 2026-12-11 (below) are now exercised on air. The separate-CON answer to our own `z/extui` write (L2) is not shown by these lines [I]. Issue #65 closed.
+
 ## Night of 2026-12-11 (UTC) [V]
 
 The RTT and OpenOCD logs of this night were on the previous laptop and are no longer available, so the figures below cite commits, not captures.
