@@ -226,7 +226,7 @@ Differential CC110L output, balun, insert-to-break test connector, three-element
 - The bench SWD link drops data at times: bulk reads lost words and `write_image` of the internal flash failed mid-way (P8.2, 2026-12-07) [V]. Write the internal flash sector by sector with `verify_image` (CRC) after each, and check that no other OpenOCD uses the ST-Link (`stock-capture-results.md`, steps 1 and 3).
 - Whole 128 KB sector writes failed in 4 sessions in a row, also after an ST-Link replug and power cycle (P8.2 step 6, 2026-12-08) [V]. Write 4 KB pieces with `flash write_bank` plus an on-target CRC per piece at 480 kHz (3 of 28 retried), skip the erase of a blank sector, and override the target's reset-start event (`stm32f4x.cpu configure -event reset-start {adapter speed 480}`) or `reset halt` raises the speed to 1800 kHz. tanoclo's external-flash scripts abort on one failed read; use a resumable script with per-sector read-back CRC (`stock-capture-results.md`, "Step 6 (#58)").
 - Internal SWD flash writes of the #59 image failed repeatedly, also at 240 kHz (2026-12-09) [V]. Recovery without SWD writes: with the sector 4 vector table and descriptor blank, a USB power cycle makes the bootloader rescue path install the previous image from external slot 0 (SHA-256 checked); then send the new image with `tools/update/upload.py` (181 blocks in 22.8 s, TESTING, self-confirmed after 60 s). Prefer the OTA path for application images on this bench; use SWD only for what needs it (`stock-capture-results.md`, "Step 7 (#59), bench check 2026-12-09").
-- tanoclo's SPI-flash scripts (`dump_external_flash.tcl`, `program_external_flash.tcl`) need the radio CSn (PA4) driven high after `reset halt`, as in `tools/identity/identity.tcl:113-125` [V] (`stock-capture-results.md`, step 1).
+- tanoclo's SPI-flash scripts (`dump_external_flash.tcl`, `program_external_flash.tcl`) need the radio CSn (PA4) driven high after `reset halt`, as in `tools/identity/identity.tcl:113-125` (removed 2026-12-19; our stub does the same in `tools/swd-read/stub.c` `bus_init()`) [V] (`stock-capture-results.md`, step 1).
 
 ## Tooling
 
@@ -303,6 +303,16 @@ Bench bridge running stock firmware, USB power, ST-Link V2 (J29S7):
 - Per 64 KiB chunk at 4000 kHz: SWD dump 427 ms. On the 16 MHz HSI the stub read took 635 ms and the CRC 508 ms, both limited by the CPU. With `reset init`, whose `stm32f4x.cfg` event runs the PLL at 64 MHz with 2 wait states, and a tight receive loop in the stub, they take 185 ms and 150 ms [V].
 - Whole backup (two runs): 154 s at 1800 kHz with 32 KiB chunks on the HSI; 63 s at 4000 kHz with 64 KiB chunks at 64 MHz; 80 s at 1800 kHz with 64 KiB chunks at 64 MHz [V].
 - OpenOCD 0.12 ignores SIGINT and SIGTERM while it runs a script, so Ctrl-C leaves it running. The tool kills it with SIGKILL, then resets the bridge with a fresh session [V].
+
+## Record tool over SWD (2026-12-19)
+
+`tools/identity/provision.sh` and `tools/server/provision.sh` no longer use tanoclo's `spi_stub.elf`. They share `tools/swd-read/record.sh` and `record.tcl`, and build the same `stub.c` as the backup with `-DSTUB_SECTOR_WRITE` **[D]**. That build adds one command: erase, program and verify one whole 4 KB sector, only `0x100000`, `0x101000`, `0x10C000` or `0x10D000`, one per load of the stub. It adds WREN, WRDI, SE, PP and RDSCUR only (no WRSR, no block or chip erase), checks every SE and PP address in the lowest-level send function, refuses to write when BP3-BP0 are set, and follows the datasheet's program/erase flow with the fail flags (`mx25r1635f.txt:1281-1330`). The backup build has none of it: `tools/backup.sh` refuses an ELF with the `sector_write` symbol, and `tests/host/test_swd_stub.sh` checks both builds. Every OpenOCD session ends with `reset run`, so the bridge runs its own firmware between the read and the [y/N] question and after any exit **[D]**.
+
+Bench bridge running our generic image (no identity, placeholder MAC), USB power, 4000 kHz SWD **[V]**:
+
+- Read only, no write was run. A read session of both server record sectors takes under 1 s. The identity and server record sectors read this way are byte-identical to the same sectors of the `external.bin` backed up the same day with `tools/backup.sh`.
+- The bridge kept running after each way out: `n`, end of input and Ctrl-C at the question, and Ctrl-C during a read session (0.3 s and 0.6 s after the start, at 1000 kHz). `tools/check-connection.sh` read the MAC each time, a few seconds later. The image needs over 1 s after a reset before it sets up SPI2, so a check right after the reset reports `skip ethernet`.
+- Ctrl-C during a write and a failed write were checked with a fake `openocd` only (no hardware): the write is allowed to finish, then the tool stops; a failed write says the sector may hold a partial record and the other sector is unchanged [I].
 
 ## Not reviewed
 

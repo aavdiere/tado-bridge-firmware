@@ -21,7 +21,7 @@ sudo pacman -S git make cmake gcc python openssl arm-none-eabi-gcc arm-none-eabi
 sudo apt install git make cmake gcc python3 openssl gcc-arm-none-eabi libnewlib-arm-none-eabi openocd   # Debian, Ubuntu
 ```
 
-Then get this repo and, next to it, tanoclo from the owner's fork (step 7 says why the fork). The commands in this guide are bash and run from this repo's folder.
+Then get this repo. The bridge tools of steps 1 to 6 need nothing else. The server of step 7 runs tanoclo, from the owner's fork (step 7 says why). The commands in this guide are bash and run from this repo's folder.
 
 ```sh
 git clone --recursive https://github.com/aavdiere/tado-bridge-firmware
@@ -98,32 +98,40 @@ make flash        # or: tools/flash.sh
 The firmware needs the bridge's own serial, EUI-64, Ethernet MAC and credential. All four come from the internal-flash backup of step 2 (`internal.bin`):
 
 ```sh
-tools/identity/provision.sh <workdir> --backup /path/to/internal.bin
-```
-
-`<workdir>` must lie outside any git repository, for example `~/ib01-backups/identity-YYYY-MM-DD`. The script asks before it writes one sector of the external flash over SWD, verifies it, and never prints the MAC or the credential (`tools/identity/provision.sh:1-46`). The bridge keeps its original MAC (`docs/design.md`, "Where the MAC comes from"). The identity is meant never to change: replacing it needs `--replace`.
-
-Example
-
-```sh
 tools/identity/provision.sh ~/ib01-backups/identity-$(date +%F) --backup ~/ib01-backups/stock-$(date +%F)/internal.bin
 ```
 
-## 6. Server record: host, port and CA
+The first argument is a work folder outside any git repository. Run the script in a terminal. It reads the two identity sectors of the external flash over SWD, shows what it will write, and asks. Then it writes one 4 KB sector, reads both back and checks them:
 
-The server record tells the bridge where tanoclo is and which certificate to trust. It is written like the identity record:
-
-```sh
-tools/server/provision.sh <workdir> --host H [--port 988] --ca ca.pem
+```
+Reading the identity sectors from the bridge... done
+On the bridge now: no identity record
+To write, sector 0x100000: serial IB.. (12 characters), EUI-64 ..:..:..:..:..:..:..:xx, MAC set, credential set
+Write this identity to the bridge now? [y/N] y
+Writing sector 0x100000 and reading both sectors back... done
+Identity record OK. The bridge restarted and uses it.
 ```
 
-The tool also has `--show` (print the record) and `--erase`. Limits (built in #93, `docs/design.md`, "Server record (#93)"):
+- It never prints the full serial, the MAC or the credential. The bridge keeps its original MAC (`docs/design.md`, "Where the MAC comes from").
+- Every SWD step ends with a reset, so the bridge runs its own firmware again afterwards: after a write, a "no", Ctrl-C or an error. On an error it prints the cause and the log, `openocd.log` in the work folder.
+- It needs only this repo, OpenOCD and `arm-none-eabi-gcc`. It builds a small SRAM program for the external flash that can erase and write only the identity and server record sectors (`tools/swd-read/stub.c`).
+- `--yes` writes without asking. The identity is meant never to change: replacing a different one needs `--replace`.
+
+## 6. Server record: host, port and CA
+
+The server record tells the bridge where tanoclo is and which certificate to trust. It is written like the identity record, with the same questions, `--yes`, log and reset:
+
+```sh
+tools/server/provision.sh ~/ib01-backups/server-$(date +%F) --host H [--port 988] --ca ca.pem
+```
+
+The tool also has `--show` (print the record) and `--erase`. Limits (`docs/design.md`, "Server record"):
 
 - The CA is one P-256 certificate, DER or PEM, at most 1536 bytes.
 - The host is at most 63 characters, a name or an address.
 - The certificate's subject alternative name must match the host you give.
 
-> **Warning: write the record before the image needs it.** The generic release image has no CA built in. Without a record it logs `tls: no trust anchor` and never opens a session, and an image without a session is never confirmed: it restarts after 10 min and the bootloader rolls it back on the 4th boot [V: no session without a record; I, from code: the rollback; `docs/design.md`, "Server record (#93)"]. So:
+> **Warning: write the record before the image needs it.** The generic release image has no CA built in. Without a record it logs `tls: no trust anchor` and never opens a session, and an image without a session is never confirmed: it restarts after 10 min and the bootloader rolls it back on the 4th boot [V: no session without a record; I, from code: the rollback; `docs/design.md`, "Server record"]. So:
 >
 > - First install over SWD (step 4): write the record right after flashing, before the bridge has to connect.
 > - OTA to the generic image from a build with a built-in CA (step 9): write the record BEFORE the update. The running image keeps working, because the record wins over its built-in CA. Or write it within the test boots right after the update.
@@ -133,7 +141,7 @@ Without a server record the image uses the build-time server of `docs/build.md` 
 ## 7. tanoclo setup
 
 - Create a CA and a leaf certificate for the server. The leaf's SAN must match the host in the server record. When the record holds the server's address, the bridge needs no DNS [I].
-- Run tanoclo from the owner's fork, branch `bridge-pairing-support` (<https://github.com/aavdiere/tanoclo>), until upstream merges the changes (#38). Without them, pairing from the server and OTA updates do not work [I].
+- Run tanoclo from the owner's fork, branch `bridge-pairing-support` (<https://github.com/aavdiere/tanoclo>), until upstream merges the changes. Without them, pairing from the server and OTA updates do not work [I].
 - Register the bridge in tanoclo as you would a patched stock bridge: tanoclo's own documentation (`tanoclo/README.md`, `tanoclo/patch_ib_firmware/README.md`) says how. The bridge logs in with its serial and credential.
 
 ## 8. Pair devices
@@ -145,13 +153,13 @@ Without a server record the image uses the build-time server of `docs/build.md` 
 
 ## 9. OTA updates and rollback
 
-> **Warning:** updating over the air to the generic release image needs the server record (step 6) in place first, or written within the test boots right after. Without it the image has no session, is not confirmed and is rolled back [V: no session without a record; I, from code: the rollback; `docs/design.md`, "Server record (#93)"].
+> **Warning:** updating over the air to the generic release image needs the server record (step 6) in place first, or written within the test boots right after. Without it the image has no session, is not confirmed and is rolled back [V: no session without a record; I, from code: the rollback; `docs/design.md`, "Server record"].
 
 ```sh
 tools/update/upload.py upload IMAGE [--bridge SERIAL] [--watch]
 ```
 
-The tool sends the image through tanoclo's command API. It needs the tanoclo branch of step 7 so it can wait for each acknowledgement; otherwise use `--blind`, which sends at a fixed pace (`tools/update/upload.py:26,251`). The update is checked by SHA-256, installed by the bootloader, and starts as TESTING. If the new image does not confirm itself, the bootloader rolls back to the previous one automatically (`docs/design.md`, "Implementation: bootloader and boot state (#24)"; `docs/hardware.md:224`) [V on the bench].
+The tool sends the image through tanoclo's command API. It needs the tanoclo branch of step 7 so it can wait for each acknowledgement; otherwise use `--blind`, which sends at a fixed pace (`tools/update/upload.py:26,251`). The update is checked by SHA-256, installed by the bootloader, and starts as TESTING. If the new image does not confirm itself, the bootloader rolls back to the previous one automatically (`docs/design.md`, "Implementation: bootloader and boot state"; `docs/hardware.md:224`) [V on the bench].
 
 ## 10. Going back to stock
 

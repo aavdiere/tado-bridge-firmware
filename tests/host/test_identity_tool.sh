@@ -94,7 +94,7 @@ expect '"$TOOL" check --backup "$T/backup.img" "$T/new.img" "$T/b.img" >/dev/nul
 # before #39.
 out="$("$TOOL" make --backup "$T/backup.img" --mac-file "$T/mac.txt" "$T/new.img" "$T/b.img" "$T/v2b.img")"
 expect '[[ $out == *"adding the MAC"* && $out == *"sector 0x101000"* && $out == *"record seq 2, version 2"* ]]'
-expect '[[ $out == *"before #39 finds the version 1 record seq 1"* ]]'
+expect '[[ $out == *"reads only version 1 finds the version 1 record seq 1"* ]]'
 expect '[[ $out == *"MAC set"* ]]'
 # The MAC is not in the default output, only with --show.
 expect '[[ $out != *"5e:39"* && $out != *"5e 39"* && $out != *"5e39"* ]]'
@@ -158,7 +158,7 @@ expect '! "$TOOL" from-backup "$T/two3.img" >/dev/null 2>&1'
 # before #59 (a rollback, #24).
 out="$("$TOOL" make --backup "$T/backup3.img" --mac-file "$T/mac.txt" "$T/new.img" "$T/v2b.img" "$T/v3a.img")"
 expect '[[ $out == *"adding the credential"*"(version 2 to 3)"* && $out == *"sector 0x100000"* && $out == *"record seq 3, version 3"* ]]'
-expect '[[ $out == *"before #59 finds the version 2 record seq 2"* && $out == *"no version 1 record left"* ]]'
+expect '[[ $out == *"reads only versions 1 and 2 finds the version 2 record seq 2"* && $out == *"no version 1 record left"* ]]'
 expect '[[ $out == *"MAC set, credential set"* ]]'
 # The rest of the sector after the 62-byte record is blank.
 expect '[[ $(tail -c +63 "$T/v3a.img" | LC_ALL=C tr -d "\377" | wc -c) == 0 ]]'
@@ -181,7 +181,7 @@ expect '! "$TOOL" make --backup "$T/backup.img" --mac-file "$T/mac.txt" "$T/v3a.
 expect '[[ ! -e "$T/v3b.img" ]]'
 # With --replace: slot B, seq 4; now no v1 or v2 record is left.
 out="$("$TOOL" make --replace --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred2.txt" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v2b.img" "$T/v3b.img")"
-expect '[[ $out == *"sector 0x101000"* && $out == *"record seq 4, version 3"* && $out == *"before #59 finds no identity"* ]]'
+expect '[[ $out == *"sector 0x101000"* && $out == *"record seq 4, version 3"* && $out == *"reads only versions 1 and 2 finds no identity"* ]]'
 expect '"$TOOL" check --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred2.txt" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v3b.img" >/dev/null'
 # Back to v2 with --replace: slot A, seq 5.
 out="$("$TOOL" make --replace --backup "$T/backup.img" --mac-file "$T/mac.txt" "$T/v3a.img" "$T/v3b.img" "$T/v2a.img")"
@@ -191,7 +191,7 @@ expect '[[ $out == *"sector 0x100000"* && $out == *"record seq 5, version 2"* ]]
 # firmware from before #59 (and #39) finds the version 1 record.
 out="$("$TOOL" make --backup "$T/backup3.img" --mac-file "$T/mac.txt" "$T/new.img" "$T/b.img" "$T/v13.img")"
 expect '[[ $out == *"adding the MAC and the credential"*"(version 1 to 3)"* && $out == *"sector 0x101000"* && $out == *"record seq 2, version 3"* ]]'
-expect '[[ $out == *"before #59 finds the version 1 record seq 1"* ]]'
+expect '[[ $out == *"reads only versions 1 and 2 finds the version 1 record seq 1"* ]]'
 # Version 3 without a MAC, from scratch (stock slot A): slot A, seq 1.
 out="$("$TOOL" make --serial IB1234567890 --eui64 001bc5070000002a --cred-file "$T/cred.txt" "$T/a.img" "$T/b.img" "$T/v3n.img")"
 expect '[[ $out == *"sector 0x100000"* && $out == *"record seq 1, version 3"* && $out == *"no MAC, credential set"* ]]'
@@ -282,14 +282,38 @@ expect '! "$TOOL" from-backup "$T/twom.img" >/dev/null 2>&1'
 
 # provision.sh refuses the tool's --show (the full MAC and credential would
 # reach the terminal), before it builds, reads or writes anything. A fake
-# openocd first in PATH and no SPI stub: should the check ever be missing,
-# the script stops at the stub check, and nothing reaches the ST-Link.
+# openocd comes first in PATH in every provision.sh run here, so nothing
+# ever reaches the ST-Link, and stdin is never a terminal.
 mkdir -p "$T/bin"
 printf '#!/bin/sh\ntouch "%s/openocd-ran"\nexit 1\n' "$T" >"$T/bin/openocd"
 chmod +x "$T/bin/openocd"
 PROVISION="$(cd "$(dirname "$0")/../../tools/identity" && pwd)/provision.sh"
-out="$(PATH="$T/bin:$PATH" TANOCLO_PATCH="$T/no-stub" "$PROVISION" "$T/pw" --backup "$T/backup3.img" --show 2>&1 || true)"
+prov() { PATH="$T/bin:$PATH" "$PROVISION" "$@" </dev/null 2>&1 || true; }
+out="$(prov "$T/pw" --backup "$T/backup3.img" --show)"
 expect '[[ $out == *"--show is not passed on"* && ! -e "$T/openocd-ran" && ! -e "$T/pw" ]]'
+# The work folder must lie outside any git repository ($T is inside the
+# work tree): a scratch folder from mktemp.
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+# Input the tool refuses: stopped before the bridge, with the tool's reason.
+out="$(prov "$SCRATCH/w1" --serial ib123 --eui64 "00 1b c5 07 00 00 00 2a" --yes)"
+expect '[[ $out == *"refused the input"* && ! -e "$T/openocd-ran" ]]'
+# Not a terminal and no --yes: refused before the bridge, with the reason.
+out="$(prov "$SCRATCH/w2" --backup "$T/backup3.img")"
+expect '[[ $out == *"run this in an interactive terminal; it asks before writing"* && ! -e "$T/openocd-ran" ]]'
+expect '[[ $out != *"#"[0-9]* ]]'
+# With --yes it goes on to the bridge: the fake openocd answers nothing, so
+# the run stops with the connection error, the log path, and nothing
+# written (skipped without the Arm toolchain, which builds the stub).
+if command -v arm-none-eabi-gcc >/dev/null; then
+    out="$(prov "$SCRATCH/w3" --backup "$T/backup3.img" --yes)"
+    if [[ $out == *"another OpenOCD is running"* ]]; then
+        echo "test_identity_tool: an OpenOCD runs on this machine: --yes run not checked"
+    else
+        expect '[[ -e "$T/openocd-ran" && $out == *"could not connect"* && $out == *"bridge was not touched"* && $out == *"$SCRATCH/w3/openocd.log"* ]]'
+        expect '[[ $out != *"#"[0-9]* ]]'
+    fi
+fi
 
 rm -rf "$T"
 echo "test_identity_tool: $checks checks, $fails failed"

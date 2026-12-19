@@ -630,30 +630,32 @@ int main(int argc, char **argv) {
         }
         print_id("new record:", &want);
         printf("record seq %lu, version %u\n", (unsigned long)seq, (unsigned)version);
-        /* What a firmware from before #39 (version 1 only, for example the
-         * previous image after a rollback, #24) would load from these
-         * sectors. */
+        /* What a firmware that reads only version 1 records (one from
+         * before #39, for example the previous image after a rollback, #24)
+         * would load from these sectors. */
         uint8_t  p1[STORE_ID_LEN_V1];
         uint32_t s1 = 0;
         bool     v1 = store_slot_load(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V1, p1, sizeof p1, &s1);
         if (!v1) {
-            printf("note: no version 1 record left: a firmware from before #39 finds no "
-                   "identity here\n");
+            printf("note: no version 1 record left: a firmware that reads only version 1 "
+                   "finds no identity here\n");
         } else if (s1 != seq) {
-            printf("note: a firmware from before #39 finds the version 1 record seq %lu\n",
+            printf("note: a firmware that reads only version 1 finds the version 1 record "
+                   "seq %lu\n",
                    (unsigned long)s1);
         }
-        /* And one from before #59 (versions 1 and 2, without the
-         * credential's login). */
+        /* And one that reads only versions 1 and 2 (from before #59, without
+         * the credential's login). */
         uint8_t  p2[STORE_ID_LEN_V2];
         uint32_t s2 = 0;
         bool     v2 = store_slot_load(FLASH_ID_A, STORE_ID_MAGIC, STORE_ID_V2, p2, sizeof p2, &s2);
         if (version == STORE_ID_V3) {
             if (!v1 && !v2) {
-                printf("note: no version 1 or 2 record left: a firmware from before #59 finds "
-                       "no identity here\n");
+                printf("note: no version 1 or 2 record left: a firmware that reads only "
+                       "versions 1 and 2 finds no identity here\n");
             } else {
-                printf("note: a firmware from before #59 finds the version %u record seq %lu\n",
+                printf("note: a firmware that reads only versions 1 and 2 finds the version %u "
+                       "record seq %lu\n",
                        v2 && (!v1 || s2 > s1) ? 2u : 1u,
                        (unsigned long)(v2 && (!v1 || s2 > s1) ? s2 : s1));
             }

@@ -282,6 +282,7 @@ run: $(addprefix $(OUT)/,$(TESTS)) identity-tool server-tool
 	@fail=0; for t in $(addprefix $(OUT)/,$(TESTS)); do $$t || fail=1; done; \
 	./test_identity_tool.sh $(IDENTITY_TOOL) $(OUT)/identity-tool || fail=1; \
 	./test_server_tool.sh $(SERVER_TOOL) $(OUT)/server-tool || fail=1; \
+	./test_swd_stub.sh $(OUT)/swd-stub || fail=1; \
 	./test_upload_tool.sh $(OUT)/test_fwupd $(OUT)/upload-tool || fail=1; \
 	./test_channel_build.sh $(OUT)/channel-build || fail=1; \
 	./test_config_isolation.sh $(OUT)/config-isolation || fail=1; \

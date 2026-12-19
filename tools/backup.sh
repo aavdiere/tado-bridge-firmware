@@ -150,6 +150,9 @@ sym() { arm-none-eabi-nm "$elf" | awk -v s="$1" '$3 == s { print "0x" $1 }'; }
 for s in stub_entry stub_idle mbox buf _end; do
     [ -n "$(sym $s)" ] || die "stub symbol $s missing"
 done
+# The read-only build: no write path (stub.c builds it only with
+# -DSTUB_SECTOR_WRITE, which is never set here).
+[ -z "$(sym sector_write)" ] || die "the stub was built with its write path"
 # The stub must end below OpenOCD's work area (backup.tcl, stub.ld).
 (( $(sym _end) <= 0x20018000 )) || die "stub reaches into OpenOCD's work area"
 

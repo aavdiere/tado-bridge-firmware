@@ -1,11 +1,24 @@
-/* SRAM stub for tools/backup.sh: reads the IB01's external MX25R1635F
- * into an SRAM buffer, from where backup.tcl pulls it over SWD.
+/* SRAM stub for the IB01's external MX25R1635F, in two builds from this
+ * one file:
  *
- * Read-only by construction. The only flash commands this file can send
- * are RDID 0x9F, RDSR 0x05 and READ 0x03 (flash_cmd() refuses any other
- * opcode), plus a bare CS# pulse that releases deep power-down. It never
- * sends WREN 0x06, which every program, erase and status write needs first
- * (mx25r1635f.txt:1352-1357, 1471-1473).
+ * - Read-only (tools/backup.sh; STUB_SECTOR_WRITE not defined): reads the
+ *   flash into an SRAM buffer, from where backup.tcl pulls it over SWD.
+ *   The only flash commands this build can send are RDID 0x9F, RDSR 0x05
+ *   and READ 0x03 (op_allowed() refuses any other opcode), plus a bare CS#
+ *   pulse that releases deep power-down. It never sends WREN 0x06, which
+ *   every program, erase and status write needs first
+ *   (mx25r1635f.txt:1352-1357, 1471-1473): the opcode is not even defined
+ *   in this build, and backup.sh refuses an ELF holding sector_write.
+ *
+ * - Sector writer (tools/swd-read/record.sh, built with
+ *   -DSTUB_SECTOR_WRITE): adds CMD_WRITE, which erases, programs and
+ *   verifies one whole 4 KB sector, only 0x100000 or 0x101000 (identity
+ *   record) or 0x10C000 or 0x10D000 (server record), at most one per load
+ *   of the stub. It adds WREN 0x06, WRDI 0x04, SE 0x20, PP 0x02 and RDSCUR
+ *   0x2B, and nothing else: no WRSR (status and block protection), no
+ *   block or chip erase, no WRSCUR. Every SE and PP is checked against the
+ *   four sectors in flash_cmd(), the lowest level, as well as in
+ *   sector_write(). See "Sector writer" below.
  *
  * Pins (docs/hardware.md "Pin map so far", src/board.h): SPI1 SCK/MISO/MOSI on
  * PA5/PA6/PA7, AF5 (stm32f411ce.txt:2786-2799); radio CSn PA4, kept high
@@ -13,18 +26,18 @@
  * read-modify-write; PA13/PA14 (SWD) and PB6/PB7 (HomeKit I2C) are never
  * touched (asserted below). The radio is never selected.
  *
- * Interface: backup.tcl writes mbox.cmd/addr/len, resumes at stub_entry
- * and waits for the halt at the bkpt. mbox.done = DONE_MAGIC and
+ * Interface: backup.tcl (record.tcl) writes mbox.cmd/addr/len, resumes at
+ * stub_entry and waits for the halt at the bkpt. mbox.done = DONE_MAGIC and
  * mbox.status say how it went. Faults halt at a bkpt too (own vector
- * table), so the stock firmware's handlers in flash never run.
+ * table), so the firmware's handlers in flash never run.
  *
- * Clock: backup.tcl starts the stub after `reset init`, whose
+ * Clock: backup.tcl and record.tcl start the stub after `reset init`, whose
  * target/stm32f4x.cfg event runs the core at 64 MHz from the HSI through
  * the PLL, APB2 undivided: PCLK2 = 64 MHz. SPI1 at fPCLK/16 = 4 MHz, below
  * the 6 MHz the firmware runs this bus at (src/spi1.c). Any other clock
  * stays safe: 1 MHz on the bare 16 MHz HSI, 6.25 MHz at the 100 MHz
- * maximum, all under the flash's 33 MHz for READ/RDID/RDSR
- * (mx25r1635f.txt:3268-3271). */
+ * maximum, all under the flash's 33 MHz for every command used here
+ * (READ, and RDID, RDSR, WREN, WRDI, SE, PP: mx25r1635f.txt:3268-3271). */
 #include <stdint.h>
 
 #define REG(a) (*(volatile uint32_t *)(a))
@@ -83,8 +96,56 @@ _Static_assert((PB_TOUCHED & ((1u << 6) | (1u << 7))) == 0, "never PB6/PB7 (Home
 #define OP_READ     0x03u
 #define FLASH_BYTES 0x200000u
 
-#define CMD_INIT 1u
-#define CMD_READ 2u
+#define CMD_INIT  1u
+#define CMD_READ  2u
+#define CMD_WRITE 3u /* sector writer only: ST_BAD_CMD in the read-only build */
+
+#ifdef STUB_SECTOR_WRITE
+/* Sector writer. Command codes (mx25r1635f.txt Table 5, :749-757, 775-787,
+ * 823-826): WREN 0x06 sets WEL (:875-897), WRDI 0x04 clears it (:910-925),
+ * SE 0x20 + 24-bit address erases the 4 KB sector holding it (:2134-2152),
+ * PP 0x02 + 24-bit address + 1..256 bytes programs within one page
+ * (:2306-2326), RDSCUR 0x2B reads the security register (:2488-2497).
+ * Status register (:1380-1394): WIP bit 0, WEL bit 1, BP3-BP0 bits 5:2.
+ * Security register (Table 8, :2530-2545): P_FAIL bit 5, E_FAIL bit 6. */
+#include "flash_layout.h"
+
+#define OP_WREN   0x06u
+#define OP_WRDI   0x04u
+#define OP_SE     0x20u
+#define OP_PP     0x02u
+#define OP_RDSCUR 0x2Bu
+
+#define SR_WIP     0x01u
+#define SR_WEL     0x02u
+#define SR_BP      0x3Cu
+#define SCUR_PFAIL 0x20u
+#define SCUR_EFAIL 0x40u
+
+#define SECTOR 0x1000u /* erase unit (:219, 2136-2139) */
+#define PAGE   0x100u  /* program unit (:2308-2316) */
+
+/* The only sectors this stub ever erases or programs: identity record
+ * slots A, B and server record slots A, B (docs/design.md "Layout
+ * (external flash)"). The firmware never writes them (src/flash_layout.h:
+ * they lie in none of its writable areas). Literal here, so a reviewer
+ * sees them, and held to the firmware's layout by the asserts. */
+static const uint32_t write_sectors[4] = {0x100000u, 0x101000u, 0x10C000u, 0x10D000u};
+_Static_assert(FLASH_ID_A == 0x100000u && FLASH_ID_B == 0x101000u, "identity slots");
+_Static_assert(FLASH_SRV_A == 0x10C000u && FLASH_SRV_B == 0x10D000u, "server record slots");
+_Static_assert(FLASH_SECTOR == SECTOR && FLASH_PAGE == PAGE, "sector and page size");
+
+/* Bounds of the waits, counted in RDSR polls. One RDSR is 16 SCK periods
+ * at least; SCK is PCLK2/16 and PCLK2 is at most 100 MHz, so SCK is at
+ * most 6.25 MHz and one poll takes at least 2.56 us at any clock. Twice
+ * the worst-case cycle times (as src/mx25r.c): tSE max 240 ms
+ * (mx25r1635f.txt:3340-3341, 3435-3436) -> 480 ms / 2.56 us = 187500;
+ * tPP max 10 ms (:3337-3338) -> 20 ms / 2.56 us = 7813. At the 4 MHz SCK
+ * of a `reset init` start the bounds are >= 800 ms and >= 40 ms. */
+#define SE_POLLS  200000u
+#define PP_POLLS  10000u
+#define WEL_TRIES 4u
+#endif
 
 enum status {
     ST_OK        = 0,
@@ -95,6 +156,14 @@ enum status {
     ST_RADIO_CS  = 5, /* PA4 read low: refusing to select the flash */
     ST_BAD_OP    = 6, /* internal: an opcode outside the read-only set */
     ST_NOT_INIT  = 7, /* READ before INIT */
+    /* Sector writer only. */
+    ST_NOT_ALLOWED = 8,  /* not one of the four record sectors, or not a whole sector */
+    ST_ONCE        = 9,  /* a sector was written already with this load of the stub */
+    ST_PROTECTED   = 10, /* BP3-BP0 not 0: block protection is on, nothing erased */
+    ST_WEL         = 11, /* WREN did not set WEL */
+    ST_ERASE_FAIL  = 12, /* WEL still set, E_FAIL, or not blank after the erase */
+    ST_PROG_FAIL   = 13, /* WEL still set or P_FAIL after a page program */
+    ST_VERIFY      = 14, /* the sector does not read back as the buffer */
 };
 
 #define DONE_MAGIC 0xB4C4D09Eu
@@ -109,6 +178,8 @@ struct mbox {
     uint32_t jedec;  /* out: RDID bytes 0x00C22815 for C2 28 15 */
     uint32_t sr;     /* out: last status register */
     uint32_t inited; /* internal */
+    uint32_t written;  /* internal: CMD_WRITE ran (one sector per load) */
+    uint32_t fail_off; /* out: offset in the sector of the first bad byte */
 };
 
 /* Loaded with the code (stub.ld .text), so load_image zeroes it. */
@@ -147,9 +218,15 @@ static void cs_low(void) {
     BSRR(GPIOB) = 1u << (PB_FLASH_CS + 16u);
 }
 
+/* CS# high only once the last byte has left (TXE, then BSY clear): SE and
+ * PP are rejected unless CS# rises at a byte boundary (mx25r1635f.txt:
+ * 550-553, 2139-2140, 2320-2321). Then at least tSHSL = 30 ns deselected
+ * before the next command (:3290-3292): the spin is >= 6 cycles, 60 ns at
+ * 100 MHz. */
 static int cs_high(void) {
     int r = wait_sr(SR_TXE, SR_TXE) || wait_sr(SR_BSY, 0);
     BSRR(GPIOB) = 1u << PB_FLASH_CS;
+    spin(2u);
     return r ? -1 : 0;
 }
 
@@ -190,14 +267,65 @@ static void bus_init(void) {
     SPI1_CR1 |= CR1_SPE;
 }
 
-/* One transaction: opcode, n_tx further bytes out, then n_rx bytes in.
- * The opcode check is the read-only guarantee. */
+/* The opcodes this build may send. Without STUB_SECTOR_WRITE this is the
+ * read-only guarantee. */
+static int op_allowed(uint8_t op) {
+    if (op == OP_RDID || op == OP_RDSR || op == OP_READ) {
+        return 1;
+    }
+#ifdef STUB_SECTOR_WRITE
+    if (op == OP_WREN || op == OP_WRDI || op == OP_SE || op == OP_PP || op == OP_RDSCUR) {
+        return 1;
+    }
+#endif
+    return 0;
+}
+
+#ifdef STUB_SECTOR_WRITE
+/* [a, a + n) inside one of the four record sectors. */
+static int in_write_sector(uint32_t a, uint32_t n) {
+    for (uint32_t i = 0; i < sizeof write_sectors / sizeof write_sectors[0]; i++) {
+        uint32_t s = write_sectors[i];
+        if (a >= s && n <= SECTOR && a - s <= SECTOR - n) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The address guard at the lowest level: every SE and PP that reaches the
+ * bus. SE: a sector-aligned address of a record sector (the chip erases the
+ * whole sector holding the address, :2138-2141). PP: 1 to 256 bytes inside
+ * one page of a record sector (a PP past the page end would wrap to the
+ * page start, :2310-2315). tx[0..2] is the address, MSB first. */
+static int write_op_allowed(uint8_t op, const uint8_t *tx, uint32_t n_tx) {
+    if (op != OP_SE && op != OP_PP) {
+        return 1;
+    }
+    if (n_tx < 3u) {
+        return 0;
+    }
+    uint32_t a = ((uint32_t)tx[0] << 16) | ((uint32_t)tx[1] << 8) | tx[2];
+    if (op == OP_SE) {
+        return n_tx == 3u && a % SECTOR == 0 && in_write_sector(a, SECTOR);
+    }
+    uint32_t n = n_tx - 3u;
+    return n >= 1u && n <= PAGE && (a % PAGE) + n <= PAGE && in_write_sector(a, n);
+}
+#endif
+
+/* One transaction: opcode, n_tx further bytes out, then n_rx bytes in. */
 static enum status flash_cmd(uint8_t op, const uint8_t *tx, uint32_t n_tx, uint8_t *rx,
                              uint32_t n_rx) {
     uint8_t dummy;
-    if (op != OP_RDID && op != OP_RDSR && op != OP_READ) {
+    if (!op_allowed(op)) {
         return ST_BAD_OP;
     }
+#ifdef STUB_SECTOR_WRITE
+    if (!write_op_allowed(op, tx, n_tx)) {
+        return ST_NOT_ALLOWED;
+    }
+#endif
     if (!(IDR(GPIOA) & (1u << PA_RADIO_CS))) {
         return ST_RADIO_CS; /* MISO is shared: never two devices at once */
     }
@@ -276,6 +404,170 @@ static enum status do_read(uint32_t addr, uint32_t len) {
     return flash_cmd(OP_READ, a, 3u, buf, len);
 }
 
+#ifdef STUB_SECTOR_WRITE
+/* Sector writer: one whole 4 KB record sector from buf[0..4095]. The
+ * datasheet's program/erase flow with the fail flags (mx25r1635f.txt:
+ * 1281-1330, Figure 13), as src/mx25r.c does it: WREN, RDSR until WEL = 1,
+ * the command, RDSR until WIP = 0, WEL = 0, then RDSCUR fail flag = 0. A
+ * program or erase on a protected area is ignored and clears WEL
+ * (:1352-1357, 2151-2153, 2325-2326) and sets the fail flag (:2521-2527).
+ * The erase is checked by reading the sector back as all 0xFF, the
+ * programming by reading it back into buf[4096..8191] and comparing. */
+
+static enum status rdsr(uint8_t *sr) {
+    enum status st = flash_cmd(OP_RDSR, 0, 0, sr, 1u);
+    mbox.sr        = *sr;
+    return st;
+}
+
+/* RDSR until WIP = 0, at most `polls` times; the last status in *sr. */
+static enum status wait_idle(uint32_t polls, uint8_t *sr) {
+    for (; polls; polls--) {
+        enum status st = rdsr(sr);
+        if (st != ST_OK) {
+            return st;
+        }
+        if (!(*sr & SR_WIP)) {
+            return ST_OK;
+        }
+    }
+    return ST_WIP_STUCK;
+}
+
+/* Not busy, then WREN until WEL reads 1 (Figure 13). */
+static enum status write_enable(void) {
+    uint8_t     sr;
+    enum status st = wait_idle(SE_POLLS, &sr);
+    if (st != ST_OK) {
+        return st;
+    }
+    for (uint32_t i = 0; i < WEL_TRIES; i++) {
+        if ((st = flash_cmd(OP_WREN, 0, 0, 0, 0)) != ST_OK || (st = rdsr(&sr)) != ST_OK) {
+            return st;
+        }
+        if (sr & SR_WEL) {
+            return ST_OK;
+        }
+    }
+    return ST_WEL;
+}
+
+/* After a cycle with WIP = 0 in sr: WEL must have cleared (:1354-1357),
+ * then the fail flag must be clear. A WEL left set is cleared with WRDI. */
+static enum status cycle_ok(uint8_t sr, uint8_t fail_bit, enum status fail) {
+    uint8_t     scur;
+    enum status st;
+    if (sr & SR_WEL) {
+        (void)flash_cmd(OP_WRDI, 0, 0, 0, 0);
+        return fail;
+    }
+    if ((st = flash_cmd(OP_RDSCUR, 0, 0, &scur, 1u)) != ST_OK) {
+        return st;
+    }
+    return (scur & fail_bit) ? fail : ST_OK;
+}
+
+static enum status read_into(uint32_t addr, uint8_t *dst, uint32_t len) {
+    uint8_t a[3] = {(uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr};
+    return flash_cmd(OP_READ, a, 3u, dst, len);
+}
+
+static enum status erase_program_verify(uint32_t addr);
+
+__attribute__((noinline, used)) enum status sector_write(uint32_t addr, uint32_t len) {
+    if (!mbox.inited) {
+        return ST_NOT_INIT;
+    }
+    if (mbox.written) {
+        return ST_ONCE;
+    }
+    if (len != SECTOR || addr % SECTOR != 0 || !in_write_sector(addr, SECTOR)) {
+        return ST_NOT_ALLOWED;
+    }
+    mbox.written   = 1u; /* counts from here, even if the write fails */
+    enum status st = erase_program_verify(addr);
+    if (st != ST_OK) {
+        /* Leave no write enable latch set behind (:910-925); best effort. */
+        (void)flash_cmd(OP_WRDI, 0, 0, 0, 0);
+    }
+    return st;
+}
+
+static enum status erase_program_verify(uint32_t addr) {
+    uint8_t *const data = buf;          /* loaded by record.tcl */
+    uint8_t *const back = buf + SECTOR; /* read-back */
+    uint8_t        sr;
+    enum status    st;
+
+    /* Block protection: an SE or PP on a protected area is ignored
+     * (:1359-1364). This stub never writes the status register (no WRSR):
+     * refuse instead. */
+    if ((st = wait_idle(SE_POLLS, &sr)) != ST_OK) {
+        return st;
+    }
+    if (sr & SR_BP) {
+        return ST_PROTECTED;
+    }
+
+    /* Erase: tSE max 240 ms (:3340-3341). */
+    uint8_t a[3 + PAGE];
+    a[0] = (uint8_t)(addr >> 16);
+    a[1] = (uint8_t)(addr >> 8);
+    a[2] = (uint8_t)addr;
+    if ((st = write_enable()) != ST_OK || (st = flash_cmd(OP_SE, a, 3u, 0, 0)) != ST_OK
+        || (st = wait_idle(SE_POLLS, &sr)) != ST_OK
+        || (st = cycle_ok(sr, SCUR_EFAIL, ST_ERASE_FAIL)) != ST_OK) {
+        return st;
+    }
+    if ((st = read_into(addr, back, SECTOR)) != ST_OK) {
+        return st;
+    }
+    for (uint32_t i = 0; i < SECTOR; i++) {
+        if (back[i] != 0xFFu) {
+            mbox.fail_off = i;
+            return ST_ERASE_FAIL;
+        }
+    }
+
+    /* Program the 16 pages in order; a page that is all 0xFF stays as the
+     * erase left it. tPP max 10 ms (:3337-3338). */
+    for (uint32_t p = 0; p < SECTOR; p += PAGE) {
+        uint32_t i = 0;
+        while (i < PAGE && data[p + i] == 0xFFu) {
+            i++;
+        }
+        if (i == PAGE) {
+            continue;
+        }
+        uint32_t pa = addr + p;
+        a[0]        = (uint8_t)(pa >> 16);
+        a[1]        = (uint8_t)(pa >> 8);
+        a[2]        = (uint8_t)pa;
+        for (i = 0; i < PAGE; i++) {
+            a[3u + i] = data[p + i];
+        }
+        if ((st = write_enable()) != ST_OK || (st = flash_cmd(OP_PP, a, 3u + PAGE, 0, 0)) != ST_OK
+            || (st = wait_idle(PP_POLLS, &sr)) != ST_OK
+            || (st = cycle_ok(sr, SCUR_PFAIL, ST_PROG_FAIL)) != ST_OK) {
+            mbox.fail_off = p;
+            return st;
+        }
+    }
+
+    /* Verify the whole sector. */
+    if ((st = read_into(addr, back, SECTOR)) != ST_OK) {
+        return st;
+    }
+    for (uint32_t i = 0; i < SECTOR; i++) {
+        if (back[i] != data[i]) {
+            mbox.fail_off = i;
+            return ST_VERIFY;
+        }
+    }
+    return ST_OK;
+}
+#endif
+
 void stub_run(void) {
     enum status st;
     switch (mbox.cmd) {
@@ -285,6 +577,11 @@ void stub_run(void) {
     case CMD_READ:
         st = do_read(mbox.addr, mbox.len);
         break;
+#ifdef STUB_SECTOR_WRITE
+    case CMD_WRITE:
+        st = sector_write(mbox.addr, mbox.len);
+        break;
+#endif
     default:
         st = ST_BAD_CMD;
         break;
