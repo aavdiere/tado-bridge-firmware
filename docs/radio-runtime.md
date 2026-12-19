@@ -813,7 +813,7 @@ Question of C5 (`docs/polite-access-plan.md`, row C5): can the server's downlink
 
 ## Frame Pending coalescing trial (S3-5, C4, #76) [I]
 
-Moved to [`frame-pending-trial.md`](frame-pending-trial.md): design, timing, PSA Toff, bench recipe and the 2026-12-17 bench result (1 % build 98.0 %, PSA build 0 %; follow-up in the default build waits for an owner decision).
+Moved to [`frame-pending-trial.md`](frame-pending-trial.md): design, timing, PSA Toff, bench recipe and the 2026-12-17 bench result (1 % build 98.0 %, PSA build 0 %; with the dialogue extension, PSA run of 2026-12-19: 51 of 51, #76 closed).
 
 ## ICMPv6 for our own addresses, unicast and fewer Router Advertisements (#88, #73, #74, #75) [I]
 
@@ -896,7 +896,7 @@ Owner decision 2026-12-16 (`polite-access-plan.md`, Decisions item 2; `README.md
 - **Timing.** The decision is in task context, in the critical section of `ack_consider()` before the frame ends: one more 8-byte `memcmp` and a few compares than the strict rule; the GDO2 interrupt's path from the CRC-OK edge to the STX is not changed (`tools/ack-path-diff.sh` against `dd20313`: same for both builds, 24 and 27 functions) [V] on the build host. The ACK still starts about 0.72 ms after the frame in PSA builds ("Listen before the Enhanced ACK" below).
 - **Counted** (`src/radio_rx.c` `ack_consider()`, `frame_done()`): ACKs sent inside a dialogue (counted when the interrupt sent it), and the two reasons of `acks refused for toff`: dialogue over 4 s, other device inside Toff (`enum cc110l_ack_toff`, `src/cc110l.h`).
 - **Compliance risk [I].** V3.3.1 does not define "dialogue"; a lab could take the strict reading, which this rule does not meet (an ACK within Toff of our last transmission).
-- **Frame Pending follow-up (owner decision 2026-12-17, #76).** In `RADIO_FP_COALESCE` builds the follow-up Data frame to the device that has just ACKed our Frame Pending frame is part of the dialogue too (same 4 s bound, it continues the dialogue): `cc110l_tx_followup()`, details `frame-pending-trial.md`, "PSA and the dialogue reading". Default images (option 0) are unchanged.
+- **Frame Pending follow-up (owner decision 2026-12-17, #76).** In `RADIO_FP_COALESCE` builds the follow-up Data frame to the device that has just ACKed our Frame Pending frame is part of the dialogue too (same 4 s bound, it continues the dialogue): `cc110l_tx_followup()`, details `frame-pending-trial.md`, "PSA and the dialogue reading"; PSA bench run 2026-12-19 [V]: 51 of 51 follow-ups ACKed, in Toff. Default images (option 0) are unchanged.
 
 ### Listen before the Enhanced ACK (#83): timing analysis
 
