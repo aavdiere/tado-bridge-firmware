@@ -283,6 +283,27 @@ Device-specific values (serial, EUI-64, hashes) are kept in the private backup f
 
 Restore rehearsal: done. Internal flash written from the backup with `flash write_image erase` and `verify_image` (512 KB in 15 s, verified), external flash written through tanoclo's RAM stub (2 MB, about 90 s, completed), then read back with `read.sh`: both chips byte-identical to the backup. The way back to stock firmware is proven.
 
+## Backup tool and SWD speed (2026-12-19)
+
+`tools/backup.sh` (install guide, step 2) replaces tanoclo's `read.sh` for the backup. It reads internal flash, external flash, option bytes, OTP and unique ID in one OpenOCD session per run, twice, and compares the runs byte for byte. The external flash is read through its own SRAM stub (`tools/swd-read/stub.c`), which can send only RDID, RDSR and READ plus a CS# pulse to release deep power-down. Every 64 KiB chunk pulled over SWD is checked against an on-chip CRC (`verify_image_checksum`) and pulled again on a mismatch. **[D]** for the design; bench results below **[V]**.
+
+Bench bridge running stock firmware, USB power, ST-Link V2 (J29S7):
+
+- Five complete backups agree with each other. `internal.bin` is identical to the image restored on 2026-12-19 (kept outside git). `external.bin` differs from the 2026-11-11 backup in 82 bytes, all in the pages at `0x102000`, `0x102F00`, `0x103000` and `0x103F00` [V]. The stock firmware ran for hours since the restore, so it most likely wrote these itself [I].
+- SWD speed sweep: raw `dump_image` of the 512 KiB internal flash compared with the reference by SHA-256, and one full external read through the stub (2 MiB in 32 KiB chunks, before the speed-ups below), compared with an earlier backup:
+
+  | SWD clock | Internal reads exact | Time per 512 KiB | External read exact | Time per 2 MiB |
+  | :--- | :--- | :--- | :--- | :--- |
+  | 4000 kHz | 20 of 20 | 3.55 s (148 KB/s) | 2 of 2 | 41 s |
+  | 1800 kHz | 5 of 5 | 5.11 s (103 KB/s) | 1 of 1 | 48 s |
+  | 950 kHz | 5 of 5 | 8.64 s (61 KB/s) | 1 of 1 | 64 s |
+  | 480 kHz | 5 of 5 | 15.7 s (33 KB/s) | 1 of 1 | 95 s |
+
+  4000 kHz is the ST-Link V2's fastest SWD clock, so the tool uses it and falls back to 1800 kHz if a run cannot connect or a chunk fails its CRC three times. `target/stm32f4x.cfg` sets 2000 kHz (1800 on the ST-Link) at every reset through its `reset-start` event; the tool overrides that event.
+- Per 64 KiB chunk at 4000 kHz: SWD dump 427 ms. On the 16 MHz HSI the stub read took 635 ms and the CRC 508 ms, both limited by the CPU. With `reset init`, whose `stm32f4x.cfg` event runs the PLL at 64 MHz with 2 wait states, and a tight receive loop in the stub, they take 185 ms and 150 ms [V].
+- Whole backup (two runs): 154 s at 1800 kHz with 32 KiB chunks on the HSI; 63 s at 4000 kHz with 64 KiB chunks at 64 MHz; 80 s at 1800 kHz with 64 KiB chunks at 64 MHz [V].
+- OpenOCD 0.12 ignores SIGINT and SIGTERM while it runs a script, so Ctrl-C leaves it running. The tool kills it with SIGKILL, then resets the bridge with a fresh session [V].
+
 ## Not reviewed
 
 The flash memory map and the patch procedures were not reviewed. Pointer: `tanoclo/patch_ib_firmware/README.md`.
