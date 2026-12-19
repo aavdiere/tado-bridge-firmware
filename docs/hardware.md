@@ -13,7 +13,7 @@ Status tags: **[V]** measured on real hardware by a repo author (nothing here ha
 | Storage | Macronix MX25R1635F, 2 MB NOR, marked `R16L 244BA` | SPI, shared with the radio | [V] | `wiki/Inside-the-Internet-Bridge.md:15`, `wiki/CC110-Register-Configuration.md:13` |
 | Ethernet | ENC28J60-I/ML, 10BASE-T MAC and PHY, 25 MHz crystal | SPI | [D] | `wiki/Inside-the-Internet-Bridge.md:13` |
 | HomeKit | MFI337S3959 | I2C | Out of scope | `wiki/Inside-the-Internet-Bridge.md:14` |
-| Other | LEDs, pair and reset switches, Arm SWD, USB micro (power only) | GPIO | [D] | `Tado_Hardware_Teardown/img/Internet_bridge/Tado Internet Bridge - Block Diagram.png` |
+| Other | LEDs, pair and reset switches, Arm SWD, USB micro (power only; data lines end at the ESD array, see below) | GPIO | [D], USB [V] | `Tado_Hardware_Teardown/img/Internet_bridge/Tado Internet Bridge - Block Diagram.png` |
 
 ## Pin map so far
 
@@ -43,6 +43,8 @@ The MCU has a 96-bit unique ID and 16 OTP blocks of 32 bytes (`stm32f411ce.txt:4
 **ST-Link 3V3 as supply, repeat test (owner, 2026-12-19) [V]** (`~/ib01-captures/pwr-1219/notes.txt`, outside git; image d3e11a6 generic + server record; `tools/bench/enc28j60_supply.tcl`): USB baseline: ST-Link target 3.21 V, VDDA 3.28 V with the PHY on, SPI2 reads 40/40 at 12, 6, 3 and 1.5 MHz. ST-Link 3V3 (USB unplugged, IDC 10 to ST-Link pin 7): target still 3.21 V at the ST-Link, but VDDA 2.78-2.89 V with the PHY on (3.21 V in power save), so the drop is under load; 12 MHz reads 35/40, 6 MHz and below 40/40. 6 boots (first power-up and 5 wire replugs): all reached a session with tanoclo and delivered downlinks; 5 boots were clean like USB (first minute: link irq 1, reinit 0, overflow 0), one had a rough first minute (reinit 2, link irq 11, overflow 9, one late-collision retry) and then ran clean. A 30-minute soak after the replugs ran clean (Ethernet link changes, re-inits, overflows and errors 0; 40 of 40 downlinks delivered; no session loss); at its end VDDA read 2.94 V with the PHY on and all reads were good. Better than 2026-11-16 (no boot failed), but the rail stays below the ENC28J60's 3.10 V minimum. Advice unchanged: power from 5 V USB with the ST-Link 3V3 wire unconnected.
 
 **ENC28J60 INT is on PB2** (package pin 20, from ENC28J60 QFN pin 28), confirmed by continuity (2026-11-11). It maps to EXTI2, separate from the radio's EXTI0 and EXTI1 **[I]**. PB2 doubles as BOOT1 on this family (from memory; the manual only says BOOT1 is shared with a GPIO, `datasheets/rm0383.txt:1873-1874`). After reset the pin is free for normal use, and BOOT1 matters only when BOOT0 is high.
+
+**USB data lines are not connected to the MCU** (owner, continuity, 2026-12-19) **[V]**. The micro-USB D+ and D− go only to a SOT-23-6 ESD array next to the socket, marked `U5K6` (part not identified). Its pins: 1 and 6 = D+/D−, 2 = GND, 4 = GND (unused channel), 5 = VBUS. That matches the common 4-channel TVS array pinout (I/O1, GND, I/O2, I/O3, VCC, I/O4, as on SRV05-4 or IP4220CZ6) **[I]**. Neither line reaches PA11 or PA12 (package pins 32 and 33). So USB device mode, and the ROM bootloader's USB DFU, are not possible without rework; USB stays power only.
 
 **BOOT0 has a pull-down to ground**, reported by the user (2026-11-09). The MCU therefore always boots from main flash, and whatever is on BOOT1/PB2 at reset has no effect **[I]**. ST's ROM bootloader cannot be entered without pulling BOOT0 high by hand, so SWD is the recovery route.
 
