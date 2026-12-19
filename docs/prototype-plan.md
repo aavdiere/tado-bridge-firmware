@@ -299,7 +299,7 @@ Owner decision 2026-12-15 (`docs/README.md`, "Project decisions"). Milestone "P1
 
 - **Stage 1 (#67):** airtime admission, defer, ACK reserve, anchored retry, gates at 27 s (commits `5c93ebc`..`6c58bde`); open until bench-verified.
 - **S2 measure (#68-#71), S3 traffic cuts (#72-#77), S4 polite access behind `RADIO_PSA`, default 1 since 2026-12-16 (#78-#85), S5 PSA bench run and default decision (#86, #87).**
-- **#88:** answer Neighbor Solicitation and Echo for our own address (found in the real-device pairing, `docs/test-bench-p10.md`).
+- **#88:** answer Neighbor Solicitation and Echo for our own address (found in the real-device pairing, `docs/test-bench-p10.md`). Closed 2026-12-19: the not-reset spare paired first try with the RA before `d/pair`, no NS seen (`docs/radio-runtime.md`, "Result of #88").
 - **Done when:** S5-2 has recorded the `RADIO_PSA` default with its evidence (owner set it to 1 on 2026-12-16, #87; evidence follows from #86).
 
 ## Equipment
