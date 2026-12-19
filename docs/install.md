@@ -103,15 +103,10 @@ cd -
 
 **tanoclo.** Start it as tanoclo's [Deploy the Backend Server](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support#step-2-deploy-the-backend-server) describes, with the files above in place of its copy commands. Skip tanoclo's other steps: they patch the stock firmware and redirect DNS, which this firmware does not need. On Home Assistant, use [tanoclo's app](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support/tanoclo-ws-server/DOCS.md) instead.
 
-Before starting it, create `docker-compose.override.yml` in tanoclo's folder (needs Docker Compose 2.24 or newer). It tells tanoclo its own address, without which its portal refuses every change, and works around a mount in tanoclo's compose file that hides the server's own libraries:
+Before starting it, tell tanoclo its own address, without which its portal refuses every change: in tanoclo's folder,
 
-```yaml
-services:
-  node:
-    environment:
-      TANOCLO_DOMAIN: 192.168.1.10   # the same address or host name as HOST above
-    volumes: !override
-      - ./ws-server/certs:/app/ws-server/certs:ro
+```sh
+echo "TANOCLO_DOMAIN=$HOST" >> .env
 ```
 
 Also change the passwords and secrets that tanoclo's `docker-compose.yml` ships with (`MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `DB_PASS`, `JWT_SECRET`) before the first start, as its README says.
