@@ -61,7 +61,7 @@ The stage-by-stage development history is in [`docs/status.md`](docs/status.md).
 
 ## Install
 
-In short: back up the stock firmware, build, flash the bootloader and the application over SWD, write the identity record and the server record, set up tanoclo, then pair the devices. The step-by-step guide is [`docs/install.md`](docs/install.md). Read it completely before you open the bridge.
+In short: back up the stock firmware, set up tanoclo and its certificates, build, flash the bootloader and the application over SWD, write the identity record and the server record, then pair the devices. The step-by-step guide is [`docs/install.md`](docs/install.md). Read it completely before you open the bridge.
 
 ## Safety
 
