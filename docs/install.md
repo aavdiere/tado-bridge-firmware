@@ -183,7 +183,14 @@ Writing sector 0x10C000 and reading both sectors back... done
 Server record OK. The bridge restarted and uses it.
 ```
 
-Nothing touches the bridge before the `y`. If the certificate does not name the address, or tanoclo is not reachable, the script says so and stops. After a new certificate on the server, run it again. With a CA of your own instead, add `--ca <ca.pem>`. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. Then add the bridge to tanoclo, which refuses a bridge it does not know: open tanoclo's portal at `https://<host>/` (accept the browser's warning for the self-signed certificate) and add the bridge with its `IB…` serial from its label, as [tanoclo's setup instructions](https://github.com/aavdiere/tanoclo/blob/bridge-pairing-support/ws-server/README.md#5-administrative-setup--seeding-application) describe. Until then tanoclo logs `AUTH REJECTED: Device IB… is not a known device`.
+Nothing touches the bridge before the `y`. If the certificate does not name the address, or tanoclo is not reachable, the script says so and stops. After a new certificate on the server, run it again. With a CA of your own instead, add `--ca <ca.pem>`. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. Then add the bridge to tanoclo, which refuses a bridge it does not know. Until then tanoclo logs `AUTH REJECTED: Device IB… is not a known device`.
+
+1. Open tanoclo's admin portal at `https://<host>/setup/login` and accept the browser's warning for the self-signed certificate. (`https://<host>/` is tanoclo's app for users, with other accounts.)
+2. Log in with tanoclo's default admin account: user `admin`, password `admin123`, and the 2FA code of tanoclo's default secret `JBSWY3DPEHPK3PXP` (from an authenticator app, or `oathtool --totp -b JBSWY3DPEHPK3PXP`; it changes every 30 s).
+3. **First replace both defaults, which are public.** Under **Security**:
+   - **Two-Factor Authentication (2FA)**: enter a new Base32 secret (for example from `head -c 20 /dev/urandom | base32`), add it to your authenticator app, and press **Update 2FA Secret**.
+   - **Change Admin Password**: enter a new password and press **Update Password**.
+4. Add the bridge with its `IB…` serial from its label, as [tanoclo's setup instructions](https://github.com/aavdiere/tanoclo/blob/bridge-pairing-support/ws-server/README.md#5-administrative-setup--seeding-application) describe. The bridge retries by itself and logs in within a minute.
 
 ## 8. Pair devices
 
