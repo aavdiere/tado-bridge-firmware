@@ -50,7 +50,18 @@ TOOL="$REPO/build/host-tools/identity"
 # shellcheck source=../swd-read/record.sh
 . "$REPO/tools/swd-read/record.sh"
 
-usage="usage: $0 <workdir> [--replace] [--yes] (--backup <internal.bin> | --serial S --eui64 HEX [--cred-file FILE]) [--mac-file FILE]"
+usage="usage: $0 <workdir> [--replace] [--yes] (--backup <internal.bin> | --serial S --eui64 HEX [--cred-file FILE]) [--mac-file FILE]
+       $0 --show-serial <internal.bin>"
+# --show-serial: print the bridge's serial from the backup, to register the
+# bridge in tanoclo (docs/install.md step 7). Nothing else, no SWD.
+if [[ ${1:-} == --show-serial ]]; then
+    [[ $# -eq 2 && -f $2 ]] || die "$usage"
+    build_log="$(mktemp)"
+    make -C "$REPO/tools/identity" --no-print-directory >"$build_log" 2>&1 \
+        || { cat "$build_log" >&2; rm -f "$build_log"; die "building the identity tool failed"; }
+    rm -f "$build_log"
+    exec "$TOOL" serial "$2"
+fi
 [[ $# -ge 3 ]] || die "$usage"
 WORK="$1"
 shift

@@ -36,6 +36,9 @@ printf '\x00\x1b\xc5\x07\x00\x00\x00\x2a' | dd of="$T/backup.img" bs=1 seek=$((0
 # this one: no MAC, no credential.
 out="$("$TOOL" from-backup "$T/backup.img")"
 expect '[[ ${out%%$NL*} == "backup: serial IB.. (12 characters), EUI-64 ..:..:..:..:..:..:..:2a, no MAC, no credential" && $out == *"${NL}note: no MAC at the configuration page + 0x3a (blank)"* && $out == *"${NL}note: no credential"* ]]'
+# serial: the serial alone, for registering the bridge in tanoclo.
+expect '[[ "$("$TOOL" serial "$T/backup.img")" == "IB1234567890" ]]'
+expect '[[ "$("$(dirname "$0")/../../tools/identity/provision.sh" --show-serial "$T/backup.img")" == "IB1234567890" ]]'
 out="$("$TOOL" --show from-backup "$T/backup.img")"
 expect '[[ ${out%%$NL*} == "backup: serial IB1234567890, EUI-64 00 1b c5 07 00 00 00 2a, no MAC, no credential" ]]'
 # Default output of every command carries no full serial or EUI-64.
@@ -79,6 +82,7 @@ expect '[[ ! -e "$T/y.img" ]]'
 # A backup without the marker, and one with two markers that disagree.
 blank "$T/nomark.img"
 expect '! "$TOOL" from-backup "$T/nomark.img" >/dev/null 2>&1'
+expect '! "$TOOL" serial "$T/nomark.img" >/dev/null 2>&1'
 cp "$T/backup.img" "$T/two.img"
 printf '\x42\x49\x00\x00\x54\x46\xff\xff\x01' | dd of="$T/two.img" bs=1 seek=$((0x8006)) conv=notrunc status=none
 expect '! "$TOOL" from-backup "$T/two.img" >/dev/null 2>&1'

@@ -9,6 +9,10 @@
  *       of the internal flash (tanoclo/patch_ib_firmware/extract_rf_key.js),
  *       and whether it holds the Ethernet MAC (#39) and the auth/token
  *       credential (#59).
+ *   identity serial <internal.bin>
+ *       Prints only the bridge's serial ("IB" and 10 digits) from a backup
+ *       of the internal flash, for registering the bridge in tanoclo; the
+ *       serial is on the bridge's label too and is no secret.
  *   identity make <id> <slot_a.bin> <slot_b.bin> <out.bin>
  *       <slot_a.bin>, <slot_b.bin>: the sectors at 0x100000 and 0x101000 as
  *       read from the bridge (4096 bytes each). Prints "sector 0x100000" or
@@ -541,6 +545,7 @@ static bool extends(const struct store_id *have, const struct store_id *want) {
 static int usage(void) {
     fprintf(stderr,
             "usage: identity [--show] from-backup <internal.bin>\n"
+            "       identity serial <internal.bin>\n"
             "       identity [--show] make [--replace] <id> <slot_a.bin> <slot_b.bin> <out.bin>\n"
             "       identity [--show] check <id> <slot_a.bin> <slot_b.bin>\n"
             "  --show: print serial, EUI-64, MAC and credential in full (default: masked)\n"
@@ -566,6 +571,13 @@ int main(int argc, char **argv) {
     struct store_id want, have;
     uint32_t        seq = 0;
 
+    if (strcmp(argv[1], "serial") == 0 && argc == 3) {
+        if (!from_backup(argv[2], &want)) {
+            return 1;
+        }
+        printf("%s\n", want.serial);
+        return 0;
+    }
     if (strcmp(argv[1], "from-backup") == 0 && argc == 3) {
         if (!from_backup(argv[2], &want)) {
             return 1;
