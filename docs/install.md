@@ -97,7 +97,7 @@ cd -
 
 Keep `ca.key` private; `ca.pem` goes into the bridge in step 7.
 
-**tanoclo.** On the server machine, put the files into tanoclo (cloned in step 0) and start it as its README describes ("Deploy the Backend Server"):
+**tanoclo.** On the server machine, put the files into tanoclo (cloned in step 0) and start it as tanoclo's [Deploy the Backend Server](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support#step-2-deploy-the-backend-server) describes. Skip tanoclo's other steps: they patch the stock firmware and redirect DNS, which this firmware does not need. On Home Assistant, use [tanoclo's app](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support/tanoclo-ws-server/DOCS.md) instead. The certificate files go here:
 
 ```sh
 mkdir -p ../tanoclo/ws-server/certs
@@ -159,7 +159,7 @@ Tells the bridge where tanoclo is and which CA to trust (step 3). Written like t
 tools/server/provision.sh ~/ib01-backups/server-$(date +%F) --host 192.168.1.10 --ca ~/tanoclo-certs/ca.pem
 ```
 
-`--host` is the server machine's address of step 3, the one in the certificate; `--port` defaults to 988. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. It logs in with the serial and credential of step 6, like a stock bridge; register it in tanoclo as tanoclo's README describes.
+`--host` is the server machine's address of step 3, the one in the certificate; `--port` defaults to 988. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. It logs in with the serial and credential of step 6, like a stock bridge; register it in tanoclo as [tanoclo's README](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support#-getting-started) describes.
 
 ## 8. Pair devices
 
