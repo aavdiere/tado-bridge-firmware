@@ -14,6 +14,7 @@ First public release. Experimental: verified on one bench bridge only, on a test
 
 - Back up the stock firmware and the external flash first, and keep the backup outside any git repository: a dump holds your network key. See [`docs/install.md`](docs/install.md).
 - The image ships without a server. Write the server record (host, port, CA) with `tools/server/provision.sh` before first use.
+- When updating over the air to this image from a build with a built-in CA, write the record before the update: an image that cannot open a session is not confirmed and is rolled back.
 - Every device must be re-paired: the stock network is not imported.
 - tanoclo needs the changes on the branch `bridge-pairing-support` of <https://github.com/aavdiere/tanoclo> until upstream merges them.
 

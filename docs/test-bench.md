@@ -174,6 +174,10 @@ After the over-the-air restart into build a2ab227, OpenOCD 0.12 `rtt start` with
 
 After a reset (OpenOCD reset run, 2026-12-10, [V]) lines are lost until OpenOCD has found the new RTT control block ("up-channel 0 not active"): most boot and TLV lines of the 09:45 run were missing. Host tcpdump is not installed on the bench host; interface counters sampled 4 times a second are enough for timing. A restart with reset code 0 and an empty neighbour table can come from disconnecting the SWD leads (09:41, owner).
 
+## Bench lesson: RTT polling interval (2026-12-19) [V]
+
+OpenOCD's default 100 ms RTT polling loses boot lines; `rtt polling_interval 1` before a reset captures the whole boot (`~/ib01-captures/srv-1219/notes.txt`, outside git).
+
 ## Bench lesson: stop OpenOCD before an OTA upload (2026-12-16) [V]
 
 OpenOCD's `rtt stop` does not stop its polling of the target. Stop the OpenOCD process and the RTT reader before an over-the-air upload, and restart them afterwards with the new image's control block address (`nm build/tado-bridge.elf | grep ' cb$'`, then `rtt setup`; see the lesson above).

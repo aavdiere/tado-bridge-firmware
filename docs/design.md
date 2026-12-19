@@ -325,7 +325,23 @@ tools/server/provision.sh ~/ib01-backups/server-YYYY-MM-DD --erase
 
 **Sizes and the Enhanced ACK path [V on the build host, 2026-12-19]:** rebased onto `0d6007f` (Frame Pending follow-ups on by default). `arm-none-eabi-size` against the reviewed FP-default image (build `58c97db`, the same code as `0d6007f`, bench CA built in): default with the bench CA text 224552 to 226312 (+1760), bss 114904 to 116520 (+1616, the record); generic release image (no `config/local.cmake`) text 224844, bss 116520, so 131072 - 4096 - 148 - 116520 = 10308 B of static RAM stay free; receive-only text 216464, bss 116460; tado text 223256, bss 112832 (no record buffer: +12 B bss against `195a6c4`'s tado image before the rebase); bootloader unchanged (6096 text, `.bin` SHA-256 `ed7fce09...868f7`). No source on the ACK path changed. `tools/ack-path-diff.sh` against the reviewed image reports differences that are LTO's alone: four functions and several variables lost their `.lto_priv.0` suffix (after renaming them back with `objcopy --redefine-sym`, their instructions, calls and literals compare the same), and in `exti1_isr` the register allocation of the polite-access listen branch changed: `r0` (the `struct cca *`, `sp+12`) is kept across `cca_sample()` instead of being set again before `cca_verdict()`, which GCC may do because `cca_sample()` does not write `r0` or `r1` (its disassembly, the same in both images), and `r7`/`r8` swap roles; two instructions fewer, about 20 ns at 96 MHz, in the listen before the ACK. Before the rebase, the 1 % images (`RADIO_PSA=0`, against `195a6c4`) differed only in two literal names: every instruction and call on the ACK path compared the same. To be confirmed by the review.
 
-**Bench check (to do, needs a `fw-reviewer` verdict first):** provision the record for the bench server (`--host 10.42.0.1 --ca ~/tanoclo-bench/certs/bench-ca.pem`) on the generic image (no `config/local.cmake`), boot, see `server: record seq 1` and the session reach tanoclo; power cycle; an OTA update keeps it; `--erase`, then a bench build with the CA built in falls back to the build values and the generic image does not connect.
+**Bench check (#93) [V, 2026-12-19, channel 16 only on every boot; source: `~/ib01-captures/srv-1219/notes.txt`, outside git]:** `fw-reviewer` verdict SAFE for the generic image `7d95451c` (224992 B, `d3e11a6`) and for the bench-CA image `d2d706d0`.
+
+- Step 0: both record sectors blank before (backup `~/ib01-backups/server-2026-12-19/`).
+- Step 1: generic image by OTA, no record: `tls: no trust anchor ...` and no session; verdict byte src `0x02` (BUILD; no CA built in, so no connection).
+- Step 2: `provision.sh --host 10.42.0.1 --ca bench-ca.pem`: seq 1, CA 410 B, CRC-32 `3a4625d4`, written and verified at `0x10C000` in 6 s. Boot: `server: record seq 1: 10.42.0.1:988, CA 410 bytes (DER)`, `tls: trust anchor (server record) CN=tado-bridge-firmware bench CA, P-256 yes`, `session: ... (server record)`, session ready on attempt 1, update confirmed after 60 s, downlinks delivered on the first attempt.
+- Step 3: SWD reset reads the record again, session up. Owner USB power cycle at 12:19:47Z: record used (src `0x01` RECORD), session up, tanoclo got messages at 12:20:09Z.
+- Step 4: OTA to the bench-CA image: the record is kept and wins over the built-in CA (src `0x01`).
+- Step 5: `--show` matched slot A byte for byte. `--erase`: the bench-CA image falls back to the build values (`tls: trust anchor (built in)`, `session: ... (build values)`, src `0x02`). Provisioned again: seq 1 again (both slots blank means no history; seq only orders the two slots).
+- Step 6 (name mismatch) skipped: the bench has no DNS name for 10.42.0.1 and the SAN is `IP:10.42.0.1` only.
+- End state: generic image `d3e11a6` plus record seq 1, confirmed, session ready.
+
+Findings:
+
+- **An image that cannot open a session is never confirmed** (confirmation needs `session_ready() && radio_up()`, `src/fwupd_task.c:254`). It restarts after 10 min and the bootloader rolls back on the 4th boot (`BOOTCTL_MAX_TRIES` 3, `src/boot/bootctl.c:227`) [I, from code; the bench run avoided it]. So when updating over the air to the generic release image from a build with a built-in CA, write the record BEFORE the update (the running image keeps working: the record wins over its built-in CA, step 4), or within the test boots right after it.
+- `provision.sh --show` left the CPU halted. Fixed in `1150748`: an EXIT trap resets the bridge on every exit after OpenOCD; verified on the bench at 12:27Z (bridge ran, session up).
+- OpenOCD's default 100 ms RTT polling loses boot lines; `rtt polling_interval 1` before a reset captures the whole boot.
+- `--show` prints `erase <addr>` lines: that is the order `--erase` would use, not an action.
 
 ### Implementation: flash work during radio traffic (#22)
 

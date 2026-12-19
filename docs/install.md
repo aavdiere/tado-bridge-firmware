@@ -75,6 +75,11 @@ The tool also has `--show` (print the record) and `--erase`. Limits (built in #9
 - The host is at most 63 characters, a name or an address.
 - The certificate's subject alternative name must match the host you give.
 
+> **Warning: write the record before the image needs it.** The generic release image has no CA built in. Without a record it logs `tls: no trust anchor` and never opens a session, and an image without a session is never confirmed: it restarts after 10 min and the bootloader rolls it back on the 4th boot [V, `docs/design.md`, "Server record (#93)"]. So:
+>
+> - First install over SWD (step 4): write the record right after flashing, before the bridge has to connect.
+> - OTA to the generic image from a build with a built-in CA (step 9): write the record BEFORE the update. The running image keeps working, because the record wins over its built-in CA. Or write it within the test boots right after the update.
+
 Without a server record the image uses the build-time server of `docs/build.md` (`NET_SERVER_HOST` and `NET_SERVER_PORT`, default `10.42.0.1:988`; `docs/build.md:8`).
 
 ## 7. tanoclo setup
@@ -91,6 +96,8 @@ Without a server record the image uses the build-time server of `docs/build.md` 
 - The bridge keeps the device list in flash (up to 64). The factory reset button erases network, counters and device list but keeps the identity; the devices must be paired again (`docs/design.md:85`).
 
 ## 9. OTA updates and rollback
+
+> **Warning:** updating over the air to the generic release image needs the server record (step 6) in place first, or written within the test boots right after. Without it the image has no session, is not confirmed and is rolled back [V, `docs/design.md`, "Server record (#93)"].
 
 ```sh
 tools/update/upload.py upload IMAGE [--bridge SERIAL] [--watch]
