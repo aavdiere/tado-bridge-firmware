@@ -278,8 +278,9 @@ IDENTITY_TOOL := $(ROOT)/build/host-tools/identity
 # it, run against made-up values by test_server_tool.sh.
 SERVER_TOOL := $(ROOT)/build/host-tools/server-record
 
-run: $(addprefix $(OUT)/,$(TESTS)) identity-tool server-tool
+run: $(addprefix $(OUT)/,$(TESTS)) $(OUT)/test_tls_trust identity-tool server-tool
 	@fail=0; for t in $(addprefix $(OUT)/,$(TESTS)); do $$t || fail=1; done; \
+	./test_tls_trust.sh $(OUT)/test_tls_trust $(OUT)/tls-trust || fail=1; \
 	./test_identity_tool.sh $(IDENTITY_TOOL) $(OUT)/identity-tool || fail=1; \
 	./test_server_tool.sh $(SERVER_TOOL) $(OUT)/server-tool || fail=1; \
 	./test_swd_stub.sh $(OUT)/swd-stub || fail=1; \
@@ -304,6 +305,25 @@ $(OUT)/platform_util.o: $(MBEDTLS)/library/platform_util.c mbedtls_host_config.h
 	$(CC) $(MBEDTLS_CFLAGS) -c $< -o $@
 $(OUT)/sha256.o: $(MBEDTLS)/library/sha256.c mbedtls_host_config.h | $(OUT)
 	$(CC) $(MBEDTLS_CFLAGS) -c $< -o $@
+
+# The firmware's TLS against a self-signed server certificate as its only
+# trust anchor (docs/install.md steps 3 and 7): a handshake in memory with
+# the client of src/tls.c on mbedTLS built with src/tado_mbedtls_config.h
+# (mbedtls_tls_config.h adds the test's server). The mbedTLS files are the
+# firmware's list, read from cmake/CMakeLists.txt, plus the TLS 1.2 server.
+# test_tls_trust.sh makes the certificates and runs it.
+TLS_MBEDTLS := $(shell sed -n '/^set(MBEDTLS_SRCS/,/^)/s|.*/library/\(.*\)\.c$$|\1|p' \
+                 $(ROOT)/cmake/CMakeLists.txt) ssl_tls12_server
+TLS_OBJS    := $(addprefix $(OUT)/tls/,$(addsuffix .o,$(TLS_MBEDTLS)))
+TLS_MBEDTLS_CFLAGS := -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+          -I. -I$(SRC) -I$(MBEDTLS)/include -DMBEDTLS_CONFIG_FILE='"mbedtls_tls_config.h"'
+$(OUT)/tls:
+	mkdir -p $@
+$(OUT)/tls/%.o: $(MBEDTLS)/library/%.c mbedtls_tls_config.h $(SRC)/tado_mbedtls_config.h | $(OUT)/tls
+	$(CC) $(TLS_MBEDTLS_CFLAGS) -c $< -o $@
+$(OUT)/test_tls_trust: test_tls_trust.c test.h $(TLS_OBJS) | $(OUT)
+	$(CC) $(TLS_MBEDTLS_CFLAGS) -Wall -Wextra -Werror -Wshadow -Wconversion -Wno-sign-conversion \
+	    $< $(TLS_OBJS) -o $@
 
 .SECONDEXPANSION:
 $(OUT)/test_%: $$(or $$(test_$$*_MAIN),test_$$*.c) test.h drv_model.h vectors_freedo.h Makefile $(CH26_PROVISION)/provision.h $$(addprefix $(SRC)/,$$(test_$$*_SRCS)) $$(test_$$*_DEPS) $(wildcard $(SRC)/*.h $(SRC)/boot/*.h) $(AES_OBJS) | $(OUT)

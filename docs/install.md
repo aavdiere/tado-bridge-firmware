@@ -73,37 +73,36 @@ It reads the internal flash (`internal.bin`, 512 KiB), the external flash (`exte
 
 The backup holds the bridge's network key and identity: keep it private and outside any git repository (the script refuses a folder inside one). Without `-o` it writes to a temporary folder; move that somewhere durable. If it fails, it prints the cause and a report to paste into a GitHub issue.
 
-## 3. Server: tanoclo and certificates
+## 3. Server: tanoclo and its certificate
 
-The bridge connects to tanoclo over TLS on port 988 and trusts only a CA of your own. Three parts: pick the server machine, make the certificates for it, install tanoclo there.
+The bridge connects to tanoclo over TLS on port 988. tanoclo gets one self-signed certificate, valid 20 years; the bridge trusts exactly that certificate (step 7). No CA is needed.
 
-**Server machine.** Any Linux machine with Docker on the same network as the bridge, for example this one. Note its IPv4 address on that network (`ip -4 addr`) and keep it fixed, for example with a DHCP reservation in your router: the certificate and the bridge's server record (step 7) both hold it.
+**Server machine.** Any Linux machine with Docker that the bridge can reach on port 988: on the same network, or elsewhere through your router (a port forward, a VPN). Pick the name the bridge will use for it, and keep it fixed:
 
-**Certificates.** Replace `192.168.1.10` with that address. The certificate names the address, so the bridge needs no DNS.
+- an IPv4 address (`ip -4 addr`), fixed with a DHCP reservation in your router; the bridge then needs no DNS, or
+- a host name (at most 63 characters) that the DNS server your router hands out resolves to that machine.
+
+The certificate and the bridge's server record (step 7) both hold this name.
+
+**Certificate.** On the server machine, in its tanoclo checkout (step 0 clones it next to this repo; on another machine, clone the same branch there and adjust the path). Replace `192.168.1.10` with your address or host name:
 
 ```sh
-mkdir -p ~/tanoclo-certs && cd ~/tanoclo-certs
-HOST=192.168.1.10   # the server machine's address
-openssl ecparam -name prime256v1 -genkey -noout -out ca.key
-openssl req -x509 -new -key ca.key -sha256 -days 7300 -subj "/CN=tado bridge CA" \
-    -addext "basicConstraints=critical,CA:true,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" -out ca.pem
-openssl ecparam -name prime256v1 -genkey -noout -out tanoclo_key.pem
-openssl req -new -key tanoclo_key.pem -subj "/CN=$HOST" -out leaf.csr
-printf 'basicConstraints=CA:false\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:%s\n' "$HOST" > leaf.ext
-openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 7300 -sha256 -extfile leaf.ext -out tanoclo_cert.pem
-chmod 600 ca.key tanoclo_key.pem
+HOST=192.168.1.10   # the server machine's address or host name
+mkdir -p ../tanoclo/ws-server/certs && cd ../tanoclo/ws-server/certs
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -sha256 -days 7300 \
+    -subj "/CN=tanoclo $HOST" -addext "subjectAltName=$([[ $HOST =~ ^[0-9.]+$ ]] && echo IP || echo DNS):$HOST" \
+    -addext "basicConstraints=critical,CA:FALSE" -addext "keyUsage=critical,digitalSignature" \
+    -addext "extendedKeyUsage=serverAuth" -keyout tanoclo_key.pem -out tanoclo_cert.pem
+chmod 600 tanoclo_key.pem
+cp tanoclo_cert.pem tadoRootCA.cer
 cd -
 ```
 
-Keep `ca.key` private; `ca.pem` goes into the bridge in step 7.
+`tanoclo_key.pem` is the server's private key: keep it there and nowhere else. tanoclo also refuses to start without `tadoRootCA.cer`, but uses it only to pass a stock bridge through to tado's cloud, which this firmware never does; a copy of the certificate is enough. tanoclo's `.gitignore` keeps these files out of its git.
 
-**tanoclo.** On the server machine, put the files into tanoclo (cloned in step 0) and start it as tanoclo's [Deploy the Backend Server](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support#step-2-deploy-the-backend-server) describes. Skip tanoclo's other steps: they patch the stock firmware and redirect DNS, which this firmware does not need. On Home Assistant, use [tanoclo's app](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support/tanoclo-ws-server/DOCS.md) instead. The certificate files go here:
+**tanoclo.** Start it as tanoclo's [Deploy the Backend Server](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support#step-2-deploy-the-backend-server) describes, with the files above in place of its copy commands. Skip tanoclo's other steps: they patch the stock firmware and redirect DNS, which this firmware does not need. On Home Assistant, use [tanoclo's app](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support/tanoclo-ws-server/DOCS.md) instead.
 
-```sh
-mkdir -p ../tanoclo/ws-server/certs
-cp ~/tanoclo-certs/ca.pem ../tanoclo/ws-server/certs/tadoRootCA.cer
-cp ~/tanoclo-certs/tanoclo_cert.pem ~/tanoclo-certs/tanoclo_key.pem ../tanoclo/ws-server/certs/
-```
+<!-- compose workaround: pending fork check -->
 
 The branch `bridge-pairing-support` is needed until tanoclo merges it: without it, pairing from the server and OTA updates do not work.
 
@@ -153,13 +152,37 @@ Identity record OK. The bridge restarted and uses it.
 
 ## 7. Server record
 
-Tells the bridge where tanoclo is and which CA to trust (step 3). Written like the identity record:
+Tells the bridge where tanoclo is and which certificate to trust. The script fetches tanoclo's certificate over the network, as the bridge will see it, shows it, and after your `y` writes it to the bridge like the identity record. Run it where the path to the server is your own network:
 
 ```sh
-tools/server/provision.sh ~/ib01-backups/server-$(date +%F) --host 192.168.1.10 --ca ~/tanoclo-certs/ca.pem
+tools/server/provision.sh ~/ib01-backups/server-$(date +%F) --host 192.168.1.10 --ca-from-server
 ```
 
-`--host` is the server machine's address of step 3, the one in the certificate; `--port` defaults to 988. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. It logs in with the serial and credential of step 6, like a stock bridge; register it in tanoclo as [tanoclo's README](https://github.com/aavdiere/tanoclo/tree/bridge-pairing-support#-getting-started) describes.
+`--host` is the address or host name of step 3, the one in the certificate; `--port` defaults to 988. Expected:
+
+```
+Fetching the certificate of 192.168.1.10:988...
+192.168.1.10:988 sends 1 certificate:
+  1. CN = tanoclo 192.168.1.10, self-signed, EC P-256
+To trust: this certificate, the only one the server sends.
+  subject:  CN = tanoclo 192.168.1.10
+  issuer:   CN = tanoclo 192.168.1.10 (self-signed)
+  SHA-256:  5F:34:A1:...:72:D5
+  valid to: Dec 14 17:26:22 2046 GMT
+  key:      EC P-256, 420 bytes DER
+  names 192.168.1.10: yes (IP:192.168.1.10)
+  TLS 1.2, ECDHE-ECDSA-AES128-GCM-SHA256, P-256: yes
+To make sure it is your server's, compare the SHA-256 with what the server machine shows:
+  openssl x509 -in tanoclo_cert.pem -noout -fingerprint -sha256   (in tanoclo's ws-server/certs)
+Trust this certificate and write it with 192.168.1.10:988 to the bridge? [y/N] y
+Reading the server record sectors from the bridge... done
+On the bridge now: none
+To write, sector 0x10C000: seq 1: 192.168.1.10:988, CA 420 bytes, CRC-32 ........
+Writing sector 0x10C000 and reading both sectors back... done
+Server record OK. The bridge restarted and uses it.
+```
+
+Nothing touches the bridge before the `y`. If the certificate does not name the address, or tanoclo is not reachable, the script says so and stops. After a new certificate on the server, run it again. With a CA of your own instead, give `--ca <ca.pem>` in place of `--ca-from-server`. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. It logs in with its serial, like a stock bridge, and tanoclo refuses a serial it does not know. So add the bridge in tanoclo first: in the setup portal with "Start Tado Import", or by adding a device with its `IB…` serial to a home in the portal (or `POST /api/homes/<home>/devices` with `{"serialNo":"IB…"}`). If tanoclo's WebSocket whitelist is not empty, add the serial or its home there too.
 
 ## 8. Pair devices
 
