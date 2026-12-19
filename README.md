@@ -35,7 +35,7 @@ What works today (details and evidence: [`docs/status.md`](docs/status.md), [`do
 - A TLS and WebSocket session to tanoclo.
 - Pairing any tado device on the test channel (channel 16), opened by the bridge button or by the server. The window lasts 120 s.
 - Downlinks to devices with CSL wake trains.
-- Polite spectrum access (listen before talk) with an airtime budget of 1 % (a mode with a 1 % duty cycle is a build option).
+- Polite spectrum access (listen before talk, transmit-on and transmit-off limits) with an airtime budget; a mode with a plain 1 % duty cycle is a build option.
 - Frame Pending follow-ups.
 - Zone plane answers and relay.
 - A device list in flash, up to 64 devices.
