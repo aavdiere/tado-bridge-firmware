@@ -244,6 +244,8 @@ Tooling: `tanoclo/patch_ib_firmware/read.sh`, with ST-Link V2 and OpenOCD. Guide
 | 3 | SWCLK | 8 | 37 (PA14) | 2 (SWCLK) |
 | 1, 4, 5, 7, 8, 9 | not connected | 2, 3, 4, 6, 9, 10 | | leave open |
 
+Wiring drawing of the IDC end: [`img/tc2050-idc-stlink.svg`](img/tc2050-idc-stlink.svg). The TC2050 footprint is on the same side of the board as the Ethernet connector (owner, 2026-12-19) [V].
+
 **Not the ARM Cortex 10-pin layout [I]:** SWDIO is on pad 2 as in that layout, but SWCLK is on a pad the ARM layout uses for GND, and 3V3 is on the pad it uses for nRESET. A standard TC2050 to ARM-10 adapter would therefore short SWCLK to ground and put 3V3 on the debugger's reset line. Wire the four signals individually.
 
 **Before powering, with the board unpowered, check by continuity through the cable:** IDC pin 2 to STM32 pin 34, IDC pin 3 to STM32 pin 37, IDC pin 6 to ground (e.g. the Ethernet jack shield), and IDC pin 10 to the 3V3 rail (STM32 pin 24, 36 or 48). Only connect the ST-Link after all four agree.

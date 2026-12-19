@@ -4,7 +4,20 @@ Step-by-step guide for installing the firmware on an IB01 and connecting it to a
 
 ## 1. Hardware access
 
-- The bridge has SWD test points, a 10-pin 1.27 mm cluster that is a Tag-Connect TC2050 legged footprint: pin 1 3V3, pin 5 GND, pin 7 SWDIO, pin 8 SWCLK (`docs/hardware.md:235-237`). The layout is not the ARM Cortex 10-pin one, so wire the four signals individually (`docs/hardware.md:247`) [I].
+- The bridge has SWD test points, a 10-pin 1.27 mm cluster that is a Tag-Connect TC2050 legged footprint, on the same side of the board as the Ethernet connector. Plug the TC2050 in from the Ethernet connector side (owner, 2026-12-19) [V].
+- With a TC2050-IDC cable, wire the IDC end to an ST-Link V2 like this (pad n of the footprint is IDC pin n; `docs/hardware.md:237-245`; this wiring worked on the bench, `docs/hardware.md:271`) [V]:
+
+  ![TC2050-IDC end: IDC 2 SWDIO to ST-Link pin 4, IDC 3 SWCLK to ST-Link pin 2, IDC 6 GND to ST-Link pin 5, IDC 10 3V3 left open](img/tc2050-idc-stlink.svg)
+
+  | IDC pin | Signal | ST-Link V2 pin |
+  | :--- | :--- | :--- |
+  | 2 | SWDIO | 4 (SWDIO) |
+  | 3 | SWCLK | 2 (SWCLK) |
+  | 6 | GND | 5 (GND) |
+  | 10 | 3V3 | leave open: power over USB |
+  | 1, 4, 5, 7, 8, 9 | not connected | |
+
+  The layout is not the ARM Cortex 10-pin one: a TC2050-to-ARM adapter would short SWCLK to ground. Wire the signals individually and check each by continuity before powering (`docs/hardware.md:247-249`).
 - Power the board over USB with the ST-Link's 3V3 wire disconnected. The ST-Link's 3V3 sagged below the ENC28J60's minimum and below the 2.7 V that flash programming needs (`docs/hardware.md:41`, `CLAUDE.md`) [V].
 - Never reconfigure PA13 or PA14 (SWD). There is no NRST on the test points, so use OpenOCD (`tools/flash.sh` does) and never `st-flash --connect-under-reset` (`tools/flash.sh:3-6`).
 - Do not touch the HomeKit chip's I2C bus. HomeKit is out of scope (`CLAUDE.md`).
