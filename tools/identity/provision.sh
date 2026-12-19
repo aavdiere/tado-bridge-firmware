@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# Write the bridge's identity record (#21) over SWD: serial, EUI-64 and the
-# auth/token credential (#59) from the P0 backup of the internal flash, and
-# the original bridge's Ethernet MAC (#39) from a file, into the identity
-# sectors of the external flash, by the firmware's own record rules
-# (src/store.c).
+# Write the bridge's identity record (#21) over SWD: serial, EUI-64, the
+# original Ethernet MAC (#39) and the auth/token credential (#59) from the
+# P0 backup of the internal flash, into the identity sectors of the external
+# flash, by the firmware's own record rules (src/store.c).
 #
-#   tools/identity/provision.sh <workdir> --backup <internal.bin> [--mac-file <file>]
+#   tools/identity/provision.sh <workdir> --backup <internal.bin>
 #   tools/identity/provision.sh <workdir> --serial IB0123456789 --eui64 "00 1b c5 .." [--cred-file <file>] [--mac-file <file>]
 #   --replace right after <workdir>: replace a different valid identity
 #   (refused without it; the identity is meant never to change). Adding a
-#   MAC to a version 1 record of the same serial and EUI-64 needs no
+#   MAC or a credential to a record of the same serial and EUI-64 needs no
 #   --replace; changing or removing one does.
-#   --mac-file: one line, the MAC as 6 bytes in hex (the owner's file
-#   ~/ib01-backups/original-bridge-mac.txt, outside git); with it the record
-#   is version 2, without it version 1 (placeholder MAC in the firmware).
-#   --mac <hex> works too, but puts the MAC in the shell history.
+#   The MAC: with --backup it comes from the backup (configuration page +
+#   0x3a), if that holds a unicast, globally administered MAC; otherwise
+#   the record has none (placeholder MAC in the firmware) and a "note:"
+#   line says so. --mac-file (one line, 6 bytes in hex) after --backup only
+#   fills in a MAC the backup lacks: one that differs from the backup's is
+#   refused. With --serial, --mac-file gives the MAC; without it there is
+#   none. --mac <hex> works too, but puts the MAC in the shell history.
 #   The credential (TLV 0x0007 of the stock login, #59) comes from the
 #   backup with --backup, or from --cred-file (one line, 16 bytes in hex)
 #   with --serial; with it the record is version 3, and the firmware logs in
@@ -47,7 +49,7 @@ OCD=(openocd -f interface/stlink.cfg -f target/stm32f4x.cfg)
 
 die() { echo "provision: $*" >&2; exit 1; }
 
-[[ $# -ge 3 ]] || die "usage: $0 <workdir> [--replace] (--backup <internal.bin> | --serial S --eui64 HEX) [--mac-file FILE]"
+[[ $# -ge 3 ]] || die "usage: $0 <workdir> [--replace] (--backup <internal.bin> | --serial S --eui64 HEX [--cred-file FILE]) [--mac-file FILE]"
 WORK="$1"
 shift
 REPLACE=()

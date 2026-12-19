@@ -7,7 +7,8 @@
  *   identity from-backup <internal.bin>
  *       Prints the serial and EUI-64 of the stock configuration in a backup
  *       of the internal flash (tanoclo/patch_ib_firmware/extract_rf_key.js),
- *       and whether it holds the auth/token credential (#59).
+ *       and whether it holds the Ethernet MAC (#39) and the auth/token
+ *       credential (#59).
  *   identity make <id> <slot_a.bin> <slot_b.bin> <out.bin>
  *       <slot_a.bin>, <slot_b.bin>: the sectors at 0x100000 and 0x101000 as
  *       read from the bridge (4096 bytes each). Prints "sector 0x100000" or
@@ -22,16 +23,25 @@
  *       only if it is valid and holds <id> (MAC and credential included).
  *
  *   <id> is either --backup <internal.bin> (serial, EUI-64 and, if the
- *   backup holds one, the credential) or --serial <S> --eui64 <hex> (8
- *   bytes, stored order, 00 1b c5 first; separators ' ', ':' or '-'),
- *   optionally followed by --cred-file <file> (one line, the credential as
- *   16 bytes in hex; there is no option for it on the command line); then
- *   optionally the Ethernet MAC (#39) as --mac-file <file> (one line, 6
- *   bytes in hex, as in ~/ib01-backups/, so the MAC stays off the command
- *   line) or --mac <hex>. With a credential the record is version 3 (with
- *   or without a MAC), else with a MAC version 2, else version 1 (the
- *   firmware then uses its placeholder MAC and, without a credential, the
- *   auth/key login, src/session.c).
+ *   backup holds them, the Ethernet MAC and the credential) or --serial <S>
+ *   --eui64 <hex> (8 bytes, stored order, 00 1b c5 first; separators ' ',
+ *   ':' or '-'), optionally followed by --cred-file <file> (one line, the
+ *   credential as 16 bytes in hex; there is no option for it on the command
+ *   line); then optionally the Ethernet MAC (#39) as --mac-file <file> (one
+ *   line, 6 bytes in hex, so the MAC stays off the command line) or --mac
+ *   <hex>. With a credential the record is version 3 (with or without a
+ *   MAC), else with a MAC version 2, else version 1 (the firmware then uses
+ *   its placeholder MAC and, without a credential, the auth/key login,
+ *   src/session.c).
+ *
+ *   The MAC from the backup: 6 bytes at the configuration page + 0x3a,
+ *   taken only if not all 0x00 or 0xFF and unicast and globally
+ *   administered (first byte bits 0 and 1 clear); otherwise the record has
+ *   no MAC and a "note:" line says so. With --backup, --mac-file or --mac
+ *   only fills in a MAC the backup does not have: if the backup has one, a
+ *   different MAC given is refused (an equal one is accepted), and no
+ *   option overrides that; to store another MAC, name the identity with
+ *   --serial and --eui64 instead.
  *
  * Device values (serial, EUI-64, MAC, credential) only pass through files
  * and the terminal: keep every file outside git (CLAUDE.md). The MAC and
@@ -172,11 +182,18 @@ static const uint8_t marker[6] = {0x42, 0x49, 0x00, 0x00, 0x54, 0x46};
 #define MARK_OFF   6u
 #define SERIAL_OFF (MARK_OFF + 8u)
 #define EUI_OFF    50u
+#define MAC_OFF    0x3au
 #define CRED_OFF   0x5au
 #define PAGE_NEED  (CRED_OFF + STORE_ID_CRED_LEN)
 _Static_assert(CRED_OFF == EUI_OFF + 0x28u && CRED_OFF == MARK_OFF + 0x54u,
                "the credential's offset as found (docs/design.md #59)");
 _Static_assert(CRED_OFF >= EUI_OFF + 8u, "after the EUI-64");
+/* The Ethernet MAC (#39): 6 bytes in wire order (MAADR1 first) directly
+ * after the EUI-64, found 2026-12-19 at 0x403a in every stock internal dump
+ * of the bench unit, equal to the stock firmware's ENC28J60 MAADR and the
+ * address seen in ARP (docs/design.md "Where the MAC comes from" [V]). */
+_Static_assert(MAC_OFF == EUI_OFF + 8u, "the MAC's offset as found (docs/design.md #39)");
+_Static_assert(MAC_OFF + 6u <= CRED_OFF && MAC_OFF + 6u <= PAGE_NEED, "before the credential");
 
 static bool blank_cred(const uint8_t c[STORE_ID_CRED_LEN]) {
     uint8_t or_all = 0, and_all = 0xFF;
@@ -187,14 +204,46 @@ static bool blank_cred(const uint8_t c[STORE_ID_CRED_LEN]) {
     return or_all == 0x00 || and_all == 0xFF;
 }
 
+/* What the backup holds at page start + MAC_OFF. */
+enum bmac { BMAC_OK, BMAC_BLANK, BMAC_REFUSED };
+
+/* Taken only if it is a unicast, globally administered address (the I/G
+ * and U/L bits, bits 0 and 1 of the first octet, clear): a stock bridge's
+ * MAC is in tado's OUI. All 0x00 or all 0xFF is an empty or erased field. */
+static enum bmac backup_mac(const uint8_t m[6]) {
+    uint8_t or_all = 0, and_all = 0xFF;
+    for (unsigned i = 0; i < 6u; i++) {
+        or_all |= m[i];
+        and_all &= m[i];
+    }
+    if (or_all == 0x00 || and_all == 0xFF) {
+        return BMAC_BLANK;
+    }
+    return (m[0] & 0x03u) == 0 ? BMAC_OK : BMAC_REFUSED;
+}
+
+static enum bmac backup_mac_state; /* of the last from_backup() */
+
+static void note_backup_mac(void) {
+    if (backup_mac_state == BMAC_BLANK) {
+        printf("note: no MAC at the configuration page + 0x3a (blank): a record without one, "
+               "the firmware's placeholder MAC\n");
+    } else if (backup_mac_state == BMAC_REFUSED) {
+        printf("note: the value at the configuration page + 0x3a is no unicast, globally "
+               "administered MAC: not used; a record without one, the firmware's placeholder "
+               "MAC\n");
+    }
+}
+
 static bool from_backup(const char *path, struct store_id *out) {
     size_t   n;
     uint8_t *b = read_file(path, &n);
     if (!b) {
         return false;
     }
-    unsigned found = 0;
-    bool     agree = true;
+    unsigned  found = 0;
+    bool      agree = true;
+    enum bmac state = BMAC_BLANK;
     for (size_t off = MARK_OFF; off + sizeof marker <= n; off++) {
         if (memcmp(b + off, marker, sizeof marker) != 0) {
             continue;
@@ -213,11 +262,18 @@ static bool from_backup(const char *path, struct store_id *out) {
             memcpy(id.cred, b + page + CRED_OFF, STORE_ID_CRED_LEN);
             id.has_cred = true;
         }
+        enum bmac st = backup_mac(b + page + MAC_OFF);
+        if (st == BMAC_OK) {
+            memcpy(id.mac, b + page + MAC_OFF, 6);
+            id.has_mac = true;
+        }
         if (found == 0) {
-            *out = id;
+            *out  = id;
+            state = st;
         } else if (strcmp(out->serial, id.serial) != 0 || memcmp(out->eui64, id.eui64, 8) != 0
                    || out->has_cred != id.has_cred
-                   || memcmp(out->cred, id.cred, STORE_ID_CRED_LEN) != 0) {
+                   || memcmp(out->cred, id.cred, STORE_ID_CRED_LEN) != 0 || state != st
+                   || out->has_mac != id.has_mac || memcmp(out->mac, id.mac, 6) != 0) {
             agree = false;
         }
         memset(&id, 0, sizeof id);
@@ -240,6 +296,7 @@ static bool from_backup(const char *path, struct store_id *out) {
         memset(out, 0, sizeof *out);
         return false;
     }
+    backup_mac_state = state;
     return true;
 }
 
@@ -389,10 +446,14 @@ static void print_id(const char *what, const struct store_id *id) {
 /* <id>: --backup FILE | --serial S --eui64 HEX [--cred-file FILE], then
  * optionally --mac-file FILE | --mac HEX. Returns the next argv index. */
 static int parse_id(int argc, char **argv, int i, struct store_id *id) {
+    bool    from_bak = false;
+    uint8_t bak_mac[6] = {0};
     if (i + 1 < argc && strcmp(argv[i], "--backup") == 0) {
         if (!from_backup(argv[i + 1], id)) {
             return -1;
         }
+        from_bak = true;
+        memcpy(bak_mac, id->mac, 6);
         i += 2;
     } else if (i + 3 < argc && strcmp(argv[i], "--serial") == 0
                && strcmp(argv[i + 2], "--eui64") == 0) {
@@ -427,8 +488,9 @@ static int parse_id(int argc, char **argv, int i, struct store_id *id) {
         return -1;
     }
     if (i + 1 < argc && (strcmp(argv[i], "--mac-file") == 0 || strcmp(argv[i], "--mac") == 0)) {
-        bool ok = strcmp(argv[i], "--mac") == 0 ? parse_hex(argv[i + 1], id->mac, 6)
-                                                : mac_from_file(argv[i + 1], id->mac);
+        bool had_mac = id->has_mac; /* from the backup */
+        bool ok      = strcmp(argv[i], "--mac") == 0 ? parse_hex(argv[i + 1], id->mac, 6)
+                                                     : mac_from_file(argv[i + 1], id->mac);
         if (!ok) {
             if (strcmp(argv[i], "--mac") == 0) {
                 fprintf(stderr, "identity: MAC must be 6 bytes in hex\n");
@@ -442,8 +504,20 @@ static int parse_id(int argc, char **argv, int i, struct store_id *id) {
                     "and not all zero\n");
             return -1;
         }
+        /* The backup's own MAC wins: a different one is refused (values not
+         * printed). Another MAC for this identity needs --serial/--eui64. */
+        if (had_mac && memcmp(bak_mac, id->mac, 6) != 0) {
+            fprintf(stderr,
+                    "identity: refused: the MAC given differs from the one in the backup "
+                    "(configuration page + 0x3a); drop the option to use the backup's, or "
+                    "name the identity with --serial and --eui64 to use another\n");
+            return -1;
+        }
         i += 2;
+    } else if (from_bak) {
+        note_backup_mac();
     }
+    memset(bak_mac, 0, sizeof bak_mac);
     return i;
 }
 
@@ -497,6 +571,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         print_id("backup:", &want);
+        note_backup_mac();
         if (!want.has_cred) {
             printf("note: no credential at the configuration page + 0x5a (blank): a record "
                    "without one, the auth/key login\n");
