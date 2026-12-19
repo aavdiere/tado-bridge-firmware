@@ -6,7 +6,7 @@ When a version is tagged, its section below becomes the release notes on GitHub.
 
 ## [Unreleased]
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-19
 
 First public release. Experimental: verified on one bench bridge only, on a test network of its own. Keep a way to control the heating by hand.
 
