@@ -28,7 +28,7 @@ ok() { checks=$((checks + 1)); }
 bad() { checks=$((checks + 1)); fails=$((fails + 1)); echo "FAIL test_config_isolation: $*"; }
 
 obj() {
-    "$CC" -std=c11 -O1 -c -I"$ROOT/src" -I"$ROOT/src/boot" -I"$ROOT/tests/host" \
+    "$CC" -std=c11 -O1 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -c -I"$ROOT/src" -I"$ROOT/src/boot" -I"$ROOT/tests/host" \
         -I"$ROOT/vendor/mbedtls/include" -DMBEDTLS_CONFIG_FILE='"mbedtls_host_config.h"' \
         -DRADIO_TX_ALLOWED=1 -DRADIO_NET_CHANNEL=16 -DRADIO_ALLOW_CH26=0 \
         "$ROOT/src/$1.c" -o "$T/$1.o"
