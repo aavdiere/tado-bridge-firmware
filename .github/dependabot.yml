@@ -1,11 +1,10 @@
 version: 2
+# CI actions only. The vendor/ submodules stay pinned to released versions:
+# a library update changes the firmware image and needs a review and a
+# bench run, so it is done by hand (security advisories still arrive as
+# GitHub alerts).
 updates:
   - package-ecosystem: github-actions
-    directory: "/"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-  - package-ecosystem: gitsubmodule
     directory: "/"
     schedule:
       interval: weekly
