@@ -25,3 +25,11 @@ This project is heavily AI-assisted. `CLAUDE.md` and `.claude/agents/` describe 
 ## Licence
 
 By contributing you agree that your contribution is licensed under the MIT licence of this project ([`LICENSE`](LICENSE)).
+
+## Making a release (maintainers)
+
+1. Note each notable change under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md) as it lands.
+2. To release, rename that section to the version and date, for example `## [0.2.0] - 2027-01-15`, add a new empty `## [Unreleased]` above it and the compare link at the bottom, and commit on `main`.
+3. Tag that commit and push the tag: `git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0`. Release tags cannot be moved or deleted afterwards; a fix becomes a new patch version.
+4. CI builds the clean image from the tag and creates a draft GitHub release whose notes are that `CHANGELOG.md` section. It refuses a tag without a dated section.
+5. Check the draft's binary (review and bench run), then publish the draft on GitHub.
