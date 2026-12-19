@@ -83,6 +83,10 @@ In short: back up the stock firmware, build, flash the bootloader and the applic
 
 Build with `make` (see [`docs/build.md`](docs/build.md)) and run the host tests with `make test`. Clone with `git clone --recursive`.
 
+Contributing rules: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+Security reports: [`SECURITY.md`](SECURITY.md).
+
 **Never commit firmware.** A dump of a real bridge holds its network key. Firmware images, flash dumps, captures and keys must never enter this repository. `.gitignore`, `tools/check-no-firmware.sh` and the `no-firmware` GitHub Action enforce it. Enable the pre-commit hook once per clone with `git config core.hooksPath .githooks`, and never bypass it with `git add -f` or `--no-verify`.
 
 **Working with Claude Code.** `CLAUDE.md` gives the project rules, and `.claude/agents/` defines subagents with a fixed model and effort for each kind of task. Mapping per stage: [`docs/prototype-plan.md`](docs/prototype-plan.md#subagents-per-stage).

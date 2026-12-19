@@ -1,0 +1,44 @@
+name: Bug report
+description: Something does not work as expected
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never attach flash dumps, captures or network keys.** Remove keys from any log lines before you paste them. Vulnerabilities go through the private report on the Security tab.
+  - type: input
+    id: build
+    attributes:
+      label: Firmware build id
+      description: "From the RTT banner line: tado-bridge: build ..."
+    validations:
+      required: true
+  - type: input
+    id: sha256
+    attributes:
+      label: Image SHA-256
+  - type: input
+    id: server
+    attributes:
+      label: Server
+      description: tanoclo version or branch
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: textarea
+    id: log
+    attributes:
+      label: Relevant RTT log lines
+      description: Remove keys first.
+      render: text
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware notes
+      description: Bridge revision, power, cabling, devices paired.
