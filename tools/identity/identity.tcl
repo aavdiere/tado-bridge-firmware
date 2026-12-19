@@ -1,16 +1,19 @@
-# Identity record sectors over SWD (#21): read both, or write one, through
-# tanoclo's SRAM stub for the MX25R1635F (tanoclo/patch_ib_firmware/
-# spi_stub.c, the stub the P0 backup was read with). Run by
-# tools/identity/provision.sh, which checks the stub's symbols first; not
-# meant to be run by hand.
+# Identity record sectors over SWD (#21), and the server record's (#93):
+# read both, or write one, through tanoclo's SRAM stub for the MX25R1635F
+# (tanoclo/patch_ib_firmware/spi_stub.c, the stub the P0 backup was read
+# with). Run by tools/identity/provision.sh and tools/server/provision.sh,
+# which check the stub's symbols first; not meant to be run by hand.
 #
 #   openocd -f interface/stlink.cfg -f target/stm32f4x.cfg \
 #     -c "set ID_STUB_DIR <dir>; set ID_MODE read; set ID_DIR <dir>" \
 #     -f tools/identity/identity.tcl
 #   ... -c "set ID_MODE write; set ID_ADDR 0x101000; set ID_FILE <file>" ...
+#   ID_RECORD server (default identity) selects the server record's sectors.
 #
-# Guards: only the two identity sectors 0x100000 and 0x101000 are ever
-# written (docs/design.md "Layout (external flash)"), one whole 4 KB sector
+# Guards: only the two sectors of the record named by ID_RECORD are ever
+# written: the identity's 0x100000 and 0x101000, or the server record's
+# 0x10C000 and 0x10D000 (docs/design.md "Layout (external flash)"), both
+# pairs fixed here, never taken from the caller; one whole 4 KB sector
 # per run; the stub erases it, programs all 16 pages and compares each page
 # with the buffer (spi_stub.c mx25_write_sector_full_verify). No option
 # byte, no internal flash, no other sector. PA13/PA14 (SWD) are never
@@ -28,9 +31,20 @@ set STUB_ELF "$ID_STUB_DIR/spi_stub.elf"
 source "$ID_STUB_DIR/spi_stub_addrs.tcl"
 
 set SECTOR    0x1000
-set ID_SLOT_A 0x100000
-set ID_SLOT_B 0x101000
 set MAX_TRIES 16
+if {![info exists ID_RECORD]} {
+    set ID_RECORD identity
+}
+if {$ID_RECORD eq "identity"} {
+    set ID_SLOT_A 0x100000
+    set ID_SLOT_B 0x101000
+} elseif {$ID_RECORD eq "server"} {
+    set ID_SLOT_A 0x10C000
+    set ID_SLOT_B 0x10D000
+} else {
+    puts "identity.tcl: ID_RECORD must be identity or server"
+    shutdown error
+}
 
 # The stub's status block g_out: A5 5A then the status, 0x11 read done,
 # 0x22 write done, 0xEE JEDEC ID wrong, 0xEF bad parameters, 0xE1/0xE2
@@ -131,10 +145,10 @@ if {$ID_MODE eq "read"} {
     if {![read_sector $ID_SLOT_A "$ID_DIR/slot_a.bin"] || ![read_sector $ID_SLOT_B "$ID_DIR/slot_b.bin"]} {
         shutdown error
     }
-    puts "identity.tcl: read 0x100000 and 0x101000"
+    puts [format "identity.tcl: read 0x%06X and 0x%06X" $ID_SLOT_A $ID_SLOT_B]
 } elseif {$ID_MODE eq "write"} {
     if {$ID_ADDR != $ID_SLOT_A && $ID_ADDR != $ID_SLOT_B} {
-        puts [format "identity.tcl: refused: 0x%06X is not an identity sector" $ID_ADDR]
+        puts [format "identity.tcl: refused: 0x%06X is not a sector of the %s record" $ID_ADDR $ID_RECORD]
         shutdown error
     }
     if {[file size $ID_FILE] != $SECTOR} {

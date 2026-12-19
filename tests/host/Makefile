@@ -274,18 +274,25 @@ all: run
 # The identity provisioning tool (#21), built as tools/identity/ builds it,
 # run against made-up values by test_identity_tool.sh.
 IDENTITY_TOOL := $(ROOT)/build/host-tools/identity
-run: $(addprefix $(OUT)/,$(TESTS)) identity-tool
+# The server record provisioning tool (#93), built as tools/server/ builds
+# it, run against made-up values by test_server_tool.sh.
+SERVER_TOOL := $(ROOT)/build/host-tools/server-record
+
+run: $(addprefix $(OUT)/,$(TESTS)) identity-tool server-tool
 	@fail=0; for t in $(addprefix $(OUT)/,$(TESTS)); do $$t || fail=1; done; \
 	./test_identity_tool.sh $(IDENTITY_TOOL) $(OUT)/identity-tool || fail=1; \
+	./test_server_tool.sh $(SERVER_TOOL) $(OUT)/server-tool || fail=1; \
 	./test_upload_tool.sh $(OUT)/test_fwupd $(OUT)/upload-tool || fail=1; \
 	./test_channel_build.sh $(OUT)/channel-build || fail=1; \
 	./test_config_isolation.sh $(OUT)/config-isolation || fail=1; \
 	./test_server_mode.sh $(OUT)/server-mode || fail=1; \
 	if [ $$fail = 0 ]; then echo "host tests: all passed"; else echo "host tests: FAILED"; exit 1; fi
 
-.PHONY: identity-tool
+.PHONY: identity-tool server-tool
 identity-tool:
 	$(MAKE) -C $(ROOT)/tools/identity --no-print-directory
+server-tool:
+	$(MAKE) -C $(ROOT)/tools/server --no-print-directory
 
 $(OUT):
 	mkdir -p $@

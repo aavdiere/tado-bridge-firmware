@@ -78,7 +78,7 @@ LINKER_SCRIPT	:= cmake/$(DEVICE_LC).ld
 DEVICE_STAMP	:= $(BUILD_DIR)/.device-$(DEVICE_LC)-$(BUILD_TYPE)-tx$(RADIO_TX_ALLOWED)-ch$(RADIO_NET_CHANNEL)-psa$(RADIO_PSA)-fp$(RADIO_FP_COALESCE)-v$(FW_VERSION)-$(SERVER_MODE)$(CA_TAG)
 OPENCM3_LIB		:= vendor/libopencm3/lib/libopencm3_$(FAMILY).a
 
-.PHONY: all format build cmake clean flash rtt size test identity-tool
+.PHONY: all format build cmake clean flash rtt size test identity-tool server-tool
 
 all: build
 build: $(FIRMWARE)
@@ -134,6 +134,10 @@ test:
 # Host tool that builds the identity record (#21): tools/identity/provision.sh.
 identity-tool:
 	$(MAKE) -C tools/identity --no-print-directory
+
+# Host tool that builds the server record (#93): tools/server/provision.sh.
+server-tool:
+	$(MAKE) -C tools/server --no-print-directory
 
 size: $(FIRMWARE)
 	arm-none-eabi-size $(BOOTLOADER) $(FIRMWARE)
