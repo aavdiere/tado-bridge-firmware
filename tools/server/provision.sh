@@ -37,7 +37,8 @@
 # before writing; write that one sector (the stub erases, programs and
 # verifies every page); read both sectors again and check that the record
 # loads as the firmware loads it, that the written sector reads back as
-# built and that the other one did not change; reset the bridge.
+# built and that the other one did not change. Every exit after the first
+# OpenOCD call ends with reset run (--show and refusals included).
 #
 # Bench rules (docs/test-bench.md): USB power, ST-Link 3V3 wire off; OpenOCD
 # only (no NRST, no connect-under-reset); no option bytes. Writes only
@@ -119,7 +120,22 @@ done
 # below it (#21).
 [[ -n $(sym _end) && $(( $(sym _end) )) -le $(( 0x20010000 )) ]] || die "spi_stub.elf reaches into OpenOCD's work area at 0x20010000"
 
-ocd() { "${OCD[@]}" -c "set ID_STUB_DIR {$STUB_DIR}; set ID_RECORD server" "$@" -f "$REPO/tools/identity/identity.tcl"; }
+# Every OpenOCD call here leaves the CPU halted (identity.tcl does reset halt
+# and halts after the stub). Once one has run, every way out (done, nothing to
+# do, a refusal, a failed check, ^C) ends with reset run, so the bridge is not
+# left stopped (#93). A failure of that reset itself is only reported.
+HALTED=0
+resume_bridge() {
+    local rc=$?
+    trap - EXIT
+    if [[ $HALTED == 1 ]]; then
+        echo "provision: resetting the bridge"
+        "${OCD[@]}" -c "init; reset run; shutdown" || echo "provision: reset run failed: reset or power-cycle the bridge" >&2
+    fi
+    exit $rc
+}
+trap resume_bridge EXIT
+ocd() { HALTED=1; "${OCD[@]}" -c "set ID_STUB_DIR {$STUB_DIR}; set ID_RECORD server" "$@" -f "$REPO/tools/identity/identity.tcl"; }
 
 echo "provision: reading the server record sectors"
 rm -rf "$WORK/before" "$WORK/after"
@@ -157,8 +173,7 @@ if [[ $MODE == erase ]]; then
         || die "the sectors do not read back blank"
     shown="$("$TOOL" show "$WORK/after/slot_a.bin" "$WORK/after/slot_b.bin")"
     [[ $shown == "record none"* ]] || die "read-back is not 'record none'"
-    echo "provision: erased; resetting the bridge"
-    "${OCD[@]}" -c "init; reset run; shutdown"
+    echo "provision: erased"
     exit 0
 fi
 
@@ -189,5 +204,4 @@ if [[ $ADDR == "$SLOT_A" ]]; then other=slot_b.bin; mine=slot_a.bin; else other=
 cmp -s "$WORK/before/$other" "$WORK/after/$other" || die "the other slot changed"
 cmp -s "$OUT" "$WORK/after/$mine" || die "the written sector does not read back as built"
 
-echo "provision: done; resetting the bridge"
-"${OCD[@]}" -c "init; reset run; shutdown"
+echo "provision: done"
