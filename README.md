@@ -1,4 +1,4 @@
-# tado-bridge-firmware
+# Tado Bridge Firmware
 
 Replacement firmware for the tado Internet Bridge (IB01). The bridge talks to a self-hosted [tanoclo](https://github.com/tanoclo/tanoclo) server instead of the tado cloud, and relays between that server and your tado devices over 868 MHz. An optional build mode talks to tado's cloud directly (see [`docs/design.md`](docs/design.md), "Server mode").
 
