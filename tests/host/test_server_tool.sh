@@ -125,7 +125,11 @@ expect '! "$TOOL" show "$T/a.img" "$T/s.img" >/dev/null 2>&1'
 # --- provision.sh's checks before the bridge --------------------------------------
 # Run with no SPI stub: an accepted CA gets as far as "no SPI stub"; a
 # refused one stops earlier, with its reason.
-W="$T/work"
+# The work folder must lie outside any git repository (provision.sh refuses
+# one, and $T is inside the work tree): a scratch folder from mktemp.
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+W="$SCRATCH/work"
 prov() { TANOCLO_PATCH="$T/nostub" SERVER_TOOL="$TOOL" "$PROV" "$W" "$@" 2>&1 || true; }
 mkdir -p "$T/nostub"
 out="$(prov --host tanoclo.example.org --ca "$T/ca.pem")"
