@@ -302,6 +302,13 @@ Larger than the 64-byte buffer of the small records, so it is read and written i
 
 **Tado mode [I]:** unchanged. It never reads the record (`server: tado mode: ... server record not read`): host and port stay `ingress.tado.com:443`, the CA tado's pinned root (`cmake/CMakeLists.txt`).
 
+**No mode field (owner decision 2026-12-19):** the record holds only host, port and CA; `SERVER_MODE` (tado or tanoclo) stays a build-time option, with no runtime switch.
+
+**Reviewer lows (#93, 2026-12-19) [I]:**
+
+- L2: a single failed SPI read of the record at boot gives BAD, and the bridge stays offline until the next reboot (fails closed, no retry).
+- L3: the provisioning stub erases the sector and programs the pages in order, page 0 (with the magic) first, so "magic programmed last" does not hold on the chip. Safety comes from the CRC over the whole record: a cut write is never accepted. The comment in `src/store.c` describes the order of `srv_program()`, not the stub's.
+
 **Log, not secrets:** host, port, CA length and the CA's subject are logged; nothing in the record is secret (the CA is a public certificate).
 
 **Provisioning (`tools/server/provision.sh`) [I]:** SWD only, with the same stub and guards as the identity (#21): build `server-record` (plain gcc, linked with `src/store.c`); convert the CA to DER with openssl and check it (one certificate, no private key, EC P-256; a note if not CA:TRUE; prints subject, SHA-256 fingerprint and expiry); check tanoclo's SPI stub against its address file; read both sectors, each until two reads agree; build the new sector (the record written into the older or invalid slot, the rest `0xFF`), or stop with "nothing written" if the newest record already holds exactly this server; ask; write that one 4 KB sector (the stub erases, programs all 16 pages and compares each page); read both sectors again and check that the record loads as the firmware loads it, that the written sector reads back as built and that the other sector did not change; reset. `--show` prints what the firmware would find. `--erase` blanks both sectors, the older first and the newest last, so a cut erase leaves the newest record, never an older one; the firmware then uses the build values. `identity.tcl` takes `ID_RECORD server` and then writes only `0x10C000` or `0x10D000`; both sector pairs are fixed in the script, never taken from the caller.

@@ -69,7 +69,7 @@ The server record tells the bridge where tanoclo is and which certificate to tru
 tools/server/provision.sh <workdir> --host H [--port 988] --ca ca.pem
 ```
 
-This tool is added in #93 and may not be in your checkout yet [I]. Also `--show` (print the record) and `--erase`. Limits [I, from the task of #93]:
+This tool is added in #93 and may not be in your checkout yet [I]. Also `--show` (print the record) and `--erase`. Limits (built in #93, `docs/design.md`, "Server record (#93)"):
 
 - The CA is one P-256 certificate, DER or PEM, at most 1536 bytes.
 - The host is at most 63 characters, a name or an address.
@@ -85,7 +85,7 @@ Without a server record the image uses the build-time server of `docs/build.md` 
 
 ## 8. Pair devices
 
-- Open a pairing window with either: hold the bridge button for 1 s, or send `POST /api/devices/<bridge>/pair` with `{"enabled":true}` to tanoclo. The window lasts 120 s and is logged.
+- Open a pairing window with either: hold the bridge button for 1 s (`PAIR_HOLD_MS` 1000, `src/app.c:53`) [D], or send `POST /api/devices/<bridge>/pair` with `{"enabled":true}` to tanoclo. The window lasts 120 s and is logged.
 - The bridge answers any tado device's Beacon Request in the window, on the test channel only.
 - Re-pair every device. The stock network is not imported. A device that was on another network needs a factory reset first, as in the tado instructions for the device [I].
 - The bridge keeps the device list in flash (up to 64). The factory reset button erases network, counters and device list but keeps the identity; the devices must be paired again (`docs/design.md:85`).
