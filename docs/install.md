@@ -18,7 +18,9 @@ Step-by-step guide for installing the firmware on an IB01 and connecting it to a
   | 1, 4, 5, 7, 8, 9 | not connected | |
 
   The layout is not the ARM Cortex 10-pin one: a TC2050-to-ARM adapter would short SWCLK to ground. Wire the signals individually and check each by continuity before powering (`docs/hardware.md:247-249`).
-- Power the board over USB with the ST-Link's 3V3 wire disconnected. The ST-Link's 3V3 sagged below the ENC28J60's minimum and below the 2.7 V that flash programming needs (`docs/hardware.md:41`, `CLAUDE.md`) [V].
+- **Power the board from its 5 V USB connection, with the ST-Link's 3V3 wire (IDC 10) left unconnected.** Never feed it from both at once.
+
+  > **Why not the ST-Link's 3V3?** Under load (Ethernet on, radio transmitting) the ST-Link's 3V3 sags to about 2.8-2.9 V at the chip, while the ENC28J60 Ethernet chip needs 3.10-3.60 V. On 2026-12-19 the bench bridge still reached its server on all 6 boots from the ST-Link 3V3, but one boot spent its first minute re-initialising the Ethernet chip, and register reads at 12 MHz failed 5 of 40 times. On 2026-11-16 one boot failed outright. On USB the rail is 3.28 V and every boot is clean. Flash programming also needs at least 2.7 V, which the sagging rail does not leave a margin for (`docs/hardware.md`, "ST-Link 3V3 as supply") [V].
 - Never reconfigure PA13 or PA14 (SWD). There is no NRST on the test points, so use OpenOCD (`tools/flash.sh` does) and never `st-flash --connect-under-reset` (`tools/flash.sh:3-6`).
 - Do not touch the HomeKit chip's I2C bus. HomeKit is out of scope (`CLAUDE.md`).
 

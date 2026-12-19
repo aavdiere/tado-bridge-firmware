@@ -68,7 +68,7 @@ In short: back up the stock firmware, build, flash the bootloader and the applic
 - **Back up first.** Keep the full dump of the stock internal and external flash. Without it you cannot go back. The dump holds your bridge's network key and identity: never commit it, and keep it outside any git repository, for example in `~/ib01-backups/`.
 - **Radio rules.** 868 MHz is a short-range-device band with regional rules. By default the firmware enforces channel 16, away from the channel stock tado uses, and a duty-cycle and airtime budget. You are responsible for following the rules where you live.
 - **No warranty.** Flashing can brick the bridge, and recovery needs SWD access.
-- **Power.** Power the board over USB with the ST-Link's 3V3 wire disconnected. Never feed it from two sources at once. Do not reconfigure PA13 or PA14 (SWD).
+- **Power.** Power the board from its 5 V USB connection with the ST-Link's 3V3 wire disconnected: the ST-Link's 3V3 sags below what the Ethernet chip needs ([`docs/install.md`](docs/install.md), step 1). Never feed it from two sources at once. Do not reconfigure PA13 or PA14 (SWD).
 
 ## Documentation
 
