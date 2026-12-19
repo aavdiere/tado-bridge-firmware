@@ -16,7 +16,8 @@ set(MBEDTLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/mbedtls")
 
 # Server mode (P8.1 stage 1, #45; docs/direct-cloud-plan.md, owner decision:
 # a build option, no storage format change): `tanoclo` (default), the
-# self-hosted server at NET_SERVER_HOST:NET_SERVER_PORT below, or `tado`,
+# self-hosted server (since #93 from the server record in flash, with
+# NET_SERVER_HOST:NET_SERVER_PORT below as the fallback), or `tado`,
 # tado's cloud directly: wss://ingress.tado.com:443/hw/v2, values confirmed
 # by stage 0 (direct-cloud-plan.md, "Stage 0 result, rerun with the stock
 # login"). A tado build needs tado's root CA as SERVER_CA_PEM, checked
@@ -34,10 +35,13 @@ else()
 endif()
 
 # Server host name or address the firmware resolves and connects to
-# (docs/server-api.md "Transport"). The bench server is 10.42.0.1
+# (docs/server-api.md "Transport") when the external flash holds no server
+# record (#93, src/server_cfg.h; tools/server/provision.sh writes one): a
+# fallback for bench builds, as is SERVER_CA_PEM below. A valid record
+# replaces host, port and CA. The bench server is 10.42.0.1
 # (docs/test-bench.md "Bench network"). The server certificate must carry
 # this name or address in its subjectAltName (src/tls.c). Fixed in tado
-# mode (below).
+# mode (below), which never reads the record.
 set(NET_SERVER_HOST "10.42.0.1" CACHE STRING "tanoclo server host name or IPv4 address")
 # tanoclo's TLS WebSocket port (tanoclo/ws-server/lib/config.js:47)
 set(NET_SERVER_PORT 988 CACHE STRING "tanoclo WebSocket TLS port")
@@ -56,7 +60,7 @@ if(SERVER_MODE_TADO_DEF)
     set(NET_SERVER_PORT 443)
     message("Server: tado cloud directly, wss://${NET_SERVER_HOST}:${NET_SERVER_PORT}/hw/v2 (SERVER_MODE=tado)")
 else()
-    message("Server: tanoclo, ${NET_SERVER_HOST}:${NET_SERVER_PORT} (SERVER_MODE=tanoclo)")
+    message("Server: tanoclo, from the server record in flash; without one ${NET_SERVER_HOST}:${NET_SERVER_PORT} (SERVER_MODE=tanoclo)")
 endif()
 # The image descriptor's fw_version (src/image_desc.c, #24): informational,
 # carried into the update slot header and shown by tools/update/upload.py;
@@ -201,7 +205,9 @@ endif()
 
 ################################################################################
 # Provisioning (#15): the trust anchor for the server certificate and the
-# pairing target. Device values must not enter git (CLAUDE.md), so they
+# pairing target. Since #93 the tanoclo trust anchor is the server record's
+# CA (tools/server/provision.sh); SERVER_CA_PEM is used only when the flash
+# holds no record (bench builds), and the release image has none. Device values must not enter git (CLAUDE.md), so they
 # come from config/local.cmake, which is gitignored; template:
 # config/local.cmake.example. Written to <build>/generated/provision.h.
 # The bridge's serial and EUI-64 are no longer build values: since #21 they
@@ -221,7 +227,7 @@ if(EXISTS ${LOCAL_CONFIG})
     include(${LOCAL_CONFIG})
     message("Provisioning: config/local.cmake")
 else()
-    message("Provisioning: no config/local.cmake; the firmware will not connect to the server")
+    message("Provisioning: no config/local.cmake; the firmware connects only with a server record in flash (tools/server/provision.sh)")
 endif()
 if(ca_from_cli)
     set(SERVER_CA_PEM "${ca_cli}")
@@ -458,6 +464,7 @@ add_executable(${BINARY}
     ../src/store.c
     ../src/store_port.c
     ../src/identity.c
+    ../src/server_cfg.c
     ../src/etag.c
     ../src/devlist.c
     ../src/network.c

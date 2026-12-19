@@ -15,6 +15,7 @@
 #include "log.h"
 #include "minute_slots.h"
 #include "rng.h"
+#include "server_cfg.h"
 #include "session.h"
 #include "watchdog.h"
 
@@ -36,13 +37,10 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The server's host name or address (docs/server-api.md "Transport": a build
- * or config value). The bench server is 10.42.0.1 (docs/test-bench.md "Bench
- * network"); an address literal resolves without a query. Set with
- * `cmake -DNET_SERVER_HOST=...`. src/session.c connects to it. */
-#ifndef NET_SERVER_HOST
-#error "NET_SERVER_HOST not defined (cmake/CMakeLists.txt)"
-#endif
+/* The server's host name or address comes from src/server_cfg.h (#93): the
+ * server record in flash, or the build value NET_SERVER_HOST without one.
+ * An address literal resolves without a query. src/session.c connects to
+ * it. */
 #define NET_HOSTNAME "tado-bridge" /* DHCP option 12 */
 
 #define NOTE_INT   (1u << 0)
@@ -146,9 +144,11 @@ static const char *mac_str(char *b, size_t sz, const uint8_t *m) {
  * check-in, then take the record's MAC or the placeholder, once. The radio
  * task publishes the verdict right after flash_boot() (src/radio_flash.c), and a
  * radio task that never gets there misses its own watchdog check-in.
- * store_id_valid() has checked the MAC: unicast, not all zero. */
+ * store_id_valid() has checked the MAC: unicast, not all zero. The server
+ * record's verdict (#93) comes just before the identity's; waiting for it
+ * too keeps every later server_cfg_host() on the final value. */
 static void mac_choose(void) {
-    while (identity_state() == IDENTITY_PENDING) {
+    while (identity_state() == IDENTITY_PENDING || server_cfg_src() == SERVER_CFG_PENDING) {
         idle_ms(POLL_MS);
     }
     const struct store_id *id = identity();
@@ -350,15 +350,15 @@ static void dns_found(const char *name, const ip_addr_t *addr, void *arg) {
 
 static void dns_start(void) {
     dns_t0    = xTaskGetTickCount();
-    err_t err = dns_gethostbyname(NET_SERVER_HOST, &server_ip, dns_found, NULL);
+    err_t err = dns_gethostbyname(server_cfg_host(), &server_ip, dns_found, NULL);
     if (err == ERR_OK) {
         dns_state = DNS_DONE; /* an address literal, or still cached */
-        LOG("dns: %s is %s (no query needed)", NET_SERVER_HOST, ipaddr_ntoa(&server_ip));
+        LOG("dns: %s is %s (no query needed)", server_cfg_host(), ipaddr_ntoa(&server_ip));
     } else if (err == ERR_INPROGRESS) {
         dns_state = DNS_PENDING;
     } else {
         LOG("dns: lookup of %s not started (err %d); retrying in %u s",
-            NET_SERVER_HOST,
+            server_cfg_host(),
             (int)err,
             RETRY_PERIOD_MS / 1000u);
         dns_state    = DNS_IDLE;
@@ -457,7 +457,7 @@ static void minute_step(unsigned step) {
         if (dns_state == DNS_DONE) {
             ipaddr_ntoa_r(&server_ip, srv, sizeof srv);
         }
-        LOG("ip: 60 s: address %s, server %s is %s", ip, NET_SERVER_HOST, srv);
+        LOG("ip: 60 s: address %s, server %s is %s", ip, server_cfg_host(), srv);
     } else {
         session_log_minute();
     }
@@ -486,7 +486,7 @@ void net_task_run(void) {
     if (dhcp_start(&eth) != ERR_OK) { /* waits for link up */
         fw_panic("dhcp_start", __FILE__, __LINE__);
     }
-    LOG("ip: lwIP %s, DHCP as %s, server %s", LWIP_VERSION_STRING, NET_HOSTNAME, NET_SERVER_HOST);
+    LOG("ip: lwIP %s, DHCP as %s, server %s", LWIP_VERSION_STRING, NET_HOSTNAME, server_cfg_host());
 
     bring_up();
 

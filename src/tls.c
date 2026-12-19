@@ -13,6 +13,7 @@
 #include "log.h"
 #include "provision.h"
 #include "rng.h"
+#include "server_cfg.h"
 #include "server_mode.h"
 #include "timebase.h"
 #if SERVER_MODE_TADO
@@ -242,22 +243,46 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
 }
 
 /* --- API ------------------------------------------------------------------- */
-bool tls_setup(void) {
-#ifndef PROVISION_CA_PEM
-    LOG("tls: no trust anchor built in (SERVER_CA_PEM in config/local.cmake, docs/build.md P4)");
-    return false;
-#else
-    static const char pem[] = PROVISION_CA_PEM;
+/* The trust anchor (#93, src/server_cfg.h): the server record's CA (one
+ * certificate in DER) if there is a valid record, else the PEM built in
+ * (SERVER_CA_PEM; in tado mode tado's pinned root), else none. Never both:
+ * with a record a CA built in is not used. */
+static int ca_parse(const char **from) {
     mbedtls_x509_crt_init(&ca);
+    const uint8_t *der;
+    size_t         der_len;
+    if (server_cfg_ca_der(&der, &der_len)) {
+        *from = "server record";
+        /* Copies the certificate (x509_crt.h mbedtls_x509_crt_parse_der()). */
+        return mbedtls_x509_crt_parse_der(&ca, der, der_len);
+    }
+#ifdef PROVISION_CA_PEM
+    static const char pem[] = PROVISION_CA_PEM;
+    *from                   = "built in";
     /* PEM input must include the terminating NUL (x509_crt.h). */
-    int ret = mbedtls_x509_crt_parse(&ca, (const unsigned char *)pem, sizeof pem);
+    return mbedtls_x509_crt_parse(&ca, (const unsigned char *)pem, sizeof pem);
+#else
+    *from = NULL;
+    return 0;
+#endif
+}
+
+bool tls_setup(void) {
+    const char *from = NULL;
+    int         ret  = ca_parse(&from);
+    if (from == NULL) {
+        LOG("tls: no trust anchor: no server record (tools/server/provision.sh) and none built in "
+            "(SERVER_CA_PEM in config/local.cmake, docs/build.md P4)");
+        return false;
+    }
     if (ret != 0) {
-        LOG("tls: trust anchor does not parse (-0x%04x)", (unsigned)-ret);
+        LOG("tls: trust anchor (%s) does not parse (-0x%04x)", from, (unsigned)-ret);
         return false;
     }
     char subject[96];
     mbedtls_x509_dn_gets(subject, sizeof subject, &ca.subject);
-    LOG("tls: trust anchor %s, P-256 %s",
+    LOG("tls: trust anchor (%s) %s, P-256 %s",
+        from,
         subject,
         mbedtls_pk_can_do(&ca.pk, MBEDTLS_PK_ECKEY) ? "yes" : "NO");
 
@@ -289,7 +314,6 @@ bool tls_setup(void) {
 #endif
     configured = true;
     return true;
-#endif
 }
 
 bool tls_open(const ip_addr_t *ip, uint16_t port, const char *host) {

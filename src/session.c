@@ -59,6 +59,7 @@
 #include "relay.h"
 #include "report.h"
 #include "rng.h"
+#include "server_cfg.h"
 #include "server_mode.h"
 #include "session_req.h"
 #include "tls.h"
@@ -77,12 +78,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifndef NET_SERVER_HOST
-#error "NET_SERVER_HOST not defined (cmake/CMakeLists.txt)"
-#endif
-#ifndef NET_SERVER_PORT
-#error "NET_SERVER_PORT not defined (cmake/CMakeLists.txt)"
-#endif
 #define SERVER_PATH "/hw/v2" /* tanoclo/ws-server/server.js:404 */
 
 #define BACKOFF_MIN_MS 2000u
@@ -1645,21 +1640,23 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
     pair_poll();
     reboot_poll();
     if (!started) {
-        /* The radio task reads the identity record at boot (it owns SPI1):
-         * wait for its verdict, then decide once. */
-        if (identity_state() == IDENTITY_PENDING) {
+        /* The radio task reads the server record (#93) and the identity
+         * record at boot (it owns SPI1): wait for both verdicts, then
+         * decide once. */
+        if (identity_state() == IDENTITY_PENDING || server_cfg_src() == SERVER_CFG_PENDING) {
             return;
         }
-        started       = true;
-        have_identity = identity_init();
-        stock_login   = have_identity && identity()->has_cred;
+        started          = true;
+        have_identity    = identity_init();
+        stock_login      = have_identity && identity()->has_cred;
+        bool have_server = server_cfg_src() != SERVER_CFG_NONE;
 #if SERVER_MODE_TADO
         /* Tado's cloud takes only the stock login; it does not answer
          * auth/key with the serial alone (#44, docs/server-api.md), so
          * without the credential nothing goes to it at all. */
-        bool tls = have_identity && stock_login && tls_setup();
+        bool tls = have_identity && stock_login && have_server && tls_setup();
 #else
-        bool tls = have_identity && tls_setup();
+        bool tls = have_identity && have_server && tls_setup();
 #endif
         if (!have_identity) {
             LOG("session: no bridge identity (no valid identity record in flash, src/identity.h): "
@@ -1670,14 +1667,19 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
                 "record version 3); this one has none: not connecting");
             have_identity = false;
 #endif
+        } else if (!have_server) {
+            /* src/server_cfg.c logged why. */
+            LOG("session: no server (server record refused, src/server_cfg.h): not connecting");
+            have_identity = false;
         } else if (!tls) {
             have_identity = false; /* tls.c logged why */
         } else {
-            LOG("session: bridge %s, server wss://%s:%u%s",
+            LOG("session: bridge %s, server wss://%s:%u%s (%s)",
                 serial(),
-                NET_SERVER_HOST,
-                (unsigned)NET_SERVER_PORT,
-                SERVER_PATH);
+                server_cfg_host(),
+                (unsigned)server_cfg_port(),
+                SERVER_PATH,
+                server_cfg_src() == SERVER_CFG_RECORD ? "server record" : "build values");
             if (stock_login) {
                 LOG("session: login as the stock bridge: POST auth/token with the serial and "
                     "the identity record's credential (TLV 0x0007), then GET time");
@@ -1724,7 +1726,7 @@ void session_poll(bool net_up, const ip_addr_t *server, bool *busy) {
             connects++;
             t_attempt = now;
             set_phase(P_CONNECT);
-            if (!ws_open(server, NET_SERVER_PORT, NET_SERVER_HOST, SERVER_PATH, on_message)) {
+            if (!ws_open(server, server_cfg_port(), server_cfg_host(), SERVER_PATH, on_message)) {
                 schedule_retry(ws_reason());
             }
         }
