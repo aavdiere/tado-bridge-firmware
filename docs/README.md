@@ -26,6 +26,8 @@ Citations such as `freedo/docs/PROTOCOL.md:1305` are relative to a working folde
 
 | File | Covers |
 | :--- | :--- |
+| [`install.md`](install.md) | Step-by-step install for a new user: backup, build, flash, identity and server records, tanoclo, pairing, updates, going back to stock. |
+| [`status.md`](status.md) | Development history, stage by stage (P0-P12). |
 | [`open-questions.md`](open-questions.md) | Master list of what is still required for the IB01 firmware. Start here. |
 | [`hardware.md`](hardware.md) | IB01 components, pin map, RF path, handling. |
 | [`server-api.md`](server-api.md) | Bridge-to-server API the firmware must implement. |
