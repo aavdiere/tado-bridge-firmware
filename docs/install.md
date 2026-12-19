@@ -7,7 +7,7 @@ Step-by-step guide for installing the firmware on an IB01 and connecting it to a
 - The bridge has SWD test points, a 10-pin 1.27 mm cluster that is a Tag-Connect TC2050 legged footprint, on the same side of the board as the Ethernet connector. Plug the TC2050 in from the Ethernet connector side (owner, 2026-12-19) [V].
 - With a TC2050-IDC cable, wire the IDC end to an ST-Link V2 like this (pad n of the footprint is IDC pin n; `docs/hardware.md:237-245`; this wiring worked on the bench, `docs/hardware.md:271`) [V]:
 
-  ![TC2050-IDC end: IDC 2 SWDIO to ST-Link pin 4, IDC 3 SWCLK to ST-Link pin 2, IDC 6 GND to ST-Link pin 5, IDC 10 3V3 left open](img/tc2050-idc-stlink.svg)
+  ![TC2050-IDC end: IDC 2 SWDIO to ST-Link pin 4, IDC 3 SWCLK to ST-Link pin 2, IDC 6 GND to ST-Link pin 5, IDC 10 3V3 left open; the odd pins are the row next to the housing key](img/tc2050-idc-stlink.svg)
 
   | IDC pin | Signal | ST-Link V2 pin |
   | :--- | :--- | :--- |
