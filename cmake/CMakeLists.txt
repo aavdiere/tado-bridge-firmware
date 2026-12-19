@@ -168,14 +168,20 @@ else()
 endif()
 
 ################################################################################
-# Frame Pending coalescing (#76, stage S3-5 trial; docs/polite-access-plan.md
-# C4, src/csl.h): ON sends a device's next queued frame right after its
-# Enhanced ACK to a frame with Frame Pending, without a wake-up train. OFF by
-# default; refused for a channel-26 build (CLAUDE.md hard rules; checked
-# again in src/csl.h). Passed to every application source as
-# RADIO_FP_COALESCE=0 or 1. From the top-level Makefile:
-# `make RADIO_FP_COALESCE=1`.
-option(RADIO_FP_COALESCE "Frame Pending coalescing trial: follow-up frames without a train" OFF)
+# Frame Pending follow-ups (#76, stage S3-5; docs/frame-pending-trial.md,
+# docs/polite-access-plan.md C4, src/csl.h): ON sends a device's next queued
+# frame right after its Enhanced ACK to a frame with Frame Pending, without a
+# wake-up train; OFF sends every frame behind a train. ON by default (owner
+# decision 2026-12-19, #76), but OFF by default in a channel-26 build, and an
+# explicit ON there is refused (CLAUDE.md hard rules; checked again in
+# src/csl.h). Passed to every application source as RADIO_FP_COALESCE=0 or 1.
+# From the top-level Makefile: `make RADIO_FP_COALESCE=0`.
+if(RADIO_NET_CHANNEL EQUAL 26)
+    set(radio_fp_default OFF)
+else()
+    set(radio_fp_default ON)
+endif()
+option(RADIO_FP_COALESCE "Frame Pending follow-ups: a device's next frame without a train" ${radio_fp_default})
 string(TOUPPER "${RADIO_FP_COALESCE}" fp_on)
 if(fp_on MATCHES "^(1|ON|TRUE|YES)$")
     set(RADIO_FP_COALESCE_DEF 1)
@@ -188,7 +194,9 @@ if(RADIO_FP_COALESCE_DEF AND RADIO_NET_CHANNEL EQUAL 26)
     message(FATAL_ERROR "RADIO_FP_COALESCE=ON is not for a channel-26 build: the protected channel's behaviour does not change (CLAUDE.md hard rules)")
 endif()
 if(RADIO_FP_COALESCE_DEF)
-    message("Radio: FRAME PENDING COALESCING TRIAL (RADIO_FP_COALESCE=ON)")
+    message("Radio: frame pending follow-ups on (RADIO_FP_COALESCE=ON)")
+else()
+    message("Radio: frame pending follow-ups off (RADIO_FP_COALESCE=OFF)")
 endif()
 
 ################################################################################

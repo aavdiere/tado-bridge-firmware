@@ -3797,9 +3797,10 @@ static void test_ton_cap(void) {
 #endif
 
 /* --- Frame Pending coalescing (#76, src/csl.h) --------------------------------
- * Built with RADIO_FP_COALESCE=1 (test_csl_fp, test_csl_fp_psa) and without
- * (every other test_csl program): without, no frame ever goes without a
- * train, whatever the device does. */
+ * Built with RADIO_FP_COALESCE=1 (test_csl_fp, test_csl_fp_psa, and test_csl
+ * and test_csl_psa by default) and without (test_csl_nofp, test_csl_nofp_psa,
+ * and every program under `make test RADIO_FP_COALESCE=0`): without, no frame
+ * ever goes without a train, whatever the device does. */
 
 #if RADIO_FP_COALESCE
 /* Run in 100 us steps until n reports have come (or max_us has passed). */

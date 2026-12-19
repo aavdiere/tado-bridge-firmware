@@ -22,13 +22,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Frame Pending coalescing (#76, S3-5 trial): from the build only, never
- * for a channel-26 build (the protected channel's behaviour does not
- * change; CLAUDE.md hard rules), as RADIO_PSA. Details below, "Frame
- * Pending coalescing". */
+/* Frame Pending coalescing (#76, S3-5; on by default since the owner's
+ * decision of 2026-12-19): from the build only, never for a channel-26
+ * build (the protected channel's behaviour does not change; CLAUDE.md hard
+ * rules), as RADIO_PSA. Details below, "Frame Pending coalescing". */
 #ifndef RADIO_FP_COALESCE
 #error \
-    "RADIO_FP_COALESCE comes from the build: CMake option, default OFF (make RADIO_FP_COALESCE=1)"
+    "RADIO_FP_COALESCE comes from the build: CMake option, default ON, OFF for channel 26 (make RADIO_FP_COALESCE=0 builds without follow-ups)"
 #elif RADIO_FP_COALESCE != 0 && RADIO_FP_COALESCE != 1
 #error "RADIO_FP_COALESCE must be 0 or 1"
 #endif
@@ -128,9 +128,11 @@ _Static_assert(!(RADIO_FP_COALESCE && TXGATE_NET_ON_PROTECTED),
 #define CSL_AIRTIME_LIFETIME_US 93000000u
 
 /* Frame Pending coalescing (C4, S3-5, #76; docs/polite-access-plan.md),
- * a trial behind the build option RADIO_FP_COALESCE (cmake option, default
- * OFF; `make RADIO_FP_COALESCE=1`). With 0 nothing below is compiled in and
- * the coordinator is the same code as before.
+ * behind the build option RADIO_FP_COALESCE (cmake option, default ON since
+ * the owner's decision of 2026-12-19 after the S3-5 bench trial, OFF and
+ * refused ON for channel 26; `make RADIO_FP_COALESCE=0` builds without it).
+ * With 0 nothing below is compiled in and the coordinator is the same code
+ * as before.
  *
  * A Data frame carries Frame Pending while another frame for its device
  * waits behind it (build_frame(), unchanged; freedo

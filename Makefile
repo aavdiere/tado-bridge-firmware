@@ -40,11 +40,14 @@ endif
 ifeq ($(RADIO_PSA)-$(RADIO_NET_CHANNEL),1-26)
 $(error RADIO_PSA=1 is not for a channel-26 build: the protected channel's rules do not change (CLAUDE.md hard rules))
 endif
-# Frame Pending coalescing (#76, S3-5 trial; src/csl.h, cmake/CMakeLists.txt):
+# Frame Pending follow-ups (#76, S3-5; src/csl.h, cmake/CMakeLists.txt):
 # 1 sends a device's next queued frame right after its Enhanced ACK to a
-# frame with Frame Pending, without a train. Off by default; refused with
-# channel 26, as RADIO_PSA.
-RADIO_FP_COALESCE	?= 0
+# frame with Frame Pending, without a train; 0 sends every frame behind a
+# train. On by default (owner decision 2026-12-19, #76), except in a
+# channel-26 build, whose default is 0: the protected channel's behaviour
+# does not change, and an explicit RADIO_FP_COALESCE=1 with channel 26 is
+# refused below, as RADIO_PSA.
+RADIO_FP_COALESCE	?= $(if $(filter 26,$(RADIO_NET_CHANNEL)),0,1)
 ifeq ($(filter 0 1,$(RADIO_FP_COALESCE)),)
 $(error RADIO_FP_COALESCE must be 0 or 1, not '$(RADIO_FP_COALESCE)')
 endif
@@ -121,10 +124,12 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 # Host-side unit tests of the protocol modules (tests/host, plain gcc).
-# RADIO_PSA=0 runs them as a 1 % duty cycle build compiles the sources
-# (own output directory; the default is RADIO_PSA=1).
+# RADIO_PSA=0 runs them as a 1 % duty cycle build compiles the sources,
+# RADIO_FP_COALESCE=0 as a build without Frame Pending follow-ups (own
+# output directory each; the defaults are RADIO_PSA=1, RADIO_FP_COALESCE=1).
 test:
-	$(MAKE) -C tests/host --no-print-directory RADIO_PSA=$(RADIO_PSA)
+	$(MAKE) -C tests/host --no-print-directory RADIO_PSA=$(RADIO_PSA) \
+		RADIO_FP_COALESCE=$(RADIO_FP_COALESCE)
 
 # Host tool that builds the identity record (#21): tools/identity/provision.sh.
 identity-tool:

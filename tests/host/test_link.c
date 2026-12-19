@@ -126,6 +126,19 @@ uint64_t                csl_port_tx_free_at(void) {
 #endif
     return drv_free_at(&drv, now_us);
 }
+#if RADIO_PSA && RADIO_FP_COALESCE
+/* The Frame Pending follow-up's Toff (src/csl.h csl_port_fp_free_at(),
+ * built by default since 2026-12-19, #76): this model does not track the
+ * dialogue (drv_task_frame() is not called here), so a follow-up waits out
+ * Toff as every other frame. The dialogue reading itself: test_csl.c,
+ * test_radio_csl.c, test_cc110l.c. */
+uint64_t csl_port_fp_free_at(const uint8_t dst[MAC_EUI_LEN], size_t len, uint64_t start_us) {
+    (void)dst;
+    (void)len;
+    (void)start_us;
+    return drv_free_at(&drv, now_us);
+}
+#endif
 /* Data frames, for the z/extui requests (#65 step 2), and the Enhanced ACK
  * of the device auto_ack names (none: nobody answers, as before). */
 static uint8_t        data_log[16][MAC_FRAME_MAX];

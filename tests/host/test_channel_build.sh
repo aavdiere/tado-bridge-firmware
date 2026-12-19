@@ -144,6 +144,28 @@ mkpsa 1 RADIO_PSA=1
 mkpsa 0 RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1
 mkpsa 0 RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1 RADIO_PSA=0
 
+# The default for Frame Pending follow-ups (owner decision 2026-12-19, #76):
+# on, except in a channel-26 build; the stamp's -fp<RADIO_FP_COALESCE>-.
+mkfp() {
+    local want="$1"
+    shift
+    local rc=0
+    env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u RADIO_PSA -u RADIO_NET_CHANNEL -u RADIO_ALLOW_CH26 -u RADIO_FP_COALESCE \
+        make -pn --no-print-directory -C "$ROOT" clean BUILD_DIR="$T/build" "$@" >"$T/mk.txt" 2>&1 || rc=$?
+    if [[ $rc == 0 ]] && grep -q -- "^DEVICE_STAMP := .*-fp$want-" "$T/mk.txt"; then
+        ok
+    else
+        bad "make $*: expected stamp fp$want, rc $rc: $(grep -- '^DEVICE_STAMP' "$T/mk.txt" | head -c 400)"
+    fi
+}
+mkfp 1
+mkfp 1 RADIO_NET_CHANNEL=16
+mkfp 0 RADIO_FP_COALESCE=0
+mkfp 1 RADIO_FP_COALESCE=1
+mkfp 1 RADIO_PSA=0
+mkfp 0 RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1
+mkfp 0 RADIO_NET_CHANNEL=26 RADIO_ALLOW_CH26=1 RADIO_FP_COALESCE=0
+
 # CMake: a refused value stops the configure before project(), so no
 # toolchain is needed and nothing is built.
 cm() {
@@ -177,6 +199,14 @@ cmpsa "POLITE SPECTRUM ACCESS (RADIO_PSA=ON)" -DRADIO_NET_CHANNEL=16
 cmpsa "(RADIO_PSA=OFF)" -DRADIO_PSA=OFF
 cmpsa "(RADIO_PSA=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON
 cmpsa "(RADIO_PSA=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON -DRADIO_PSA=OFF
+# The same for Frame Pending follow-ups, its own "Radio:" line.
+cmpsa "frame pending follow-ups on (RADIO_FP_COALESCE=ON)"
+cmpsa "frame pending follow-ups on (RADIO_FP_COALESCE=ON)" -DRADIO_NET_CHANNEL=16
+cmpsa "frame pending follow-ups on (RADIO_FP_COALESCE=ON)" -DRADIO_PSA=OFF
+cmpsa "frame pending follow-ups off (RADIO_FP_COALESCE=OFF)" -DRADIO_FP_COALESCE=OFF
+cmpsa "frame pending follow-ups off (RADIO_FP_COALESCE=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON
+cmpsa "frame pending follow-ups off (RADIO_FP_COALESCE=OFF)" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=ON \
+    -DRADIO_FP_COALESCE=OFF
 cm "protected channel" -DRADIO_NET_CHANNEL=26
 cm "protected channel" -DRADIO_NET_CHANNEL=26 -DRADIO_ALLOW_CH26=OFF
 cm "for RADIO_NET_CHANNEL=26 only" -DRADIO_ALLOW_CH26=ON
