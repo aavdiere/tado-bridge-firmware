@@ -557,7 +557,7 @@ Then: `forwarded to a member as datagram 65408` (ids `0xFF80`-`0xFF8F`, one per 
 - Stock's own answer to a zone push, on air (length and options).
 - No answer to a NON push or to another node's address: host-tested, not seen on air.
 - Step 2 of #65 (`z/extui` read and write, above): built and host-tested; on the bench: a device moved from another bridge (its pushes logged `for another node`) should get the write and then push to us; a device of ours should be read once per boot and left alone. Not seen on air: the device's answer to our write (freedo expects `2.01`), and whether a device keeps the endpoints over its own restart.
-- Step 3 of #65 (zone relay, above): built and host-tested; on the bench it needs two members of one zone on our network (the spare alone sends nothing between members). To see on air: the hop's bytes against stock's (`7c d7 00 3f`), and whether a zone's member answers through us.
+- Step 3 of #65 (zone relay, above): built and host-tested. Seen working on the bench 2026-12-19 [V]: 53 pushes for another member forwarded, their `2.05` answers relayed back and delivered (`~/ib01-captures/watch-1219/rtt.log`:13982-13998, outside git; `docs/test-bench-p10.md`, "Result of 2026-12-19, #65 closed"). Still not compared on air: the hop's bytes against stock's (`7c d7 00 3f`).
 
 ### Review follow-ups of #65 steps 2 and 3
 
