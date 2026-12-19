@@ -155,8 +155,6 @@ out="$(prov --host "$(printf 'h%.0s' {1..64})" --ca "$T/ca.pem")"
 expect '[[ $out == *"refused the input"* && $out != *"$TTY"* ]]'
 out="$(prov --erase)"
 expect '[[ $out == *"$TTY"* ]]'
-out="$(prov --host tanoclo.example.org)"
-expect '[[ $out == *"usage"* ]]'
 out="$(prov --host tanoclo.example.org --ca "$T/ca.pem" --bogus)"
 expect '[[ $out == *"usage"* ]]'
 expect '[[ ! -e "$T/openocd-ran" ]]'
@@ -326,6 +324,9 @@ out="$(PROVISION_FETCH_TIMEOUT=1 fetch)"
 expect '[[ $out == *"no answer from 127.0.0.1:$P within 1 s"* && $out != *"$TTY"* ]]'
 stop_server
 out="$(fetch)"
+expect '[[ $out == *"cannot connect to 127.0.0.1:$P"* && $out != *"$TTY"* ]]'
+# Without --ca the certificate comes from the server: the default.
+out="$(prov --host 127.0.0.1 --port "$P")"
 expect '[[ $out == *"cannot connect to 127.0.0.1:$P"* && $out != *"$TTY"* ]]'
 # Bad arguments.
 out="$(prov --host 127.0.0.1 --ca-from-server --ca "$T/ca.pem")"

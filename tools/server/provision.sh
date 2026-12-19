@@ -5,7 +5,7 @@
 # firmware image then connects to any tanoclo server (docs/design.md
 # "Server record (#93)").
 #
-#   tools/server/provision.sh <workdir> --host <name or IPv4> [--port <n>] --ca-from-server [--yes]
+#   tools/server/provision.sh <workdir> --host <name or IPv4> [--port <n>] [--yes]
 #   tools/server/provision.sh <workdir> --host <name or IPv4> [--port <n>] --ca <ca.pem|ca.der> [--yes]
 #   tools/server/provision.sh <workdir> --show
 #   tools/server/provision.sh <workdir> --erase [--yes]
@@ -19,8 +19,8 @@
 #   root above it), PEM or DER, one certificate, with a P-256 key (the
 #   firmware's mbedTLS verifies ECDSA on P-256 only,
 #   src/tado_mbedtls_config.h). Never a private key: refused.
-#   --ca-from-server: instead of --ca, take the trust anchor from the
-#   server itself (trust on first use; owner decision 2026-12-19,
+#   Without --ca (the default; --ca-from-server says the same), the trust
+#   anchor comes from the server itself (trust on first use; owner decision 2026-12-19,
 #   docs/install.md steps 3 and 7). The script connects to host:port as the
 #   bridge does (no SNI, src/tado_mbedtls_config.h), takes the last
 #   certificate the server sends (a self-signed server certificate: that
@@ -71,7 +71,7 @@ SLOT_B=0x10D000
 # shellcheck source=../swd-read/record.sh
 . "$REPO/tools/swd-read/record.sh"
 
-usage="usage: $0 <workdir> (--host H [--port P] (--ca FILE | --ca-from-server) | --show | --erase) [--yes]"
+usage="usage: $0 <workdir> (--host H [--port P] [--ca FILE] | --show | --erase) [--yes]"
 
 [[ $# -ge 2 ]] || die "$usage"
 WORK="$1"
@@ -90,7 +90,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 if [[ $MODE == write ]]; then
-    [[ -n $HOST && ( -n $CA || $FETCH == 1 ) && ( -z $CA || $FETCH == 0 ) ]] || die "$usage"
+    [[ -n $HOST && ( -z $CA || $FETCH == 0 ) ]] || die "$usage"
+    [[ -n $CA ]] || FETCH=1   # default: the certificate from the server
 fi
 
 mkdir -p "$WORK"

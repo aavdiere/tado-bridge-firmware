@@ -155,7 +155,7 @@ Identity record OK. The bridge restarted and uses it.
 Tells the bridge where tanoclo is and which certificate to trust. The script fetches tanoclo's certificate over the network, as the bridge will see it, shows it, and after your `y` writes it to the bridge like the identity record. Run it where the path to the server is your own network:
 
 ```sh
-tools/server/provision.sh ~/ib01-backups/server-$(date +%F) --host 192.168.1.10 --ca-from-server
+tools/server/provision.sh ~/ib01-backups/server-$(date +%F) --host 192.168.1.10
 ```
 
 `--host` is the address or host name of step 3, the one in the certificate; `--port` defaults to 988. Expected:
@@ -182,7 +182,7 @@ Writing sector 0x10C000 and reading both sectors back... done
 Server record OK. The bridge restarted and uses it.
 ```
 
-Nothing touches the bridge before the `y`. If the certificate does not name the address, or tanoclo is not reachable, the script says so and stops. After a new certificate on the server, run it again. With a CA of your own instead, give `--ca <ca.pem>` in place of `--ca-from-server`. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. It logs in with its serial, like a stock bridge, and tanoclo refuses a serial it does not know. So add the bridge in tanoclo first: in the setup portal with "Start Tado Import", or by adding a device with its `IB…` serial to a home in the portal (or `POST /api/homes/<home>/devices` with `{"serialNo":"IB…"}`). If tanoclo's WebSocket whitelist is not empty, add the serial or its home there too.
+Nothing touches the bridge before the `y`. If the certificate does not name the address, or tanoclo is not reachable, the script says so and stops. After a new certificate on the server, run it again. With a CA of your own instead, add `--ca <ca.pem>`. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. It logs in with its serial, like a stock bridge, and tanoclo refuses a serial it does not know. So add the bridge in tanoclo first: in the setup portal with "Start Tado Import", or by adding a device with its `IB…` serial to a home in the portal (or `POST /api/homes/<home>/devices` with `{"serialNo":"IB…"}`). If tanoclo's WebSocket whitelist is not empty, add the serial or its home there too.
 
 ## 8. Pair devices
 
