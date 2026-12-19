@@ -75,11 +75,15 @@ The backup holds the bridge's network key and identity: keep it private and outs
 
 ## 3. Server: tanoclo and certificates
 
-The bridge connects to tanoclo over TLS on port 988 and trusts one CA of your own. Pick the address the bridge will reach the server at, then make the CA and the server certificate (P-256; the certificate names that address, so the bridge needs no DNS):
+The bridge connects to tanoclo over TLS on port 988 and trusts only a CA of your own. Three parts: pick the server machine, make the certificates for it, install tanoclo there.
+
+**Server machine.** Any Linux machine with Docker on the same network as the bridge, for example this one. Note its IPv4 address on that network (`ip -4 addr`) and keep it fixed, for example with a DHCP reservation in your router: the certificate and the bridge's server record (step 7) both hold it.
+
+**Certificates.** Replace `192.168.1.10` with that address. The certificate names the address, so the bridge needs no DNS.
 
 ```sh
 mkdir -p ~/tanoclo-certs && cd ~/tanoclo-certs
-HOST=192.168.1.10   # the server's address, as the bridge reaches it
+HOST=192.168.1.10   # the server machine's address
 openssl ecparam -name prime256v1 -genkey -noout -out ca.key
 openssl req -x509 -new -key ca.key -sha256 -days 7300 -subj "/CN=tado bridge CA" \
     -addext "basicConstraints=critical,CA:true,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" -out ca.pem
@@ -91,7 +95,9 @@ chmod 600 ca.key tanoclo_key.pem
 cd -
 ```
 
-Keep `ca.key` private; `ca.pem` goes into the bridge in step 7. Then set up tanoclo (cloned in step 0) as its README describes ("Deploy the Backend Server"), with these files in `ws-server/certs/`:
+Keep `ca.key` private; `ca.pem` goes into the bridge in step 7.
+
+**tanoclo.** On the server machine, put the files into tanoclo (cloned in step 0) and start it as its README describes ("Deploy the Backend Server"):
 
 ```sh
 mkdir -p ../tanoclo/ws-server/certs
@@ -99,7 +105,7 @@ cp ~/tanoclo-certs/ca.pem ../tanoclo/ws-server/certs/tadoRootCA.cer
 cp ~/tanoclo-certs/tanoclo_cert.pem ~/tanoclo-certs/tanoclo_key.pem ../tanoclo/ws-server/certs/
 ```
 
-The branch `bridge-pairing-support` is needed until tanoclo merges it: without it, pairing from the server and OTA updates do not work. Register the bridge in tanoclo as tanoclo's README describes; it logs in with the serial and credential of step 6.
+The branch `bridge-pairing-support` is needed until tanoclo merges it: without it, pairing from the server and OTA updates do not work.
 
 ## 4. Build
 
@@ -153,7 +159,7 @@ Tells the bridge where tanoclo is and which CA to trust (step 3). Written like t
 tools/server/provision.sh ~/ib01-backups/server-$(date +%F) --host 192.168.1.10 --ca ~/tanoclo-certs/ca.pem
 ```
 
-`--host` must match the address in the server certificate; `--port` defaults to 988. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. When it has connected, it shows up in tanoclo.
+`--host` is the server machine's address of step 3, the one in the certificate; `--port` defaults to 988. `--show` prints the record, `--erase` removes it. Without a server record the bridge cannot connect. It logs in with the serial and credential of step 6, like a stock bridge; register it in tanoclo as tanoclo's README describes.
 
 ## 8. Pair devices
 
