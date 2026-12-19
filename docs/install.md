@@ -2,6 +2,33 @@
 
 Step-by-step guide for installing the firmware on an IB01 and connecting it to a tanoclo server. Read the whole guide first. Flashing can brick the bridge, and the way back needs the backup of step 2. Tags: **[V]** measured on the bench bridge, **[D]** documented, **[I]** our inference. Only one bench unit was tested.
 
+## 0. Prerequisites and code
+
+Hardware:
+
+- The IB01 bridge, opened to reach the SWD test points (step 1).
+- An ST-Link V2 and a Tag-Connect TC2050-IDC cable.
+- A USB cable and 5 V supply for the bridge, and an Ethernet cable to the network of the tanoclo server.
+
+Software, on Linux (tested versions in brackets):
+
+- git, bash, make, CMake 3.13 or newer (4.5.1), a host C compiler (gcc), python3, openssl.
+- `arm-none-eabi-gcc` with newlib (16.2.0) and OpenOCD (0.12.0).
+- For the server: Docker, as tanoclo's README describes.
+
+```sh
+sudo pacman -S git make cmake gcc python openssl arm-none-eabi-gcc arm-none-eabi-newlib openocd   # Arch
+sudo apt install git make cmake gcc python3 openssl gcc-arm-none-eabi libnewlib-arm-none-eabi openocd   # Debian, Ubuntu
+```
+
+Then get this repo and, next to it, tanoclo from the owner's fork (step 7 says why the fork). The commands in this guide are bash and run from this repo's folder.
+
+```sh
+git clone --recursive https://github.com/aavdiere/tado-bridge-firmware
+git clone -b bridge-pairing-support https://github.com/aavdiere/tanoclo
+cd tado-bridge-firmware
+```
+
 ## 1. Hardware access
 
 - The bridge has SWD test points, a 10-pin 1.27 mm cluster that is a Tag-Connect TC2050 legged footprint, on the same side of the board as the Ethernet connector. Plug the TC2050 in from the Ethernet connector side (owner, 2026-12-19) [V].
@@ -21,25 +48,38 @@ Step-by-step guide for installing the firmware on an IB01 and connecting it to a
 - **Power the board from its 5 V USB connection, with the ST-Link's 3V3 wire (IDC 10) left unconnected.** Never feed it from both at once.
 
   > **Why not the ST-Link's 3V3?** Under load (Ethernet on, radio transmitting) the ST-Link's 3V3 sags to about 2.8-2.9 V at the chip, while the ENC28J60 Ethernet chip needs 3.10-3.60 V. On 2026-12-19 the bench bridge still reached its server on all 6 boots from the ST-Link 3V3, but one boot spent its first minute re-initialising the Ethernet chip, and register reads at 12 MHz failed 5 of 40 times. On 2026-11-16 one boot failed outright. On USB the rail is 3.28 V and every boot is clean. Flash programming also needs at least 2.7 V, which the sagging rail does not leave a margin for (`docs/hardware.md`, "ST-Link 3V3 as supply") [V].
-- Never reconfigure PA13 or PA14 (SWD). There is no NRST on the test points, so use OpenOCD (`tools/flash.sh` does) and never `st-flash --connect-under-reset` (`tools/flash.sh:3-6`).
-- Do not touch the HomeKit chip's I2C bus. HomeKit is out of scope (`CLAUDE.md`).
+- Check the connection:
+
+  ```sh
+  tools/check-connection.sh
+  ```
+
+  It reads the MCU ID over SWD and, while the stock firmware runs, the Ethernet chip's MAC address. Expect three `ok` lines; on a stock bridge the MAC starts with tado's prefix `ec:e5:12`:
+
+  ```
+  ok   swd: STM32F411 (DEV_ID 0x431, rev 0x1000), 512 KiB flash
+  ok   ethernet: ENC28J60 answers (EREVID 06, 06 = B7)
+  ok   mac: ec:e5:12:xx:xx:xx
+  ```
+
+  It only halts the core for a moment and changes nothing (`tools/check-connection.tcl`). Checked on the bench with stock running: the MAC read matches the one the laptop sees on the network (2026-12-19) [V].
 
 ## 2. Back up the stock firmware and the external flash
 
-This is stage P0. Use tanoclo's `patch_ib_firmware/read.sh` with the ST-Link and OpenOCD (`docs/hardware.md:233`, guide `tanoclo/patch_ib_firmware/README.md` sections 5 and 6.1).
+```sh
+mkdir -p ~/ib01-backups
+tools/backup.sh -o ~/ib01-backups/stock-$(date +%F)
+```
 
-- Run `read.sh` twice and compare the two dumps. Move the first set aside first, because `read.sh` overwrites its outputs (`docs/hardware.md:255`).
-- Do not run `read_patch_flash.sh` for a backup: by default it goes on to patch and flash (`docs/hardware.md:257`).
-- The dump holds the network key and identity. Store it outside any git repository, for example in `~/ib01-backups/` (`docs/hardware.md:261`).
-- `read.sh` does not capture option bytes, OTP or the HomeKit chip (`docs/hardware.md:259`) [I]. This firmware never changes the option bytes.
+It reads the internal flash (`internal.bin`, 512 KiB), the external flash (`external.bin`, 2 MiB), the option bytes, the OTP area and the MCU's unique ID, and writes `SHA256SUMS` and `backup.log` next to them. Everything is read twice and kept only if both reads are identical. The script only reads, then restarts the bridge's own firmware. It needs OpenOCD and `arm-none-eabi-gcc` (step 3). On the bench bridge it takes about a minute. It does not read the HomeKit chip.
+
+The backup holds the bridge's network key and identity: keep it private and outside any git repository (the script refuses a folder inside one). Without `-o` it writes to a temporary folder; move that somewhere durable. If it fails, it prints the likely cause and a report to paste into an issue.
 
 ## 3. Build
 
 Toolchain measured on the bench: `arm-none-eabi-gcc` 16.2.0, CMake 4.5.1, OpenOCD 0.12.0 [V].
 
 ```sh
-git clone --recursive https://github.com/aavdiere/tado-bridge-firmware
-cd tado-bridge-firmware
 make
 ```
 
@@ -55,13 +95,19 @@ make flash        # or: tools/flash.sh
 
 ## 5. Identity record
 
-The firmware needs the bridge's own serial, EUI-64 and credential. They come from the bridge's own backup of step 2:
+The firmware needs the bridge's own serial, EUI-64, Ethernet MAC and credential. All four come from the internal-flash backup of step 2 (`internal.bin`):
 
 ```sh
-tools/identity/provision.sh <workdir> --backup <internal.bin> [--mac-file <file>]
+tools/identity/provision.sh <workdir> --backup /path/to/internal.bin
 ```
 
-`<workdir>` must lie outside any git repository, for example `~/ib01-backups/identity-YYYY-MM-DD`. The script writes one sector of the external flash over SWD, verifies it, asks before it writes, and never prints the credential (`tools/identity/provision.sh:1-40`). With `--mac-file` (one line, the original Ethernet MAC as 6 hex bytes) the bridge keeps its original MAC. The identity is meant never to change: replacing it needs `--replace`.
+`<workdir>` must lie outside any git repository, for example `~/ib01-backups/identity-YYYY-MM-DD`. The script asks before it writes one sector of the external flash over SWD, verifies it, and never prints the MAC or the credential (`tools/identity/provision.sh:1-46`). The bridge keeps its original MAC (`docs/design.md`, "Where the MAC comes from"). The identity is meant never to change: replacing it needs `--replace`.
+
+Example
+
+```sh
+tools/identity/provision.sh ~/ib01-backups/identity-$(date +%F) --backup ~/ib01-backups/stock-$(date +%F)/internal.bin
+```
 
 ## 6. Server record: host, port and CA
 
