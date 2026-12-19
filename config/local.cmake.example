@@ -25,6 +25,10 @@
 
 # Trust anchor for the server certificate: the public CA certificate only,
 # never a key. The bench CA: docs/test-bench.md "Bench certificate".
+# Since #93 only the fallback for a bridge without a server record: the
+# record in flash (tools/server/provision.sh) gives host, port and CA, and
+# the release image is built without this file (docs/build.md "Server
+# record (#93)").
 set(SERVER_CA_PEM "$ENV{HOME}/tanoclo-bench/certs/bench-ca.pem")
 
 # Direct tado cloud (SERVER_MODE=tado, P8.1, docs/build.md "Build options"):
