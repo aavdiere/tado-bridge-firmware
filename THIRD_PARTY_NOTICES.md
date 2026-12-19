@@ -8,7 +8,7 @@ tado-bridge.bin and tado-bridge-boot.bin statically link the components below. T
 | lwIP | 2.2.1 (`77dcd25a7250`) | https://github.com/lwip-tcpip/lwip | BSD-3-Clause | `LICENSES/BSD-3-Clause.txt` |
 | FreeRTOS kernel | V11.1.0 (`dbf70559b27d`) | https://github.com/FreeRTOS/FreeRTOS-Kernel | MIT | `LICENSES/MIT-FreeRTOS.txt` |
 | libopencm3 | v0.8.0-202-g10cfbd76 (`10cfbd765269`) | https://github.com/libopencm3/libopencm3 | LGPL-3.0-or-later | `LICENSES/LGPL-3.0-or-later.txt`, `LICENSES/GPL-3.0-or-later.txt` |
-| freedo-derived code | n/a (ported to C) | freedo project (sibling repo `../freedo`) | Apache-2.0 | `LICENSES/Apache-2.0.txt` |
+| freedo-derived code | n/a (ported to C) | [freedo](https://github.com/CappyT/freedo) | Apache-2.0 | `LICENSES/Apache-2.0.txt` |
 
 ## mbedTLS
 
