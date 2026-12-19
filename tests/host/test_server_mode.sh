@@ -84,7 +84,9 @@ cm() {
     local rc=0
     rm -rf "$T/cmake"
     cmake -S "$ROOT/cmake" -B "$T/cmake" "$@" >"$T/cm.txt" 2>&1 || rc=$?
-    if [[ $rc != 0 ]] && grep -q -- "$pat" "$T/cm.txt"; then
+    # CMake wraps a long message (a long path in it) over indented lines:
+    # match with the whitespace runs folded into single spaces.
+    if [[ $rc != 0 ]] && tr -s ' \n' '  ' <"$T/cm.txt" | grep -- "$pat" >/dev/null; then
         ok
     else
         bad "cmake $*: expected a refusal with '$pat', rc $rc: $(head -c 600 "$T/cm.txt")"
