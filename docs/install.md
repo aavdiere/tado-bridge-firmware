@@ -69,7 +69,7 @@ The server record tells the bridge where tanoclo is and which certificate to tru
 tools/server/provision.sh <workdir> --host H [--port 988] --ca ca.pem
 ```
 
-This tool is added in #93 and may not be in your checkout yet [I]. Also `--show` (print the record) and `--erase`. Limits (built in #93, `docs/design.md`, "Server record (#93)"):
+The tool also has `--show` (print the record) and `--erase`. Limits (built in #93, `docs/design.md`, "Server record (#93)"):
 
 - The CA is one P-256 certificate, DER or PEM, at most 1536 bytes.
 - The host is at most 63 characters, a name or an address.
