@@ -2,8 +2,8 @@
 #define STORE_H
 
 /* Identity record (#21, #39), network record and counter log in external flash
- * (#37), config ETag record (#59), device list record (#61), docs/design.md
- * "Slotted records" and "Counter log". Hardware
+ * (#37), config ETag record (#59), device list record (#61), server record
+ * (#93), docs/design.md "Slotted records" and "Counter log". Hardware
  * independent: the flash is reached through the three store_port_*
  * functions below (src/store_port.c on the bridge, flash models with power
  * cuts in tests/host/test_store.c and test_identity.c, the sector image in
@@ -351,6 +351,93 @@ bool store_devlist_save(const struct store_devlist *l, unsigned n, bool *wrote, 
  * failed. False if either failed. With the device list area selected
  * (src/devlist.c, factory reset). */
 bool store_devlist_erase(void);
+
+/* --- Server record (#93) ---------------------------------------------------- */
+/* The tanoclo server the bridge connects to: host, port and the trust
+ * anchor of its certificate (owner decision 2026-12-19, #93: one generic
+ * release binary; docs/design.md "Server record (#93)"), at FLASH_SRV_A /
+ * FLASH_SRV_B. Written by the host provisioning tool only
+ * (tools/server/), which links this file and calls store_srv_write()
+ * against an image of the two sectors; the firmware only loads it (both
+ * sectors lie in no writable area of src/flash_layout.h, so src/mx25r.c
+ * panics on a write there). Not secret: the host goes into the log, the
+ * CA is a public certificate.
+ *
+ * Payload, version 1, 1608 bytes, every multi-byte field little endian:
+ *   port u16 | host_len u8 | 0 u8 | ca_len u16 | 0 u16 |
+ *   host[64] (host_len ASCII bytes, zero after) |
+ *   ca[1536] (ca_len bytes, one X.509 certificate in DER, zero after)
+ * Larger than STORE_REC_PAYLOAD: read and written in STORE_XFER_MAX
+ * chunks with the CRC-32 computed on the way, as the device list record;
+ * the slot rule and the commit steps are the slotted record's
+ * (src/store.h "Power-cut rules": the magic is programmed last).
+ *
+ * Limits [I]: the host is at most 63 characters, as lwIP looks up a name
+ * shorter than DNS_MAX_NAME_LENGTH (64) only (src/lwipopts.h;
+ * vendor/lwip/src/core/dns.c dns_gethostbyname_addrtype()); the CA is at
+ * most 1536 bytes, about 2.4 times tado's root (639 B DER) and 3.7 times
+ * the bench CA (410 B) (docs/design.md "Heap in tado mode"). This build's
+ * mbedTLS verifies ECDSA on P-256 only (src/tado_mbedtls_config.h), so
+ * the CA must carry a P-256 key; the store does not parse it (src/tls.c
+ * does, and fails closed). */
+#define STORE_SRV_MAGIC      0x31565253u /* "SRV1" */
+#define STORE_SRV_VERSION    1u
+#define STORE_SRV_HOST_MAX   63u   /* characters */
+#define STORE_SRV_HOST_FIELD 64u   /* bytes in the payload, zero after the host */
+#define STORE_SRV_CA_MIN     128u  /* smaller than any certificate with a P-256 key and signature */
+#define STORE_SRV_CA_MAX     1536u /* bytes */
+#define STORE_SRV_LEN        (8u + STORE_SRV_HOST_FIELD + STORE_SRV_CA_MAX) /* 1608 */
+
+struct store_srv {
+    uint16_t port;                       /* 1..65535 */
+    uint16_t ca_len;                     /* STORE_SRV_CA_MIN..STORE_SRV_CA_MAX */
+    char     host[STORE_SRV_HOST_FIELD]; /* NUL terminated, zero after the NUL */
+    uint8_t  ca[STORE_SRV_CA_MAX];       /* DER, ca_len bytes, zero after */
+};
+
+/* A host name the bridge may connect to: 1 to STORE_SRV_HOST_MAX
+ * characters (so no label is longer than RFC 1123's 63), labels of
+ * letters, digits and hyphens, separated by
+ * single dots, a label never starting or ending with a hyphen, no dot at
+ * either end (RFC 1123 2.1). An IPv4 address in dotted form passes; the
+ * firmware's TCP is IPv4 only (src/tls.c), so ':' never does. Not
+ * NUL-terminated within STORE_SRV_HOST_FIELD bytes: refused. */
+bool store_srv_host_ok(const char *host);
+/* Shape of one DER certificate: ca_len in STORE_SRV_CA_MIN..MAX, an outer
+ * SEQUENCE (0x30) whose definite length (short form, 0x81 or 0x82) covers
+ * exactly ca_len bytes. Does not parse the certificate. */
+bool store_srv_ca_shape_ok(const uint8_t *ca, size_t ca_len);
+/* port not 0, store_srv_host_ok(host), every byte of host after its NUL
+ * zero, store_srv_ca_shape_ok(), every byte of ca from ca_len on zero (one
+ * way to write each record, so equal records compare equal as structs). */
+bool store_srv_valid(const struct store_srv *s);
+
+enum store_srv_result {
+    STORE_SRV_NONE, /* no record: the first STORE_REC_HDR bytes of both slots are
+                       blank (0xFF): never provisioned, or erased */
+    STORE_SRV_OK,   /* *out is the newest valid record */
+    STORE_SRV_BAD,  /* anything else: the newest valid record is refused by
+                       store_srv_valid(); or no slot holds a valid record (magic,
+                       version, length, CRC-32) but one is not blank (a damaged
+                       record, another version, other data); or a read failed */
+};
+
+/* The newest valid record (magic, version, length, CRC-32; highest seq,
+ * slot A on equal seq, as store_slot_load()). STORE_SRV_OK only if
+ * store_srv_valid() accepts it; a newest record that is refused gives
+ * STORE_SRV_BAD, and an older slot is not used in its place, as for the
+ * identity. A record of another version is not ours (not valid), as for
+ * the identity: the other slot's is used if valid. *out is all zero
+ * unless STORE_SRV_OK; *seq set on STORE_SRV_OK. Reads only the first
+ * STORE_REC_HDR bytes of a slot that is not ours. */
+enum store_srv_result store_srv_load(struct store_srv *out, uint32_t *seq);
+/* Host provisioning tool only: on the bridge, src/mx25r.c panics on a
+ * write to the server record sectors. Writes a new generation into the
+ * older or invalid slot (erase, check blank, everything but the magic,
+ * then the magic, each chunk read back) and reads it back as a boot would:
+ * true only if it is then the newest valid record, equal to *s. Refuses a
+ * record store_srv_valid() refuses, without any flash access. */
+bool store_srv_write(const struct store_srv *s, uint32_t *seq);
 
 /* --- Factory reset (P6, docs/design.md "Lifecycle") ------------------------- */
 /* Erases both network slots, then, only once both read back blank, both

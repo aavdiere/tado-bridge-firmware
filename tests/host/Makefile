@@ -41,7 +41,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_icmp6 test_cca test_csl_psa test_cc110l_psa test_airtime_psa test_link_psa \
          test_radio_csl test_radio_csl_psa test_csl_fp test_csl_fp_psa test_radio_csl_fp \
          test_cc110l_fp_psa test_csl_nofp test_csl_nofp_psa test_radio_csl_nofp \
-         test_cc110l_nofp_psa
+         test_cc110l_nofp_psa test_server_rec
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -98,6 +98,10 @@ test_members_tado_MODE := 1
 test_store_SRCS := store.c
 # Identity record (#21), as the provisioning tool writes it and the boot loads it.
 test_identity_SRCS := store.c
+# Server record (#93): host and CA checks, the record against a flash
+# model with power cuts, bit flips and other data, as the provisioning
+# tool writes it and the boot loads it.
+test_server_rec_SRCS := store.c
 # Config ETag record (#59): the record against a flash model with power
 # cuts, and the hand-over from the net task to the radio task's writes.
 test_etag_SRCS := etag.c store.c
@@ -270,7 +274,6 @@ all: run
 # The identity provisioning tool (#21), built as tools/identity/ builds it,
 # run against made-up values by test_identity_tool.sh.
 IDENTITY_TOOL := $(ROOT)/build/host-tools/identity
-
 run: $(addprefix $(OUT)/,$(TESTS)) identity-tool
 	@fail=0; for t in $(addprefix $(OUT)/,$(TESTS)); do $$t || fail=1; done; \
 	./test_identity_tool.sh $(IDENTITY_TOOL) $(OUT)/identity-tool || fail=1; \

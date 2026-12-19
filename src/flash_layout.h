@@ -10,8 +10,9 @@
  * the records area (the ETag write alone in the ETag area, src/etag.c, the
  * device list's writes and erase alone in the device list area,
  * src/devlist.c), the update in the slots or the boot state, so none can
- * reach another's sectors. The identity sectors and 0x10C000-0x1FFFFF lie
- * in no area and are never written (#21).
+ * reach another's sectors. The identity sectors, the server record
+ * sectors (0x10C000-0x10DFFF, #93) and 0x10E000-0x1FFFFF lie in no area
+ * and are never written by the firmware (#21, #93).
  *
  * Erase unit 4 KB sector, program unit 256-byte page (mx25r1635f.txt:219,
  * 2136-2139, 2308-2316). */
@@ -85,6 +86,18 @@
 #define FLASH_DEVLIST_A 0x10A000u
 #define FLASH_DEVLIST_B 0x10B000u
 
+/* Server record, slots A and B (#93, docs/design.md "Server record
+ * (#93)"): the tanoclo server's host, port and CA. Written only by the
+ * host provisioning tool over SWD (tools/server/), never by this firmware:
+ * like the identity sectors they lie in no writable area, so src/mx25r.c
+ * panics on any erase or program there. Blank in the bench unit's stock
+ * image (docs/design.md, #37 notes: nothing after 0x102FFF holds data, the
+ * counter log aside), and no image before #93 reads or writes them;
+ * whatever another firmware left there is not taken for a record (magic,
+ * version, length and CRC-32 must match). */
+#define FLASH_SRV_A 0x10C000u
+#define FLASH_SRV_B 0x10D000u
+
 /* The writable areas (exclusive ends), src/mx25r.h mx25r_area(). */
 #define FLASH_SLOTS_BEGIN   FLASH_SLOT_CAND                     /* 0x000000 */
 #define FLASH_SLOTS_END     (FLASH_SLOT_PREV + FLASH_SLOT_SIZE) /* 0x100000 */
@@ -127,6 +140,17 @@ _Static_assert(FLASH_DEVLIST_BEGIN == 0x10A000u && FLASH_DEVLIST_END == 0x10C000
                "device list record (#61) at 0x10A000-0x10BFFF");
 _Static_assert(FLASH_ETAG_END <= FLASH_DEVLIST_BEGIN, "ETag and device list records apart");
 _Static_assert(FLASH_DEVLIST_END <= FLASH_SIZE, "writable areas inside the chip");
+_Static_assert(FLASH_SRV_A == FLASH_DEVLIST_END && FLASH_SRV_B == FLASH_SRV_A + FLASH_SECTOR,
+               "server record (#93) at 0x10C000-0x10DFFF, after the device list");
+_Static_assert(FLASH_SRV_A % FLASH_SECTOR == 0 && FLASH_SRV_B + FLASH_SECTOR <= FLASH_SIZE,
+               "server record sectors aligned, inside the chip");
+/* No writable area reaches the server record: the firmware cannot erase or
+ * program it (src/mx25r.c guard()). Every area ends at or before
+ * FLASH_DEVLIST_END, the highest. */
+_Static_assert(FLASH_SLOTS_END <= FLASH_SRV_A && FLASH_RECORDS_END <= FLASH_SRV_A
+                   && FLASH_BOOT_END <= FLASH_SRV_A && FLASH_ETAG_END <= FLASH_SRV_A
+                   && FLASH_DEVLIST_END <= FLASH_SRV_A,
+               "the firmware cannot erase or program the server record sectors");
 _Static_assert(FLASH_SLOTS_END % FLASH_SECTOR == 0 && FLASH_RECORDS_BEGIN % FLASH_SECTOR == 0
                    && FLASH_RECORDS_END % FLASH_SECTOR == 0 && FLASH_BOOT_END % FLASH_SECTOR == 0
                    && FLASH_ETAG_BEGIN % FLASH_SECTOR == 0 && FLASH_ETAG_END % FLASH_SECTOR == 0
