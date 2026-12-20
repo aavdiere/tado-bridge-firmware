@@ -209,15 +209,22 @@ Nothing touches the bridge before the `y`. If the certificate does not name the 
 
 ## 9. Updates over the network
 
-**From tanoclo's admin portal** (branch `feat/bridge-fw-update` of the fork, until merged into `bridge-pairing-support`): on the Homes tab, open the home's row, choose `build/tado-bridge.bin` under "Bridge firmware" and press Update. The portal and the server both check that the file is an image of this firmware (descriptor at 0x200, length, stack pointer, reset vector), so a PDF or the bootloader's `.bin` is refused with the reason. The page shows the progress until the bridge confirms the new image. Admin login only; the bridge must be connected.
+Build the new image first (`build.md`); the file to install is `build/tado-bridge.bin`. Not `tado-bridge-boot.bin`: that is the bootloader, which an update never replaces, and it is refused.
 
-**From the command line**, with the same effect:
+**From tanoclo's admin portal.** This needs the `feat/bridge-fw-update` branch of tanoclo (it is not yet in `bridge-pairing-support`; check it out in tanoclo's folder and rebuild with `docker compose up -d --build node`).
+
+1. Open `https://<host>/setup/login` and log in as in step 7. The bridge must be connected: it shows in the log as logged in, and the portal refuses an update for a bridge that is not.
+2. On the Homes tab, find the home of the bridge. Under its settings, "Bridge firmware" has a file field. Choose `build/tado-bridge.bin` and press **Update**, then confirm.
+3. The file is checked twice, in the browser and on the server: size (at most 448 KB, a multiple of 4), the descriptor at 0x200, the length it states, the stack pointer and the reset vector. Anything else, such as a PDF or the bootloader, is refused with the reason, and nothing is sent.
+4. The page shows the blocks going to the bridge (about 160 KB, one answer per 1 KB block), then "restarting" while the bridge reboots and its bootloader installs the image, then waits for the bridge to confirm. It ends with "The new image runs and is confirmed". The whole run takes a few minutes; the home is offline while the bridge restarts. One update per bridge at a time.
+
+**From the command line**, with the same effect, from the machine of the server:
 
 ```sh
 tools/update/upload.py upload build/tado-bridge.bin [--bridge SERIAL] [--watch]
 ```
 
-The image goes through tanoclo (the branch of step 3). The bridge checks it, installs it at the next start, and confirms it once it has connected to the server; an image that does not confirm itself is rolled back to the previous one automatically. Write the server record (step 7) before updating to an image that needs it.
+**Safety.** The bridge checks the image's SHA-256 before it takes it, installs it at the next start, and confirms it once it has been connected to the server for 60 s. An image that does not confirm itself is rolled back to the previous one after 3 restarts, and the portal then shows "Not installed". Images are not signed: whoever can log in to the portal can install firmware, so keep the admin password and 2FA of step 7. Write the server record (step 7) before updating to an image that needs it.
 
 ## 10. Going back to stock
 
