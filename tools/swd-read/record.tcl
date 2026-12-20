@@ -93,7 +93,9 @@ proc stub_cmd {cmd addr len ms} {
     if {[lindex $m 3] != $DONE_MAGIC} {
         fail stub-crash "stub stopped without finishing ([string trim [reg pc]])"
     }
-    set st [lindex $m 4]
+    # read_memory gives hex strings ("0xe"): as a number, for the
+    # dictionary lookups below.
+    set st [expr {[lindex $m 4] + 0}]
     if {$st != 0} {
         set why [dict create 1 "unknown command" 2 "address out of range" \
             3 "SPI1 never finished a byte" 4 "flash stays busy (WIP=1)" \

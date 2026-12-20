@@ -20,9 +20,11 @@
 # Nothing printed here contains memory contents.
 #
 # Set by backup.sh: B_DIR B_ELF B_ENTRY B_IDLE B_MBOX B_BUF B_BUFSZ B_END
-# B_SPEED
+# B_FAIL B_SPEED
 # (B_END reset: restart the bridge's own firmware at the end; idle: park
-# the core in the stub so nothing runs before the next run).
+# the core in the stub so nothing runs before the next run; halt: leave the
+# core halted in the stub, for backup.sh --halt; B_FAIL halt: after a
+# failure halt the core instead of `reset run`, also for --halt).
 
 set CHUNK      0x10000
 set TRIES      3
@@ -94,7 +96,9 @@ proc stub_cmd {cmd addr len ms} {
     if {[lindex $m 3] != $DONE_MAGIC} {
         fail stub-crash "stub stopped without finishing ([string trim [reg pc]])"
     }
-    set st [lindex $m 4]
+    # read_memory gives hex strings ("0xe"): as a number, for the
+    # dictionary lookups below.
+    set st [expr {[lindex $m 4] + 0}]
     if {$st != 0} {
         set why [dict create 1 "unknown command" 2 "address out of range" \
             3 "SPI1 never finished a byte" 4 "flash stays busy (WIP=1)" \
@@ -110,6 +114,7 @@ proc main {} {
     global B_DIR B_ELF B_ENTRY B_IDLE B_BUF B_BUFSZ B_END B_SPEED CHUNK CONNECTED
 
     phase connect
+    if {[lsearch -exact {reset idle halt} $B_END] < 0} { fail args "B_END must be reset, idle or halt" }
     # Keep OpenOCD's work area (verify_image_checksum's CRC routine) clear of
     # the stub, which is linked at 0x20000000 where stm32f4x.cfg puts it.
     [target current] configure -work-area-phys 0x20018000 -work-area-size 0x4000 -work-area-backup 0
@@ -189,7 +194,7 @@ proc main {} {
     phase finish
     if {$B_END eq "reset"} {
         reset run
-    } else {
+    } elseif {$B_END eq "idle"} {
         resume $B_IDLE
     }
     say DONE
@@ -202,7 +207,11 @@ if {[catch {main} err]} {
         say "FAIL unexpected $STEP: $err"
     }
     # Restart the bridge's own firmware: the stub may have replaced its RAM.
-    if {$CONNECTED} { catch {reset run} }
+    # With backup.sh --halt (B_FAIL halt) the core stays halted instead, so
+    # the firmware does not run after a failed backup either.
+    if {$CONNECTED} {
+        if {[info exists B_FAIL] && $B_FAIL eq "halt"} { catch {halt} } else { catch {reset run} }
+    }
     shutdown error
 } else {
     shutdown

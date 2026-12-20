@@ -3,12 +3,19 @@
 # external flash (2 MiB), option bytes, OTP and unique ID. Reads everything
 # twice, in two separate OpenOCD sessions, and keeps the result only if
 # both runs agree byte for byte. Read-only; then resets the bridge so its
-# own firmware runs again.
+# own firmware runs again (not with --halt).
 #
-# Usage: tools/backup.sh [-o|--out DIR]
-#   DIR    where the backup goes; created if missing. Must be outside any
-#          git repository: the backup holds the bridge's network key and
-#          identity. Without -o a temporary folder (mktemp -d) is used.
+# Usage: tools/backup.sh [-o|--out DIR] [--halt]
+#   DIR     where the backup goes; created if missing. Must be outside any
+#           git repository: the backup holds the bridge's network key and
+#           identity. Without -o a temporary folder (mktemp -d) is used.
+#   --halt  leave the core halted at the end instead of resetting it, so
+#           the firmware does not run between this backup and what comes
+#           next (tools/restore.sh --save and its final check). Every boot
+#           of our firmware moves its frame counter log on by a reservation
+#           (docs/design.md, "Counter log"): a backup followed by a boot no
+#           longer holds the counter state, and restoring it would rewind
+#           the counter. The core stays halted until a reset or power cycle.
 #
 # Needs openocd and arm-none-eabi-gcc (it builds its own SRAM stub,
 # tools/swd-read/stub.c). Power the bridge over USB, ST-Link 3V3 open.
@@ -28,13 +35,15 @@ iface=${OPENOCD_INTERFACE:-interface/stlink.cfg}
 speed=${BACKUP_SWD_KHZ:-4000}
 [[ $speed =~ ^[0-9]+$ ]] || { echo "BACKUP_SWD_KHZ must be a number (kHz)" >&2; exit 2; }
 
-usage() { sed -n '8,12s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '8,19s/^# \{0,1\}//p' "$0"; }
 
 out=
+end=reset
 while [ $# -gt 0 ]; do
     case $1 in
         -o|--out)  [ $# -ge 2 ] || { usage >&2; exit 2; }; out=$2; shift 2 ;;
         --out=*)   out=${1#--out=}; shift ;;
+        --halt)    end=halt; shift ;;
         -h|--help) usage; exit 0 ;;
         *)         usage >&2; exit 2 ;;
     esac
@@ -62,7 +71,10 @@ die() {
         echo "  $cause"
         for d in "$@"; do echo "  $d"; done
         echo
-        if [[ $step == run* ]]; then
+        if [[ $step == run* && $end == halt ]]; then
+            echo "Nothing was written to the bridge's flash. The core was left halted"
+            echo "(--halt); a reset or power cycle starts its firmware."
+        elif [[ $step == run* ]]; then
             echo "Nothing was written to the bridge's flash. If it does not come back"
             echo "up by itself, unplug its USB power and plug it in again."
         fi
@@ -150,9 +162,11 @@ sym() { arm-none-eabi-nm "$elf" | awk -v s="$1" '$3 == s { print "0x" $1 }'; }
 for s in stub_entry stub_idle mbox buf _end; do
     [ -n "$(sym $s)" ] || die "stub symbol $s missing"
 done
-# The read-only build: no write path (stub.c builds it only with
-# -DSTUB_SECTOR_WRITE, which is never set here).
-[ -z "$(sym sector_write)" ] || die "the stub was built with its write path"
+# The read-only build: no write path (stub.c builds one only with
+# -DSTUB_SECTOR_WRITE or -DSTUB_FULL_WRITE, never set here).
+for s in sector_write sector_put flash_crc; do
+    [ -z "$(sym $s)" ] || die "the stub was built with its write path ($s)"
+done
 # The stub must end below OpenOCD's work area (backup.tcl, stub.ld).
 (( $(sym _end) <= 0x20018000 )) || die "stub reaches into OpenOCD's work area"
 
@@ -240,7 +254,7 @@ run() { # n end
     # The subshell inherits set -e: report OpenOCD's exit status from an if.
     # Its PID goes to a file for on_interrupt.
     done < <(openocd -f "$iface" -f target/stm32f4x.cfg \
-                -c "set B_DIR {$dir}; set B_ELF {$elf}; set B_END $2; set B_SPEED $speed" \
+                -c "set B_DIR {$dir}; set B_ELF {$elf}; set B_END $2; set B_FAIL $end; set B_SPEED $speed" \
                 -c "set B_ENTRY $(sym stub_entry); set B_IDLE $(sym stub_idle)" \
                 -c "set B_MBOX $(sym mbox); set B_BUF $(sym buf); set B_BUFSZ 0x10000" \
                 -f "$repo/tools/swd-read/backup.tcl" 2>&1 &
@@ -275,13 +289,23 @@ attempt() { # n end
 }
 
 # Ctrl-C: OpenOCD ignores SIGINT and SIGTERM while it runs a script, so
-# kill it, then reset the bridge so its own firmware runs again.
+# kill it, then reset the bridge so its own firmware runs again (with
+# --halt: halt the core instead, so the firmware still does not run).
 on_interrupt() {
     trap - INT TERM
     end_bar
     if [ -s "$work/openocd.pid" ]; then
         kill -KILL "$(cat "$work/openocd.pid")" 2>/dev/null || true
         sleep 1
+    fi
+    if [ "$end" = halt ]; then
+        echo "Interrupted. Nothing was written to the bridge's flash; halting its core (--halt)..." >&2
+        if timeout 20 openocd -f "$iface" -f target/stm32f4x.cfg -c "init; halt; shutdown" >>"$log" 2>&1; then
+            echo "The core is halted: the firmware does not run until a reset or power cycle." >&2
+        else
+            echo "Could not halt it: the firmware may be running." >&2
+        fi
+        exit 130
     fi
     echo "Interrupted. Nothing was written to the bridge's flash; resetting it..." >&2
     if timeout 20 openocd -f "$iface" -f target/stm32f4x.cfg -c "init; reset run; shutdown" >>"$log" 2>&1; then
@@ -295,7 +319,7 @@ trap on_interrupt INT TERM
 echo "Backing up the bridge into $out" >&2
 t0=$(date +%s)
 attempt 1 idle
-attempt 2 reset
+attempt 2 "$end"
 
 # --- compare ---------------------------------------------------------------
 
@@ -330,7 +354,11 @@ Backup complete in $((t1 - t0)) s: both runs identical.
   $out/otp.bin            OTP area, 528 B
   $out/uid.bin            unique ID, 12 B
   $out/SHA256SUMS, $out/backup.log
-The bridge was reset and runs its own firmware again.
+$(if [ "$end" = halt ]; then
+    echo "The core is halted (--halt): the firmware does not run until a reset or power cycle."
+else
+    echo "The bridge was reset and runs its own firmware again."
+fi)
 This backup holds the bridge's network key and identity: keep it private
 and outside any git repository.
 EOF
