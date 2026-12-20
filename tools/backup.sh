@@ -231,7 +231,7 @@ fail_cause() { # code text
 # One OpenOCD session. Sets failcode, failtext, rc; returns 1 on failure.
 run() { # n end
     local n=$1 dir=$out/run$1 line ok=0 r d t
-    failcode= failtext= rc=
+    failcode='' failtext='' rc=''
     rm -rf "$dir"
     mkdir -p "$dir"
     echo "Run $n of 2 (SWD $speed kHz)" >&2

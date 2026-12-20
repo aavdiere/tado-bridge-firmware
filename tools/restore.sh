@@ -56,7 +56,7 @@ data=(internal.bin external.bin option-bytes.bin uid.bin)
 
 usage() { sed -n '7,19s/^# \{0,1\}//p' "$0"; }
 
-bdir= save= check=0 yes=0 halt=0 other=0 rewind=0
+bdir='' save='' check=0 yes=0 halt=0 other=0 rewind=0
 while [ $# -gt 0 ]; do
     case $1 in
         --save)         [ $# -ge 2 ] || { usage >&2; exit 2; }; save=$2; shift 2 ;;
@@ -86,6 +86,8 @@ proof=          # the read-back folder of the proof (holds the key)
 mon_pid=        # the background monitor of the running OpenOCD session
 interrupted=0   # Ctrl-C outside a session
 bar_open=0
+# Set by each phase's $work/result (monitor() writes it, run_phase sources it).
+ok=0 stopped=0 c_int=0 c_ierase='' c_ext=0 c_xslots=0 c_xrec=0 c_s0='' c_ctr=''
 
 say() { printf '%s\n' "$*" >&2; }
 end_bar() { if [ "$bar_open" = 1 ]; then echo >&2; bar_open=0; fi; }
@@ -347,8 +349,8 @@ bar() { # region done total
 # show its progress, and write the result to $work/result as shell
 # assignments.
 monitor() { # phase
-    local ph=$1 slog=$work/session.log seen=0 total line pid rc cur=
-    local r_fail= r_text= r_done=0 r_stop=0 r_int=0 r_ierase= r_ext=0 r_xslots=0 r_xrec=0 r_s0= r_jedec= r_wrote= r_ctr=
+    local ph=$1 slog=$work/session.log seen=0 total line pid rc cur=''
+    local r_fail='' r_text='' r_done=0 r_stop=0 r_int=0 r_ierase='' r_ext=0 r_xslots=0 r_xrec=0 r_s0='' r_jedec='' r_wrote='' r_ctr=''
     : >"$slog"
     setsid openocd -f "$iface" -f target/stm32f4x.cfg \
         -c "set R_PHASE $ph; set R_SPEED $speed; set R_DIR {$work}; set R_STOP {$work/stop}" \

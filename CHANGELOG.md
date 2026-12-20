@@ -6,7 +6,7 @@ When a version is tagged, its section below becomes the release notes on GitHub.
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-19
+## [0.1.0] - 2026-12-20
 
 First public release. Experimental: verified on one bench bridge only, on a test network of its own. Keep a way to control the heating by hand.
 
@@ -31,6 +31,8 @@ First public release. Experimental: verified on one bench bridge only, on a test
 - Zone plane: answers to devices' zone pushes, and relay between members of a zone (#65).
 - Over-the-air self-update with automatic rollback, safe against power cuts.
 - Factory reset.
+- Install tools over SWD: `tools/check-connection.sh` (ST-Link and Ethernet check), `tools/backup.sh` (both flashes read twice and compared) and `tools/restore.sh` (writes a full backup back, stock firmware included) (#104).
+- Firmware revision 256.1 in the bridge's status to the server: 256 + major, then minor, so it never clashes with a stock version.
 - Optional build mode that talks to tado's cloud directly (`SERVER_MODE=tado`), with firmware pushes from the cloud refused.
 
 ### Known limits
