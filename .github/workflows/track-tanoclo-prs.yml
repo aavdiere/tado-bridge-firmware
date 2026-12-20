@@ -1,0 +1,29 @@
+name: track-tanoclo-prs
+
+# Once a day, update the tanoclo pull request checklist in issue #38:
+# tick merged pull requests, and comment on #38 when one is closed without
+# merge or gets a review or comment (tools/track-tanoclo-prs.sh). Reads the
+# public tanoclo repository; writes only to issue #38.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: track-tanoclo-prs
+
+jobs:
+  track:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Update issue #38
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRACK_REPO: ${{ github.repository }}
+        run: tools/track-tanoclo-prs.sh
