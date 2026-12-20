@@ -187,3 +187,7 @@ OpenOCD's `rtt stop` does not stop its polling of the target. Stop the OpenOCD p
 After the SWD write of the #65 image (reset 14:39:41), the spare's first context-0 push (14:40:24) was not answered: the radio task's member set is empty after a restart and a device joins it only with its first relayed uplink (14:42:32). Before judging a zone-plane change by the sync icon, wait for the spare's first relayed uplink, or turn the wheel once and then push again. The gap goes away with the device list in flash (P10 stage 1) [I]. Details: `radio-runtime.md`, "Zone plane (#65)".
 
 P10 stage 3 bench log (2026-12-10): `test-bench-p10.md` (split off: this file is at the 256 KB size limit of `tools/check-no-firmware.sh`).
+
+## Bench lesson: stopping tanoclo-ws takes the portal down (2026-12-20) [V]
+
+Stopping `tanoclo-ws` in the tanoclo CT to keep a candidate from confirming (rollback test) also took the owner's portal behind nginx down with 502 (17:04:51 onward). Warn the owner first, or block only the bridge's connection. The bench bridge now runs the v0.1.0 release binaries (`release-pass-v0.1.0.md`).

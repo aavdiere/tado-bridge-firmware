@@ -131,3 +131,5 @@ Open points of P10 stages 1 and 2 (#61, device list and 64 devices; #62, any dev
 | 21 | Radio security and pairing requirements | Documented; see "Link security and pairing" in `radio.md`. Follow-ups are #26-28 |
 | 22 | Must existing devices stay paired? | No. Decision: they are re-paired, so the old network key need not be carried over |
 | 24 | Does device pairing need the MFI337S3959? | No (user decision). Follow freedo and tanoclo; the wiki's HomeKit Accessory Protocol statement is not followed |
+| 47 | Two ACKs in `~/ib01-captures/run-1216d-psa` with a late envelope and short preamble (gaps 1061.8 and 981.9 us by preamble start), found by re-analysis in a lossy capture (2026-12-20, low confidence) | Open: check whether the ACKs were late or the envelope detection was off (`release-pass-v0.1.0.md`) [I] |
+| 48 | Far device 0 (-79 to -96 dBm) misses most downlinks, and the airtime budget saturates at 74-83 s of 90 s/h so full trains are refused | Seen on 2026-12-19 (gcc 16) and 2026-12-20 (gcc 13), the designed threshold (`src/airtime.h:69`); not a regression [V] (`release-pass-v0.1.0.md`) |

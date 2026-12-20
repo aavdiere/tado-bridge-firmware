@@ -38,6 +38,7 @@ Citations such as `freedo/docs/PROTOCOL.md:1305` are relative to a working folde
 | [`test-bench.md`](test-bench.md) | Bench setup (ST-Link, Ethernet, RTL-SDR), what Claude may do on hardware, protecting the stock network. |
 | [`bench-radio.md`](bench-radio.md) | Bench radio and over-the-air records: channel scan, demodulator, stock network reference, first transmit, pairing, ACK timing, joiner report, P7.1 channel 26 plan (split off `test-bench.md`, 2026-12-15). |
 | [`bench-flash-update.md`](bench-flash-update.md) | Bench flash, bootloader, update and identity records: flash work during traffic, bootloader, self-update, identity v2, P8 images, power cut, batch C, P8.2 step 6 (split off `test-bench.md`, 2026-12-15). |
+| [`release-pass-v0.1.0.md`](release-pass-v0.1.0.md) | v0.1.0 release bench pass (#98): gcc-13 image, SDR, OTA, rollback, release .bin flash. |
 | [`test-bench-p10.md`](test-bench-p10.md) | P10 stage 3 bench log and lessons (split off `test-bench.md`). |
 | [`p71-results.md`](p71-results.md) | Stage P7.1 (#20) results on channel 26: receive-only baseline, runs A1 (LBT on) and B (LBT off), the move back to channel 16. |
 | [`pan43-results.md`](pan43-results.md) | Own PAN ID (#43) bench results: the spare accepts only PAN `0xABCD`; what stays in the code. |
