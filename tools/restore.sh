@@ -115,10 +115,19 @@ state_msg() {
     echo "It checks every sector again and writes only what still differs."
 }
 
+reset_run() {
+    echo "=== reset run $(date -Is)" >>"$log"
+    timeout 30 openocd -f "$iface" -f target/stm32f4x.cfg \
+        -c "adapter speed $speed" -c "init; reset run; shutdown" >>"$log" 2>&1
+}
+
 # The bridge's own firmware again, if nothing was written and --halt was
 # not given (a run that wrote leaves it halted until the restore is done).
 leave_bridge() {
-    if { [ "$wrote" = 1 ] && [ "$complete" = 0 ]; } || [ "$step" = prepare ]; then return; fi
+    # Nothing to undo before the first session: the steps up to "prepare
+    # files" do not touch the bridge.
+    case $step in prepare | prerequisites | "build stub" | "prepare files") return ;; esac
+    if [ "$wrote" = 1 ] && [ "$complete" = 0 ]; then return; fi
     if [ "$halt" = 1 ]; then
         echo "The core is left halted (--halt)."
         return
@@ -492,12 +501,6 @@ stop_here() {
         echo "Log: $log"
     } >&2
     exit 130
-}
-
-reset_run() {
-    echo "=== reset run $(date -Is)" >>"$log"
-    timeout 30 openocd -f "$iface" -f target/stm32f4x.cfg \
-        -c "adapter speed $speed" -c "init; reset run; shutdown" >>"$log" 2>&1
 }
 
 # --- the restore -------------------------------------------------------------------

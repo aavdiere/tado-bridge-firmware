@@ -70,7 +70,9 @@ rm "$T/nouid/uid.bin"
 refused "uid.bin missing" "has no uid.bin" "$T/nouid"
 
 cp -r "$T/good" "$T/damaged"
-printf '\x00' | dd of="$T/damaged/external.bin" bs=1 seek=4096 conv=notrunc status=none
+# One bit flipped (a fixed byte could already hold the value written).
+b=$(od -An -tu1 -j4096 -N1 "$T/damaged/external.bin" | tr -d ' ')
+printf "\\$(printf %03o $((b ^ 1)))" | dd of="$T/damaged/external.bin" bs=1 seek=4096 conv=notrunc status=none
 refused "damaged" "does not match its SHA256SUMS" "$T/damaged"
 
 cp -r "$T/good" "$T/short"
