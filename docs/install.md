@@ -213,9 +213,9 @@ If successful, the cloud LED should remain lit. You can now use MQTT to connect 
 
 Build the new image first (`build.md`); the file to install is `build/tado-bridge.bin`. Not `tado-bridge-boot.bin`: that is the bootloader, which an update never replaces, and it is refused.
 
-**From tanoclo's admin portal.** This needs the `feat/bridge-fw-update` branch of tanoclo (it is not yet in `bridge-pairing-support`; check it out in tanoclo's folder and rebuild with `docker compose up -d --build node`).
+**From tanoclo's admin portal.** This needs the `feat/bridge-fw-update` branch of tanoclo (at least `abfb9d9`: earlier commits have a dead Update button and a login that needs cleared cookies) (it is not yet in `bridge-pairing-support`; check it out in tanoclo's folder and rebuild with `docker compose up -d --build node`).
 
-1. Open `https://<host>/setup/login` and log in as in step 7. The bridge must be connected: it shows in the log as logged in, and the portal refuses an update for a bridge that is not.
+1. Open `https://<host>/setup/login` and log in as in step 7. The bridge must be connected: it shows in the log as logged in, and the portal refuses an update for a bridge that is not. Use the address set as `TANOCLO_DOMAIN` in step 3: tanoclo refuses the upload with "forbidden" from any other address, such as a reverse-proxy name (`ws-server/api/server.js` origin check).
 2. On the Homes tab, find the home of the bridge. Under its settings, "Bridge firmware" has a file field. Choose `build/tado-bridge.bin` and press **Update**, then confirm.
 3. The file is checked twice, in the browser and on the server: size (at most 448 KB, a multiple of 4), the descriptor at 0x200, the length it states, the stack pointer and the reset vector. Anything else, such as a PDF or the bootloader, is refused with the reason, and nothing is sent.
 4. The page shows the blocks going to the bridge (about 160 KB, one answer per 1 KB block), then "restarting" while the bridge reboots and its bootloader installs the image, then waits for the bridge to confirm. It ends with "The new image runs and is confirmed". The whole run takes a few minutes; the home is offline while the bridge restarts. One update per bridge at a time.
