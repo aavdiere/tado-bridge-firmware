@@ -209,6 +209,10 @@ Nothing touches the bridge before the `y`. If the certificate does not name the 
 
 ## 9. Updates over the network
 
+**From tanoclo's admin portal** (branch `feat/bridge-fw-update` of the fork, until merged into `bridge-pairing-support`): on the Homes tab, open the home's row, choose `build/tado-bridge.bin` under "Bridge firmware" and press Update. The portal and the server both check that the file is an image of this firmware (descriptor at 0x200, length, stack pointer, reset vector), so a PDF or the bootloader's `.bin` is refused with the reason. The page shows the progress until the bridge confirms the new image. Admin login only; the bridge must be connected.
+
+**From the command line**, with the same effect:
+
 ```sh
 tools/update/upload.py upload build/tado-bridge.bin [--bridge SERIAL] [--watch]
 ```
