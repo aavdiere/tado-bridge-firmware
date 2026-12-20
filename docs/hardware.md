@@ -325,7 +325,7 @@ Bench bridge running our generic image (no identity, placeholder MAC), USB power
 - Counter-log guard: refused if the bridge's frame counter log (0x104000-0x105FFF) is ahead of the backup's (`--allow-counter-rewind` overrides). `tools/backup.sh --halt` leaves the core halted so a saved copy cannot be outrun by the firmware.
 - `fw-reviewer` verdict 2026-12-20: safe to run, two rounds. The first found a compare bug on the hex mailbox status in `restore.tcl`, `backup.tcl` and `record.tcl`; fixed.
 
-Bench round trip, 2026-12-20 (UTC), bench bridge, USB power **[V]**. Logs are outside git (`~/ib01-backups/stock-2026-12-19/restore-20261220T135834.log`, `~/ib01-backups/custom-2026-12-20/restore-20261220T143244.log`):
+Bench round trip, 2026-12-20 (UTC), bench bridge, USB power **[V]**. Logs are outside git (`~/ib01-backups/stock-2026-12-19/restore-20261220T135834.log`, `~/ib01-backups/custom-2026-12-20/restore-20261220T143244.log`; the log names use local time, CET, so the custom restore ran about 13:33-13:38 UTC):
 
 - Halted backup `~/ib01-backups/dryrun-2026-12-20` (62 s). `restore.sh --check` against it: 0 of 128 internal pieces and 0 of 512 external sectors differ, counter not ahead.
 - `restore.sh --save ~/ib01-backups/custom-2026-12-20 ~/ib01-backups/stock-2026-12-19`: the saved copy equals the dry-run backup in all 5 files, so the firmware did not run between. Written: 82 of 128 internal pieces (erase sectors 0, 4, 5, 6) and 9 external sectors (0x100000, 0x102000, 0x104000, 0x108000-0x10D000). Final CRC and read-back OK, 374 s in total.
@@ -333,7 +333,7 @@ Bench round trip, 2026-12-20 (UTC), bench bridge, USB power **[V]**. Logs are ou
 - `restore.sh ~/ib01-backups/custom-2026-12-20`: 82 internal pieces (erase 0, 5, 6), 10 external sectors, counter "no valid entry on the bridge", final and read-back OK, 307 s.
 - Option bytes 0x5510aaef 0x5510aaef 0x80007fff 0x80007fff (FLASH_OPTCR 0x0fffaaed) before and after every phase of both runs.
 - After: RTT shows build f123d73, channel 16, session to tanoclo up (PUT neighbors 2.04), 8 ACKs sent, 5 uplinks in 60 s.
-- SDR check of channel 26: pending.
+- SDR, receive only, 13:40:32-13:55:32 UTC, channels 16 and 26 in one capture (`tools/sdr/watch26.py`): 0 frames of ours on channel 26 (564 other CRC-OK frames, the stock network); at least 1052 of ours on channel 16 (1039 wake-ups in 92 trains, 11 Enhanced ACKs, 2 data frames), most in the first 5 minutes (catch-up with the devices [I]). Captures and `summary.txt` in `~/ib01-captures/restore-1220/sdr/`, outside git.
 
 ## Not reviewed
 
