@@ -1,5 +1,7 @@
 # Tado Bridge Firmware
 
+[![Support on Tipeee](https://img.shields.io/badge/Support%20on-Tipeee-f2545b?style=for-the-badge)](https://en.tipeee.com/achimvandierendonck/)
+
 Replacement firmware for the tado Internet Bridge (IB01). The bridge talks to a self-hosted [tanoclo](https://github.com/tanoclo/tanoclo) server instead of the tado cloud, and relays between that server and your tado devices over 868 MHz. An optional build mode talks to tado's cloud directly (see [`docs/design.md`](docs/design.md), "Server mode").
 
 This is heavily AI-assisted work. The code and the documentation were written largely with AI assistance, under the direction of the project owner. Behavior was checked with automated tests, and on a real bridge only where the [Status](#status) section says so.
@@ -15,6 +17,7 @@ This project is not affiliated with tado. tado is a trademark of its owner. The 
 - [Safety](#safety)
 - [Documentation](#documentation)
 - [Development](#development)
+- [Support](#support)
 - [Licence](#licence)
 - [FAQ](#faq)
 
@@ -90,6 +93,12 @@ Security reports: [`SECURITY.md`](SECURITY.md).
 **Never commit firmware.** A dump of a real bridge holds its network key. Firmware images, flash dumps, captures and keys must never enter this repository. `.gitignore`, `tools/check-no-firmware.sh` and the `no-firmware` GitHub Action enforce it. Enable the pre-commit hook once per clone with `git config core.hooksPath .githooks`, and never bypass it with `git add -f` or `--no-verify`.
 
 **Working with Claude Code.** `CLAUDE.md` gives the project rules, and `.claude/agents/` defines subagents with a fixed model and effort for each kind of task. Mapping per stage: [`docs/prototype-plan.md`](docs/prototype-plan.md#subagents-per-stage).
+
+## Support
+
+If this firmware is useful to you, you can support its development on Tipeee:
+
+[![Support on Tipeee](https://img.shields.io/badge/Support%20on-Tipeee-f2545b?style=for-the-badge)](https://en.tipeee.com/achimvandierendonck/)
 
 ## Licence
 
