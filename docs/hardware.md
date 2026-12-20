@@ -314,6 +314,27 @@ Bench bridge running our generic image (no identity, placeholder MAC), USB power
 - The bridge kept running after each way out: `n`, end of input and Ctrl-C at the question, and Ctrl-C during a read session (0.3 s and 0.6 s after the start, at 1000 kHz). `tools/check-connection.sh` read the MAC each time, a few seconds later. The image needs over 1 s after a reset before it sets up SPI2, so a check right after the reset reports `skip ethernet`.
 - Ctrl-C during a write and a failed write were checked with a fake `openocd` only (no hardware): the write is allowed to finish, then the tool stops; a failed write says the sector may hold a partial record and the other sector is unchanged [I].
 
+## Restore tool (#104)
+
+`tools/restore.sh` (install guide, step 10) writes a `tools/backup.sh` folder back: `internal.bin` and `external.bin`, then proves it with a fresh backup compared byte for byte (`tools/restore.sh:1-45`). **[D]** for the design; bench results below **[V]**.
+
+- Stub build `-DSTUB_FULL_WRITE` of `tools/swd-read/stub.c` adds CMD_SECTOR (4) and CMD_CRC (5), same flash opcodes as the record writer and nothing else. CMD_SECTOR writes one whole 4 KB sector anywhere in the chip (0x000000-0x1FF000), skips it if equal, otherwise always erases first. Every SE and PP is checked in `flash_cmd()` to lie below 0x200000 (`tools/swd-read/stub.c:24-32`).
+- Phases, one OpenOCD session each (`tools/swd-read/restore.tcl:6-34`): check (read-only), erase0 (internal sector 0, so nothing runs on a reset until the last piece of int), ext, int (sectors 1-7, then 0, vector table last), final (CRC of both flashes). Each is resumable.
+- SWD clock 480 kHz, held across resets by replacing the `reset-init` event of `target/stm32f4x.cfg` (`tools/swd-read/restore.tcl:181-200`).
+- Every phase checks MCU, unique ID and option bytes against the backup's, and again at the end; option bytes, OTP, mass and chip erase are never touched (`tools/swd-read/restore.tcl:40-52`).
+- Counter-log guard: refused if the bridge's frame counter log (0x104000-0x105FFF) is ahead of the backup's (`--allow-counter-rewind` overrides). `tools/backup.sh --halt` leaves the core halted so a saved copy cannot be outrun by the firmware.
+- `fw-reviewer` verdict 2026-12-20: safe to run, two rounds. The first found a compare bug on the hex mailbox status in `restore.tcl`, `backup.tcl` and `record.tcl`; fixed.
+
+Bench round trip, 2026-12-20 (UTC), bench bridge, USB power **[V]**. Logs are outside git (`~/ib01-backups/stock-2026-12-19/restore-20261220T135834.log`, `~/ib01-backups/custom-2026-12-20/restore-20261220T143244.log`):
+
+- Halted backup `~/ib01-backups/dryrun-2026-12-20` (62 s). `restore.sh --check` against it: 0 of 128 internal pieces and 0 of 512 external sectors differ, counter not ahead.
+- `restore.sh --save ~/ib01-backups/custom-2026-12-20 ~/ib01-backups/stock-2026-12-19`: the saved copy equals the dry-run backup in all 5 files, so the firmware did not run between. Written: 82 of 128 internal pieces (erase sectors 0, 4, 5, 6) and 9 external sectors (0x100000, 0x102000, 0x104000, 0x108000-0x10D000). Final CRC and read-back OK, 374 s in total.
+- The owner's tado app found the bridge running stock.
+- `restore.sh ~/ib01-backups/custom-2026-12-20`: 82 internal pieces (erase 0, 5, 6), 10 external sectors, counter "no valid entry on the bridge", final and read-back OK, 307 s.
+- Option bytes 0x5510aaef 0x5510aaef 0x80007fff 0x80007fff (FLASH_OPTCR 0x0fffaaed) before and after every phase of both runs.
+- After: RTT shows build f123d73, channel 16, session to tanoclo up (PUT neighbors 2.04), 8 ACKs sent, 5 uplinks in 60 s.
+- SDR check of channel 26: pending.
+
 ## Not reviewed
 
 The flash memory map and the patch procedures were not reviewed. Pointer: `tanoclo/patch_ib_firmware/README.md`.

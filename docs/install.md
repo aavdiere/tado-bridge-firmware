@@ -230,10 +230,24 @@ tools/update/upload.py upload build/tado-bridge.bin [--bridge SERIAL] [--watch]
 
 ## 10. Going back to stock
 
-Write the backup of step 2 back. The internal flash:
+`tools/restore.sh` writes a backup folder of step 2 back, internal and external flash, over SWD (`tools/restore.sh:1-45`). Same cabling as step 2: USB power, ST-Link 3V3 open, no other OpenOCD running.
+
+1. Save what the bridge holds now, so that you can come back to our firmware, and name the stock backup:
+
+   ```sh
+   tools/restore.sh --save ~/ib01-backups/before-stock-$(date +%F) ~/ib01-backups/stock-YYYY-MM-DD
+   ```
+
+   `--save DIR` first runs `tools/backup.sh -o DIR --halt`. The core is halted for that backup, so our firmware cannot run and advance its frame counter between the saved copy and the restore. A copy taken while it ran could hold an older counter, and restoring it later would rewind the counter under the same network key (`tools/restore.sh:19-26`).
+2. To see what would be written without writing anything, add `--check` (a dry run).
+3. The tool compares the bridge with the backup and prints a summary of what differs. Answer `y` at `[y/N]` to write. Plan on 5 to 6 minutes. It ends with a CRC of both flashes against the backup and a fresh backup compared byte for byte, then resets the bridge, which starts the restored firmware.
+
+Never restore the stock firmware with Ethernet plugged in unless you want it to reach the tado cloud.
+
+To come back to our firmware, restore the folder you saved in step 1:
 
 ```sh
-openocd -f interface/stlink.cfg -f target/stm32f4x.cfg -c "program $HOME/ib01-backups/stock-YYYY-MM-DD/internal.bin 0x08000000 verify reset exit"
+tools/restore.sh ~/ib01-backups/before-stock-YYYY-MM-DD
 ```
 
-The external flash (`external.bin`) needs a full-chip write over SWD, which this repo has no tool for yet.
+If a restore stops or fails, run the same command again without `--save`; it continues. A backup whose frame counter log is behind the bridge's is refused by default (`--allow-counter-rewind`); do not override that unless you know why. A backup made from another bridge is refused too, since it holds that bridge's identity and key (`--other-bridge`). Option bytes and OTP are never written.
