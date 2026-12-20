@@ -32,6 +32,7 @@ First public release. Experimental: verified on one bench bridge only, on a test
 - Over-the-air self-update with automatic rollback, safe against power cuts.
 - Factory reset.
 - Install tools over SWD: `tools/check-connection.sh` (ST-Link and Ethernet check), `tools/backup.sh` (both flashes read twice and compared) and `tools/restore.sh` (writes a full backup back, stock firmware included) (#104).
+- `tools/flash.sh` also flashes the release `.bin` files, each at the address its contents show; the records in external flash, the network included, stay.
 - Firmware revision 256.1 in the bridge's status to the server: 256 + major, then minor, so it never clashes with a stock version.
 - Optional build mode that talks to tado's cloud directly (`SERVER_MODE=tado`), with firmware pushes from the cloud refused.
 

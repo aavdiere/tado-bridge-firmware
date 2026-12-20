@@ -113,7 +113,11 @@ Also change the passwords and secrets that tanoclo's `docker-compose.yml` ships 
 
 The branch `bridge-pairing-support` is needed until tanoclo merges it: without it, pairing from the server and OTA updates do not work.
 
-## 4. Build
+## 4. Build, or download a release
+
+Either take the prebuilt images of a [release](https://github.com/aavdiere/tado-bridge-firmware/releases): download `tado-bridge-boot.bin`, `tado-bridge.bin` and `SHA256SUMS` into one folder and check them there with `sha256sum -c --ignore-missing SHA256SUMS`. They are the default build (channel 16, transmitter on, no server built in), the same image for everyone. Skip to step 5.
+
+Or build it yourself:
 
 ```sh
 make
@@ -130,11 +134,19 @@ The defaults are channel 16, polite spectrum access and the transmitter on; othe
 
 ## 5. Flash
 
+Your own build:
+
 ```sh
 make flash
 ```
 
-It writes the bootloader and the application, verifies both, and restarts the bridge. It does not touch option bytes. The bridge has no identity yet: `tools/check-connection.sh` shows the placeholder MAC `02:7a:d0:b1:00:01` until step 6.
+A release, from the folder you downloaded it to (the bootloader first):
+
+```sh
+tools/flash.sh ~/Downloads/v0.1.0/tado-bridge-boot.bin ~/Downloads/v0.1.0/tado-bridge.bin
+```
+
+`tools/flash.sh` finds each `.bin` file's address from its contents (bootloader at `0x08000000`, application at `0x08010000`) and refuses a file that is neither. Either way it writes the bootloader and the application, verifies both, and restarts the bridge. It writes only the internal flash: an identity, network or server record already in the external flash stays, so flashing a newer release keeps your paired devices. It does not touch option bytes. The bridge has no identity yet: `tools/check-connection.sh` shows the placeholder MAC `02:7a:d0:b1:00:01` until step 6.
 
 ## 6. Identity record
 
@@ -211,7 +223,7 @@ If successful, the cloud LED should remain lit. You can now use MQTT to connect 
 
 ## 9. Updates over the network
 
-Build the new image first (`build.md`); the file to install is `build/tado-bridge.bin`. Not `tado-bridge-boot.bin`: that is the bootloader, which an update never replaces, and it is refused.
+The file to install is `tado-bridge.bin` of a newer release (checked against its `SHA256SUMS`), or `build/tado-bridge.bin` of your own build (`build.md`). Not `tado-bridge-boot.bin`: that is the bootloader, which an update never replaces, and it is refused.
 
 **From tanoclo's admin portal.** This needs the `feat/bridge-fw-update` branch of tanoclo (at least `abfb9d9`: earlier commits have a dead Update button and a login that needs cleared cookies) (it is not yet in `bridge-pairing-support`; check it out in tanoclo's folder and rebuild with `docker compose up -d --build node`).
 

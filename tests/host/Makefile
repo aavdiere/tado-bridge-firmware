@@ -283,7 +283,8 @@ SERVER_TOOL := $(ROOT)/build/host-tools/server-record
 # address and CRC rules on the host; test_restore_tcl.sh runs restore.tcl's
 # phases against a simulated bridge in OpenOCD's Tcl (no adapter, no
 # hardware); test_restore_tool.sh checks restore.sh's refusals before it
-# touches a bridge, with a fake openocd.
+# touches a bridge, with a fake openocd; test_flash_tool.sh checks the
+# OpenOCD commands tools/flash.sh builds for ELFs and release .bin files.
 run: $(addprefix $(OUT)/,$(TESTS)) $(OUT)/test_tls_trust identity-tool server-tool
 	@fail=0; for t in $(addprefix $(OUT)/,$(TESTS)); do $$t || fail=1; done; \
 	./test_tls_trust.sh $(OUT)/test_tls_trust $(OUT)/tls-trust || fail=1; \
@@ -292,6 +293,7 @@ run: $(addprefix $(OUT)/,$(TESTS)) $(OUT)/test_tls_trust identity-tool server-to
 	./test_swd_stub.sh $(OUT)/swd-stub || fail=1; \
 	./test_restore_tcl.sh $(OUT)/restore-tcl || fail=1; \
 	./test_restore_tool.sh $(OUT)/restore-tool || fail=1; \
+	./test_flash_tool.sh $(OUT)/flash-tool || fail=1; \
 	./test_upload_tool.sh $(OUT)/test_fwupd $(OUT)/upload-tool || fail=1; \
 	./test_channel_build.sh $(OUT)/channel-build || fail=1; \
 	./test_config_isolation.sh $(OUT)/config-isolation || fail=1; \
