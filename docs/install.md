@@ -200,11 +200,13 @@ Nothing touches the bridge before the `y`. If the certificate does not name the 
 5. In the new home's row, under **IB Serial**, type the bridge's serial and press **Add bridge**. The serial is on the bridge's label, and this prints it from the backup of step 2: `tools/identity/provision.sh --show-serial ~/ib01-backups/stock-YYYY-MM-DD/internal.bin`.
 6. Optionally, **Add a user for this home** for tanoclo's app. The bridge retries by itself and logs in within a minute.
 
+If successful, the cloud LED should remain lit. You can now use MQTT to connect tanoclo to your home server.
+
 ## 8. Pair devices
 
-- Open a pairing window: hold the bridge button for 1 s, or send `POST /api/devices/<bridge>/pair` with `{"enabled":true}` to tanoclo. The window lasts 120 s.
-- In the window the bridge answers any tado device that asks to join, on channel 16.
-- The devices of the stock network are not taken over: re-pair each one. A device that was paired before needs a factory reset first, as in tado's instructions for the device.
+- Open a pairing window: hold the bridge button for 1 s, or use the tanoclo web interface. The window lasts 120 s.
+- In the window the bridge answers any tado device that asks to join, on channel 16. Stock tado uses channel 26, this avoids any interference and simpler RF sniffing.
+- The devices of the stock network are not taken over: re-pair each one.
 - The bridge keeps up to 64 devices. Its factory reset button erases the network and the device list but keeps the identity; the devices must then be paired again.
 
 ## 9. Updates over the network
