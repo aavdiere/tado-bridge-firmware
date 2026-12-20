@@ -196,7 +196,7 @@ Nothing touches the bridge before the `y`. If the certificate does not name the 
 3. **First replace both defaults, which are public.** Under **Security**:
    - **Two-Factor Authentication (2FA)**: enter a new Base32 secret (for example from `head -c 20 /dev/urandom | base32`), add it to your authenticator app, and press **Update 2FA Secret**.
    - **Change Admin Password**: enter a new password and press **Update Password**.
-4. Under **Homes**, **Add Home**: type a name and press **Add home**. (If the bridge is still in your tado account, **Start Tado Import** creates the home and the bridge from there instead.)
+4. Under **Homes**, **Add Home**: type a name, pick the time zone, and set the home's location, then press **Add home**. For the location, type the address and press **Search** (tanoclo looks it up on OpenStreetMap; pick the right match if there are several), or press **Use my location**, or type the latitude and longitude. The location is required: tanoclo uses it for the outdoor weather and geofencing. A home made before this was required sits at 0, 0 and shows "not set" under **Location** in its row; fix it there with **Change**. (If the bridge is still in your tado account, **Start Tado Import** creates the home and the bridge from there instead.)
 5. In the new home's row, under **IB Serial**, type the bridge's serial and press **Add bridge**. The serial is on the bridge's label, and this prints it from the backup of step 2: `tools/identity/provision.sh --show-serial ~/ib01-backups/stock-YYYY-MM-DD/internal.bin`.
 6. Optionally, **Add a user for this home** for tanoclo's app. The bridge retries by itself and logs in within a minute.
 
