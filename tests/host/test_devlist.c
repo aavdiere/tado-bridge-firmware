@@ -66,12 +66,25 @@ static bool cut_now(void) {
     return false;
 }
 
+/* The reads of the slot at rd.at that go wrong: rd.fail of them after rd.from. The
+ * chip gives no error: a byte is not what was written. */
+static struct {
+    uint32_t at;
+    unsigned from, fail, n;
+} rd;
+
 bool store_port_read(uint32_t addr, uint8_t *dst, size_t n) {
     CHECK(addr < FLASH_SIZE && n <= FLASH_SIZE - addr);
     if (fm.dead) {
         return false;
     }
     memcpy(dst, mem + addr, n);
+    if (addr >= rd.at && addr - rd.at < FLASH_SECTOR && n != 0u) {
+        unsigned k = rd.n++;
+        if (k >= rd.from && k - rd.from < rd.fail) {
+            dst[n / 2u] ^= 0x10u;
+        }
+    }
     return true;
 }
 
@@ -505,6 +518,52 @@ static void test_load_rules(void) {
     CHECK(save(&b, &wrote, &seq) && wrote);
     got = boot_load(&found, &seq);
     CHECK(found && same(&got, &b));
+}
+
+/* Reads that fail at a boot. */
+static void test_reads_fail(void) {
+    fm.rnd = 4;
+    flash_fresh();
+    reboot();
+    struct store_devlist a = mk(1, 5, 7), b = mk(1, 6, 7), got;
+    uint32_t             seq;
+    bool                 found, wrote;
+    plant(FLASH_DEVLIST_A, STORE_DEVLIST_VERSION, (const uint8_t *)&a, STORE_DEVLIST_LEN, 9);
+    plant(FLASH_DEVLIST_B, STORE_DEVLIST_VERSION, (const uint8_t *)&b, STORE_DEVLIST_LEN, 10);
+    memset(&rd, 0, sizeof rd);
+    rd.at = FLASH_DEVLIST_B;
+    got   = boot_load(&found, &seq);
+    CHECK(found && seq == 10 && rd.n > 4u && rd.n % 2u == 0);
+    const unsigned reads = rd.n; /* the newest is read twice */
+
+    /* Any one of them: the newest all the same, and also when it is alone. */
+    for (unsigned alone = 0; alone < 2u; alone++) {
+        for (unsigned k = 0; k < reads; k++) {
+            rd.from = k;
+            rd.fail = 1;
+            rd.n    = 0;
+            got     = boot_load(&found, &seq);
+            CHECK(found && seq == 10 && same(&got, &b));
+        }
+        memset(mem + FLASH_DEVLIST_A, 0xFF, FLASH_SECTOR);
+    }
+    /* All from any one on: the older one, or none if there is no other. The
+     * next save goes above the newest once that can be read again. */
+    plant(FLASH_DEVLIST_A, STORE_DEVLIST_VERSION, (const uint8_t *)&a, STORE_DEVLIST_LEN, 9);
+    rd.fail = 1000000u;
+    for (unsigned k = 0; k < reads; k++) {
+        rd.from = k;
+        rd.n    = 0;
+        got     = boot_load(&found, &seq);
+        CHECK(found && seq == 9 && same(&got, &a));
+    }
+    memset(mem + FLASH_DEVLIST_A, 0xFF, FLASH_SECTOR);
+    rd.from = rd.n = 0;
+    got            = boot_load(&found, &seq);
+    CHECK(!found);
+    memset(&rd, 0, sizeof rd);
+    plant(FLASH_DEVLIST_A, STORE_DEVLIST_VERSION, (const uint8_t *)&a, STORE_DEVLIST_LEN, 9);
+    CHECK(save(&a, &wrote, &seq) && wrote && seq == 11);
 }
 
 /* Steps (programs + erases) of one uncut save. */
@@ -1162,6 +1221,7 @@ int main(void) {
     test_format();
     test_save_wear();
     test_load_rules();
+    test_reads_fail();
     test_cuts();
     test_failing();
     test_erase();

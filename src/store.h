@@ -323,7 +323,8 @@ bool store_devlist_valid(const struct store_devlist *l);
  * and *seq set, if there is one and store_devlist_valid() accepts its
  * payload; otherwise false and *out all zero (no devices). A newest record
  * that is refused gives false, and an older slot is not used in its
- * place, as for the identity and the ETag. Whether out->net_id is the
+ * place, as for the identity and the ETag. A slot that can't be read is
+ * tried twice, then the older one is used. Whether out->net_id is the
  * running network's is the caller's to check. */
 bool store_devlist_load(struct store_devlist *out, uint32_t *seq);
 

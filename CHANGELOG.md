@@ -6,6 +6,10 @@ When a version is tagged, its section below becomes the release notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- A read of the device list that goes wrong at a start no longer empties the list: it is read once more, and then the older copy is used.
+
 ## [0.1.0] - 2026-12-20
 
 First public release. Experimental: verified on one bench bridge only, on a test network of its own. Keep a way to control the heating by hand.
