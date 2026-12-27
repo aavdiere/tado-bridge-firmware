@@ -37,6 +37,8 @@
 
 **Faults.** `src/faults.c` replaces libopencm3's silent handlers for HardFault, MemManage, BusFault and UsageFault; `faults_init()` enables the last three in `SCB_SHCSR`. A naked stub picks MSP or PSP from EXC_RETURN and `fw_fault_report()` (interrupts off, no mutex) logs two lines, flashes the power LED fault code 2 (`hardware.md`, "LED roles") and lets the IWDG reset the board: `FAULT <name>: PC xxxxxxxx LR xxxxxxxx xPSR xxxxxxxx` and `FAULT <name>: CFSR .. HFSR .. MMFAR .. BFAR ..; waiting for the watchdog`. The log line buffer is 192 bytes, and `-fmacro-prefix-map` makes `__FILE__` repo-relative (no home path in the `.bin`). The IWDG start waits (bounded, about 50 ms) for `IWDG_SR` PVU/RVU to clear before the reload key, so the first window uses reload 1500; on timeout it logs a warning. The newlib heap ends at `_heap_limit` (top of RAM minus 4 KB main stack, `cmake/stm32f411ce.ld`).
 
+**Stack reserve [V on the build host, 2026-12-27].** The link fails when static data reaches into the 4 KB of the main stack (`_main_stack_size`, `cmake/stm32f411ce.ld:16`, `cmake/boot.ld:13`): `static RAM reaches into the main stack's reserve` (`cmake/sections.ld:98-100`). Before, the linker only checked that it fits in the 128 KB: a trial with 12000 more bytes of static data, 128672 in all, linked with no warning, and now fails.
+
 **Start `tools/rtt.sh` before testing [V]:** the 1 KB RTT up buffer fills after about 2 minutes with no host attached and then drops new lines (seen on the bench 2026-11-11: early button presses were lost and one heartbeat line was truncated).
 
 **Bench test, expected result after `make flash` and `make rtt`:**
