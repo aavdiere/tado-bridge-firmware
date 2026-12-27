@@ -76,20 +76,26 @@ bool relay_wire_from_ipv6(const uint8_t ipv6[16], uint8_t wire[MAC_EUI_LEN]);
 #define RELAY_PEERS         64u
 #define RELAY_DUP_WINDOW_MS 10000u /* freedo tado/mac_duplicate.go:13 */
 
+/* 32 bytes, so the 64 peers take 2 KB. The last datagram is kept as its
+ * CRC-32, not its bytes: another datagram under the same seq, of the same
+ * length and within RELAY_DUP_WINDOW_MS, would have to share its CRC-32 to
+ * be taken for a retransmission, about once in 4 billion such frames [I].
+ * A copy would cost 96 bytes more a peer. */
 struct relay_peer {
-    bool     used;
-    uint8_t  eui[MAC_EUI_LEN];
-    uint32_t seen_ms; /* last uplink, for eviction */
+    bool used;
     /* Last Data frame taken, to recognise a MAC retransmission. */
     bool     have_last;
     uint8_t  last_seq;
     uint8_t  last_len;
+    uint8_t  eui[MAC_EUI_LEN];
+    uint32_t seen_ms; /* last uplink, for eviction */
     uint32_t last_ms;
-    uint8_t  last[MAC_DATA_MAX_DGRAM];
+    uint32_t last_crc; /* crc32_ieee() of the datagram */
     /* UDP ports of the last datagram from the device, for our answers. */
     bool     have_ports;
     uint16_t sport, dport;
 };
+_Static_assert(sizeof(struct relay_peer) == 32u, "a peer stays small; see above");
 
 struct relay {
     uint8_t             own[MAC_EUI_LEN];

@@ -6,6 +6,7 @@
  * to the build's pairing target only (src/txgate.h rule 6; the stand-in
  * provision/peer/provision.h names dev below). */
 #include "relay.h"
+#include "crc32.h"
 
 #include "csl.h"
 #include "drv_model.h"
@@ -218,6 +219,15 @@ static void test_uplink(void) {
     dg[dl - 1] ^= 1;
     make_uplink(dev, own, 5, dg, dl);
     CHECK_EQ(relay_uplink(&relay, &up_d, 12000, &up), RELAY_UP_FORWARD);
+    /* Same seq, same length, a byte changed in the middle: a new frame,
+     * and its retransmission is then the duplicate. */
+    dg[dl / 2] ^= 0x40;
+    make_uplink(dev, own, 5, dg, dl);
+    CHECK_EQ(relay_uplink(&relay, &up_d, 12100, &up), RELAY_UP_FORWARD);
+    CHECK_EQ(relay_uplink(&relay, &up_d, 12200, &up), RELAY_UP_DUPLICATE);
+    /* The check is the CRC-32 of zlib and the records. */
+    CHECK_EQ(crc32_ieee((const uint8_t *)"123456789", 9), 0xCBF43926u);
+    CHECK_EQ(sizeof(struct relay_peer), 32u);
     /* Another device with the same seq and bytes is no duplicate either. */
     uint8_t dev2[8];
     memcpy(dev2, dev, 8);
