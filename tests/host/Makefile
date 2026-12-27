@@ -285,8 +285,9 @@ SERVER_TOOL := $(ROOT)/build/host-tools/server-record
 # hardware); test_restore_tool.sh checks restore.sh's refusals before it
 # touches a bridge, with a fake openocd; test_flash_tool.sh checks the
 # OpenOCD commands tools/flash.sh builds for ELFs and release .bin files.
-run: $(addprefix $(OUT)/,$(TESTS)) $(OUT)/test_tls_trust identity-tool server-tool
+run: $(addprefix $(OUT)/,$(TESTS)) $(OUT)/test_tls_trust $(OUT)/test_tls_timeout identity-tool server-tool
 	@fail=0; for t in $(addprefix $(OUT)/,$(TESTS)); do $$t || fail=1; done; \
+	$(OUT)/test_tls_timeout || fail=1; \
 	./test_tls_trust.sh $(OUT)/test_tls_trust $(OUT)/tls-trust || fail=1; \
 	./test_identity_tool.sh $(IDENTITY_TOOL) $(OUT)/identity-tool || fail=1; \
 	./test_server_tool.sh $(SERVER_TOOL) $(OUT)/server-tool || fail=1; \
@@ -334,6 +335,12 @@ $(OUT)/tls/%.o: $(MBEDTLS)/library/%.c mbedtls_tls_config.h $(SRC)/tado_mbedtls_
 $(OUT)/test_tls_trust: test_tls_trust.c test.h $(TLS_OBJS) | $(OUT)
 	$(CC) $(TLS_MBEDTLS_CFLAGS) -Wall -Wextra -Werror -Wshadow -Wconversion -Wno-sign-conversion \
 	    $< $(TLS_OBJS) -o $@
+
+# The connection's time limits: src/tls.c itself (included by the test) over
+# a fake TCP, with the same mbedTLS.
+$(OUT)/test_tls_timeout: test_tls_timeout.c test.h $(SRC)/tls.c $(SRC)/tls.h shim/FreeRTOS.h shim/task.h shim/provision.h $(TLS_OBJS) | $(OUT)
+	$(CC) $(TLS_MBEDTLS_CFLAGS) -std=gnu11 -Wall -Wextra -Werror -DSERVER_MODE_TADO=0 \
+	    -Ishim -I$(ROOT)/vendor/lwip/src/include $< $(TLS_OBJS) -o $@
 
 .SECONDEXPANSION:
 $(OUT)/test_%: $$(or $$(test_$$*_MAIN),test_$$*.c) test.h drv_model.h vectors_freedo.h Makefile $(CH26_PROVISION)/provision.h $$(addprefix $(SRC)/,$$(test_$$*_SRCS)) $$(test_$$*_DEPS) $(wildcard $(SRC)/*.h $(SRC)/boot/*.h) $(AES_OBJS) | $(OUT)
