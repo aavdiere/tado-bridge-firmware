@@ -294,7 +294,7 @@ Larger than the 64-byte buffer of the small records, so it is read and written i
 
 **Trust anchor (owner decision 2026-12-19, "Server certificate and trust on first use" in `README.md`):** the CA field may hold tanoclo's own self-signed server certificate instead of a CA. mbedTLS takes an end-entity certificate from its trust list as trusted when it is self-issued and byte for byte in the list, before looking for a parent, so neither `CA:TRUE` nor keyCertSign is needed (`vendor/mbedtls/library/x509_crt.c:2448-2470`, `2595-2599`) [D]. A leaf issued by a CA cannot be pinned that way; any certificate of the list, self-signed or not, is an anchor for a chain the server sends (`x509_crt.c:2185-2213`) [D]. Usage checks still apply to the server certificate: keyUsage, if present, must allow digitalSignature and extendedKeyUsage, if present, serverAuth (`vendor/mbedtls/library/ssl_tls.c:9811-9891`) [D]. The host string is matched against the iPAddress SAN by mbedTLS's own address parser in the firmware (no `<arpa/inet.h>` in newlib, `x509_crt.c:2706-2728`, `2912-2932`) [D]. Host test with the firmware's mbedTLS settings: `tests/host/test_tls_trust.c` [I]. `tools/server/provision.sh` without `--ca` (the default; `--ca-from-server` says the same) fetches the certificate as the bridge sees it (no SNI) and writes the last one the server sends.
 
-**Boot and precedence [I]:** the radio task (owner of SPI1) reads the record once, after `flash_boot()` and before `identity_boot()` (`src/radio.c:635`), and publishes the verdict with release/acquire (`server_cfg_src()`); the net task (`src/net.c:151`) and the session (`src/session.c:1646`) wait for it as for the identity. `store_srv_load()`:
+**Boot and precedence [I]:** the radio task (owner of SPI1) reads the record once, after `flash_boot()` and before `identity_boot()` (`src/radio.c:635`), and publishes the verdict with release/acquire (`server_cfg_src()`); the net task (`src/net.c:147`) and the session (`src/session.c:1646`) wait for it as for the identity. `store_srv_load()`:
 
 - a valid newest record (highest seq, slot A on equal seq), accepted by `store_srv_valid()`: **host, port and CA from the record**; the build values are not used, a CA built in included. Log: `server: record seq N: <host>:<port>, CA n bytes (DER)`;
 - **no record**, which means the first 12 bytes (the header) of **both** slots are blank: the build values `NET_SERVER_HOST`, `NET_SERVER_PORT`, `SERVER_CA_PEM` (`config/local.cmake`), so bench builds keep working. The release image has no CA built in and then logs `tls: no trust anchor: no server record ... and none built in` and does not connect;
@@ -475,7 +475,7 @@ Code: `src/pa3_adc.c` (ADC driver), `src/entropy.c` (health tests and conditioni
 
 - Every sabotaged attempt: `rng: PA3 start-up test failed: repetition count test: 61 readings, range 0-0, longest run 61, APT max 61 of 512, 0 read timeouts`, then `rng: no random numbers; network stays off, retrying in 10 s`. The ADC still converts with the pin in input mode, and the pull-down holds the floating pin at exactly 0 **[V]**; that the analog path stays connected in input mode is not documented **[I]**. The RCT fails at its cutoff of 61 (`src/entropy.c:48`).
 - No DHCP while failing: dnsmasq logged no DISCOVER from the bridge's MAC between the boot before the test and the first passing attempt (`journalctl`, `dnsmasq-dhcp`).
-- Power LED code 3: GPIOB ODR bit 1 (PB1), sampled every 20 ms over SWD while running, rose 11 times in 9 s, 3 per 2.5 s cycle (`src/net.c:125-136,454`, pattern in `src/fault_led.h:11-21`, `hardware.md`, "LED roles"). Watched by eye on 2026-11-16, see below.
+- Power LED code 3: GPIOB ODR bit 1 (PB1), sampled every 20 ms over SWD while running, rose 11 times in 9 s, 3 per 2.5 s cycle (`src/net.c:121-132,454`, pattern in `src/fault_led.h:11-21`, `hardware.md`, "LED roles"). Watched by eye on 2026-11-16, see below.
 - Breakpoint removed, no reset: the next 10 s retry passed (range 852-964, longest run 2, APT max 9), the DRBG seeded in 43 ms, the LED went back to steady on (one rising edge in 15 s, `src/net.c:456`), DHCP lease 10.42.0.43, TLS 1.2 handshake 1073 ms, WebSocket and auth to tanoclo `10.42.0.1:988` ready.
 - `reset run` (twice): start-up test passed (range 851-962 and 851-961, longest run 5 and 3, APT max 9 and 11), DHCP lease, `session: ready` after 1093-1101 ms, `ping` 3 of 3.
 
@@ -697,6 +697,20 @@ So a connection holds 7976 bytes, the handshake needs 11232 more than the idle b
 **Stacks** (peak use; never-used words from `uxTaskGetStackHighWaterMark`): radio 230 of 512 words (920 B), net 608 of 1536 (2432 B, reached in the handshake), housekeeping 172 of 512 (688 B), idle 11 of 128 (44 B), main stack 720 of 4096 B.
 
 **lwIP pools** (highest use seen in any phase, no allocation errors): `MEM_SIZE` heap 468 of 6144 B (during DHCP), pbuf pool 2 of 6, TCP segments 3 of 8, TCP PCBs 1 of 2, UDP PCBs 1 of 3, pbuf ref/rom 0 of 4. The timeout pool is always 6 of 6: lwIP sizes it to its own fixed set of timers (`MEMP_NUM_SYS_TIMEOUT`), and the firmware adds none.
+
+**When no receive buffer is free (2026-12-27) [I]:** each frame takes a whole buffer of the six (`src/net_rx.c:18`, `src/lwipopts.h:61`), and the server's data keeps its buffers until mbedTLS has read it (`src/tls.c:178-183`, `src/tls.c:237-240`). So a few short messages from the server can hold all six while the net task is in a long step. A frame that came then was dropped. TCP sends it again, measured after 201-209 ms ("Immediate ACK (#16)" above) **[V]**; a UDP datagram is lost. Now the frame stays in the ENC28J60, which has 6.5 KB for received frames (`src/enc28j60.c:180-186`) **[D]**, until the session has read (`src/net_rx.c:17-25`). It is dropped only when 10 passes have freed no buffer (`NET_RX_WAIT_PASSES`, `src/net_rx.h:19`), as the frame that the session waits for may be behind it. The minute report counts the passes ("waited", `src/net.c:373`).
+
+UDP datagrams that were lost, of 2,000, two in each burst **[V on the build host, 2026-12-27]**:
+
+| Short messages from the server in the burst | Frames dropped, as before | Frames wait |
+|---:|---:|---:|
+| 4 | 0 | 0 |
+| 6 | 294 | 0 |
+| 8 | 667 | 0 |
+| 10 | 948 | 0 |
+| 14 | 1,181 | 0 |
+
+That is `tests/host/test_net_rx.c`: the real receive code and the real lwIP, with a model of the chip and of the server, and no encryption. It has not run on a bridge, and how often a server sends such bursts is not known. A burst that fills the chip still loses frames **[I]**.
 
 **Against the 71 KB estimate:**
 

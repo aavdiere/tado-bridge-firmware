@@ -285,8 +285,9 @@ SERVER_TOOL := $(ROOT)/build/host-tools/server-record
 # hardware); test_restore_tool.sh checks restore.sh's refusals before it
 # touches a bridge, with a fake openocd; test_flash_tool.sh checks the
 # OpenOCD commands tools/flash.sh builds for ELFs and release .bin files.
-run: $(addprefix $(OUT)/,$(TESTS)) $(OUT)/test_tls_trust identity-tool server-tool
+run: $(addprefix $(OUT)/,$(TESTS)) $(OUT)/test_tls_trust $(OUT)/test_net_rx identity-tool server-tool
 	@fail=0; for t in $(addprefix $(OUT)/,$(TESTS)); do $$t || fail=1; done; \
+	$(OUT)/test_net_rx || fail=1; \
 	./test_tls_trust.sh $(OUT)/test_tls_trust $(OUT)/tls-trust || fail=1; \
 	./test_identity_tool.sh $(IDENTITY_TOOL) $(OUT)/identity-tool || fail=1; \
 	./test_server_tool.sh $(SERVER_TOOL) $(OUT)/server-tool || fail=1; \
@@ -334,6 +335,19 @@ $(OUT)/tls/%.o: $(MBEDTLS)/library/%.c mbedtls_tls_config.h $(SRC)/tado_mbedtls_
 $(OUT)/test_tls_trust: test_tls_trust.c test.h $(TLS_OBJS) | $(OUT)
 	$(CC) $(TLS_MBEDTLS_CFLAGS) -Wall -Wextra -Werror -Wshadow -Wconversion -Wno-sign-conversion \
 	    $< $(TLS_OBJS) -o $@
+
+# Frames from the Ethernet chip to lwIP (src/net_rx.c), over the real lwIP with the
+# firmware's options. NET_RX=-DNET_RX_WAIT_PASSES=0 builds it as it was before frames
+# waited, for "test_net_rx compare" (docs/design.md); its checks fail then.
+LWIP      := $(ROOT)/vendor/lwip/src
+LWIP_SRCS := $(addprefix $(LWIP)/core/,init.c def.c inet_chksum.c ip.c mem.c memp.c netif.c \
+    pbuf.c stats.c sys.c tcp.c tcp_in.c tcp_out.c timeouts.c udp.c dns.c \
+    ipv4/acd.c ipv4/dhcp.c ipv4/etharp.c ipv4/icmp.c ipv4/ip4.c ipv4/ip4_addr.c) \
+    $(LWIP)/netif/ethernet.c
+$(OUT)/test_net_rx: test_net_rx.c test.h $(SRC)/net_rx.c $(SRC)/net_rx.h $(SRC)/enc28j60.h $(SRC)/lwipopts.h | $(OUT)
+	$(CC) -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize=alignment -Wall -Wextra -Werror \
+	    -Wno-unused-parameter -Wno-address $(NET_RX) \
+	    -I. -I$(SRC) -I$(LWIP)/include $< $(SRC)/net_rx.c $(LWIP_SRCS) -o $@
 
 .SECONDEXPANSION:
 $(OUT)/test_%: $$(or $$(test_$$*_MAIN),test_$$*.c) test.h drv_model.h vectors_freedo.h Makefile $(CH26_PROVISION)/provision.h $$(addprefix $(SRC)/,$$(test_$$*_SRCS)) $$(test_$$*_DEPS) $(wildcard $(SRC)/*.h $(SRC)/boot/*.h) $(AES_OBJS) | $(OUT)
