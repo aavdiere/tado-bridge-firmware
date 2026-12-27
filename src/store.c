@@ -6,6 +6,7 @@
  * See store.h and docs/design.md "Persistent storage (#27)". */
 #include "store.h"
 
+#include "crc32.h"
 #include "flash_layout.h"
 #include "le.h"
 #include "mac.h"
@@ -23,14 +24,7 @@ _Static_assert(FLASH_SECTOR == STORE_CTR_ENTRIES * STORE_CTR_ENTRY, "log entries
 _Static_assert(STORE_CTR_LOW < STORE_CTR_AHEAD, "extend before the reservation runs out");
 
 uint32_t store_crc32(const uint8_t *p, size_t n) {
-    uint32_t c = 0xFFFFFFFFu;
-    while (n--) {
-        c ^= *p++;
-        for (unsigned b = 0; b < 8; b++) {
-            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
-        }
-    }
-    return ~c;
+    return crc32_ieee(p, n);
 }
 
 /* Program src at addr in chunks that never cross a page, then read back. */
