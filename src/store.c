@@ -787,15 +787,25 @@ static bool dl_scan(uint32_t                    addr,
     return same;
 }
 
+/* At a boot: a read that fails once must not cost the home its device list, so
+ * a slot that gives no record is read once more. */
+static bool dl_read(uint32_t addr, uint32_t *seq, struct store_devlist *out) {
+    return dl_scan(addr, seq, out, NULL, 0, NULL) || dl_scan(addr, seq, out, NULL, 0, NULL);
+}
+
 bool store_devlist_load(struct store_devlist *out, uint32_t *seq) {
     uint32_t sa = 0, sb = 0, s = 0;
-    bool     va = dl_scan(dl_slot[0], &sa, NULL, NULL, 0, NULL);
-    bool     vb = dl_scan(dl_slot[1], &sb, NULL, NULL, 0, NULL);
+    bool     va = dl_read(dl_slot[0], &sa, NULL);
+    bool     vb = dl_read(dl_slot[1], &sb, NULL);
     /* The newest (slot A on equal seq, as store_slot_load()), read again
-     * into *out: the only buffer of its size. */
-    bool ok = (va || vb)
-              && dl_scan(vb && (!va || sb > sa) ? dl_slot[1] : dl_slot[0], &s, out, NULL, 0, NULL)
-              && store_devlist_valid(out);
+     * into *out: the only buffer of its size. If it can't be read any more,
+     * the older one, as if it had not been readable from the start. */
+    unsigned newest = vb && (!va || sb > sa) ? 1u : 0u;
+    bool     ok     = (va || vb) && dl_read(dl_slot[newest], &s, out);
+    if (!ok && va && vb) {
+        ok = dl_read(dl_slot[1u - newest], &s, out);
+    }
+    ok = ok && store_devlist_valid(out);
     if (ok) {
         *seq = s;
     } else {
