@@ -21,6 +21,10 @@
 # Exit 0 if all are the same.
 # Usage: tools/ack-path-diff.sh <base.elf> <new.elf>
 set -euo pipefail
+# Without them the literals are compared less closely, or not at all.
+for tool in arm-none-eabi-objdump gawk xxd; do
+    command -v "$tool" >/dev/null || { echo "ack-path-diff: $tool is missing" >&2; exit 2; }
+done
 base="$1"
 new="$2"
 roots=(exti1_isr exti0_isr)

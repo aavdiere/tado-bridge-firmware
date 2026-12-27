@@ -94,3 +94,7 @@ PROVIDE(_stack = ORIGIN(ram) + LENGTH(ram));
 ASSERT(_vectors_end <= _image_start + 0x200, "vector table runs into the image descriptor")
 ASSERT(_image_end <= ORIGIN(rom) + LENGTH(rom), "image larger than its flash region")
 ASSERT(_image_end % 4 == 0, "image size not a multiple of 4 (word programming)")
+
+/* Static data must leave the main stack its _main_stack_size. The regions
+ * above do not check that: an image that fills RAM to the last byte links. */
+ASSERT(_ebss <= _heap_limit, "static RAM reaches into the main stack's reserve (_main_stack_size)")

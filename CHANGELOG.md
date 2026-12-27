@@ -6,6 +6,11 @@ When a version is tagged, its section below becomes the release notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- The build fails when static data reaches into the memory that is kept for the main stack. Before, such an image was built with no warning.
+- `tools/ack-path-diff.sh` stops when `xxd` or `gawk` is missing. Before, it compared less and still said "the same".
+
 ## [0.1.0] - 2026-12-20
 
 First public release. Experimental: verified on one bench bridge only, on a test network of its own. Keep a way to control the heating by hand.
