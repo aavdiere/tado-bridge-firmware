@@ -698,6 +698,20 @@ So a connection holds 7976 bytes, the handshake needs 11232 more than the idle b
 
 **lwIP pools** (highest use seen in any phase, no allocation errors): `MEM_SIZE` heap 468 of 6144 B (during DHCP), pbuf pool 2 of 6, TCP segments 3 of 8, TCP PCBs 1 of 2, UDP PCBs 1 of 3, pbuf ref/rom 0 of 4. The timeout pool is always 6 of 6: lwIP sizes it to its own fixed set of timers (`MEMP_NUM_SYS_TIMEOUT`), and the firmware adds none.
 
+**When no receive buffer is free** (2026-12-27). Each frame takes a whole buffer, and the server's data keeps its buffers until the session reads it (`src/tls.c`, `on_recv()`) **[D]**. So a few short messages from the server can hold all six while the net task is in a long step. A frame that came then was dropped: TCP sends it again after 200 ms or more, and a UDP datagram is lost. Now it stays in the ENC28J60's 6.5 KB until the session has read (`src/net_rx.c`), and is dropped only when 10 passes have freed none, as the frame that the session waits for may be behind it. The minute report counts the passes ("waited").
+
+UDP datagrams that were lost, of 2,000, two in each burst **[V host]**:
+
+| Short messages from the server in the burst | Frames dropped, as before | Frames wait |
+|---:|---:|---:|
+| 4 | 0 | 0 |
+| 6 | 294 | 0 |
+| 8 | 667 | 0 |
+| 10 | 948 | 0 |
+| 14 | 1,181 | 0 |
+
+That is `tests/host/test_net_rx.c`: the real receive code and the real lwIP, with a model of the chip and of the server, and no encryption. It has not run on a bridge, and how often a server sends such bursts is not known. A burst that fills the chip still loses frames.
+
 **Against the 71 KB estimate:**
 
 | Item | Estimate KB | Measured KB |

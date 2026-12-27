@@ -476,6 +476,7 @@ add_executable(${BINARY}
     ../src/radio_rx.c
     ../src/enc28j60.c
     ../src/net.c
+    ../src/net_rx.c
     ../src/lwip_port.c
     ../src/pa3_adc.c
     ../src/entropy.c
