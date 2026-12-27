@@ -6,6 +6,10 @@ When a version is tagged, its section below becomes the release notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- A server that accepts the connection but never finishes the TLS handshake no longer holds the bridge's session until a restart: after 30 s the bridge closes the connection and tries again.
+
 ## [0.1.0] - 2026-12-20
 
 First public release. Experimental: verified on one bench bridge only, on a test network of its own. Keep a way to control the heating by hand.

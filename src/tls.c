@@ -40,6 +40,12 @@
 #include <string.h>
 
 #define CONNECT_TIMEOUT_MS 10000u
+/* From TCP connected to the handshake done. A server that accepts the
+ * connection, acknowledges what we sent and then says nothing would
+ * otherwise hold it open for good: TCP gives up only on data that nobody
+ * acknowledges.
+ * The longest seen is about 1.5 s (docs/server-api.md). */
+#define HANDSHAKE_TIMEOUT_MS 30000u
 
 /* --- mbedTLS allocator: the FreeRTOS heap ---------------------------------- */
 /* pvPortMalloc(0) returns NULL and calls the malloc-failed hook, which
@@ -364,6 +370,10 @@ enum tls_state tls_poll(bool *busy) {
             }
             break;
         case TLS_HANDSHAKE: {
+            if (xTaskGetTickCount() - t_connected > pdMS_TO_TICKS(HANDSHAKE_TIMEOUT_MS)) {
+                fail("handshake timeout", ERR_TIMEOUT);
+                break;
+            }
             uint32_t t0  = timebase_us();
             int      ret = mbedtls_ssl_handshake_step(&ssl);
             uint32_t ms  = (timebase_us() - t0 + 500u) / 1000u;
