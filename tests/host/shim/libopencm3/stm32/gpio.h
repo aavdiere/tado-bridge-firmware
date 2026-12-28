@@ -1,5 +1,5 @@
 /* Host stand-in for libopencm3's gpio.h (#90): the pin read of
- * src/radio_csl.c; the test program defines gpio_get(). */
+ * src/radio_csl.c and src/radio_rx.c; the test program defines gpio_get(). */
 #ifndef HOST_SHIM_GPIO_H
 #define HOST_SHIM_GPIO_H
 

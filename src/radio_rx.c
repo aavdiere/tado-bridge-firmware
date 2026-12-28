@@ -388,7 +388,7 @@ bool rx_flush_and_arm(void) {
     radio_rx.in_packet  = false;
     fe_sample.valid     = false;
     bool ok             = cc110l_strobe(CC_SIDLE, NULL) && wait_marcstate(CC_MARC_IDLE, 1000)
-                          && cc110l_strobe(CC_SFRX, NULL) && cc110l_strobe(CC_SRX, NULL);
+              && cc110l_strobe(CC_SFRX, NULL) && cc110l_strobe(CC_SRX, NULL);
     if (!ok) {
         COUNT(spi_err);
     }
@@ -645,14 +645,14 @@ static void rx_pump(void) {
             COUNT(spi_err);
             return;
         }
-        if (rb & CC_RXBYTES_OVERFLOW) {
+        /* More than 64 is a full FIFO too: after a frame of 66 or 67 bytes the chip hangs in RX
+         * with 65, without the flag and with GDO0 high, until it is flushed (TI's errata swrz037,
+         * 4.1; docs/radio-runtime.md "Errata"). */
+        unsigned n = rb & CC_RXBYTES_NUM;
+        if ((rb & CC_RXBYTES_OVERFLOW) || n > CC_FIFO_SIZE) {
             COUNT(overflow);
             rx_flush_and_arm();
             return;
-        }
-        unsigned n = rb & CC_RXBYTES_NUM;
-        if (n > CC_FIFO_SIZE) {
-            continue; /* a corrupt read (cc110l.txt:1436-1441); read again */
         }
         if (!radio_rx.assembling) {
             if (n < 2) {
