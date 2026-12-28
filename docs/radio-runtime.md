@@ -19,7 +19,7 @@ Status tags: **[D]** stated in code or docs, **[I]** our own inference.
 - **Overflow or bad length:** flush and re-arm.
 - **Status bytes:** the last appended byte holds `CRC_OK` in bit 7 (`.ino:700`).
 - **`FREQEST`:** freedo reads it when the frame completes, before any strobe or TX (`README.md:49-53`). On the CC110L with `MCSM1 = 3F` that is too late; P2 reads it in the packet (below, #11).
-- **Errata:** read `RXBYTES`, `TXBYTES` and `MARCSTATE` until two reads agree (`README.md:99-101`).
+- **Errata:** read `RXBYTES`, `TXBYTES` and `MARCSTATE` until two reads agree (`README.md:99-101`). A frame that puts 66 or 67 bytes into the unread FIFO leaves the chip hanging in RX with our settings: 65 bytes, no overflow flag, GDO0 high, until `SIDLE` and `SFRX` (TI's errata [swrz037](https://www.ti.com/lit/pdf/swrz037), 4.1) **[D]**; that several frames adding up to as much do the same is our inference **[I]**. So `rx_pump()` takes more than 64 bytes as an overflow (`src/radio_rx.c:648-656`). It read them again as a corrupt value before, and the bridge then received and sent nothing until a restart, unless a part of the frame had been read (the 60 ms limit), as calibration, health check, sending and flash work wait for GDO0 to go low (`packet_arriving()`, `src/radio_rx.c:302`). It takes a radio task held up for more than 10 ms while such a frame arrives. Shown on the simulated chip (`tests/host/test_radio_rx.c`), not seen on a bridge.
 - A frame with a bad CRC flushes the FIFO (`README.md:82`).
 
 ## Transmit [D]

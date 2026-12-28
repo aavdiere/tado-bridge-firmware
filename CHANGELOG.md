@@ -6,6 +6,10 @@ When a version is tagged, its section below becomes the release notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- The bridge no longer goes deaf until a restart when its radio chip hangs with a full receive buffer.
+
 ## [0.1.0] - 2026-12-20
 
 First public release. Experimental: verified on one bench bridge only, on a test network of its own. Keep a way to control the heating by hand.

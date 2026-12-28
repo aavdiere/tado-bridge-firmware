@@ -41,7 +41,7 @@ TESTS := test_mac test_lowpan test_txgate test_csl test_relay test_link \
          test_icmp6 test_cca test_csl_psa test_cc110l_psa test_airtime_psa test_link_psa \
          test_radio_csl test_radio_csl_psa test_csl_fp test_csl_fp_psa test_radio_csl_fp \
          test_cc110l_fp_psa test_csl_nofp test_csl_nofp_psa test_radio_csl_nofp \
-         test_cc110l_nofp_psa test_server_rec
+         test_cc110l_nofp_psa test_server_rec test_radio_rx
 
 # Protocol modules each test links.
 test_mac_SRCS := mac.c ccm.c
@@ -210,6 +210,11 @@ test_radio_csl_psa_SRCS := $(test_radio_csl_SRCS)
 test_radio_csl_psa_DEPS := $(test_radio_csl_DEPS)
 test_radio_csl_psa_CFLAGS := $(test_radio_csl_CFLAGS)
 test_radio_csl_psa_PSA := 1
+# The receiver as the firmware builds it, with the real driver on the
+# simulated chip; the program includes src/cc110l.c.
+test_radio_rx_SRCS := radio_rx.c txgate.c mac.c ccm.c airtime.c cca.c
+test_radio_rx_DEPS := $(SRC)/cc110l.c cc110l_model.h $(wildcard shim/*.h shim/libopencm3/*/*.h)
+test_radio_rx_CFLAGS := -Ishim -Wno-conversion -Wno-unused-parameter
 # Frame Pending coalescing (#76, src/csl.h): the coordinator's tests once
 # more as a RADIO_FP_COALESCE=1 build compiles them, in both access modes,
 # and the port with it.
