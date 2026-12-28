@@ -42,7 +42,7 @@ uint16_t gpio_get(uint32_t port, uint16_t pins) {
 uint64_t now64(void) {
     return model_now_us;
 }
-/* As src/radio_bringup.c. */
+/* As src/radio_bringup.c, less its way out on a TX state: nothing is sent here. */
 bool wait_marcstate(uint8_t want, uint32_t timeout_us) {
     uint32_t start = timebase_us();
     uint8_t  m;
